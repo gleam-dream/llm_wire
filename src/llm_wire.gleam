@@ -883,9 +883,10 @@ fn assess_anthropic_code(code: String) -> RetryProspect {
   }
 }
 
-// Canonical status strings retained by the GenerateContent adapter:
-// https://ai.google.dev/gemini-api/docs/troubleshooting
-// https://cloud.google.com/vertex-ai/generative-ai/docs/model-reference/api-errors
+// Canonical status strings that GenerateContent sends in `error.status`:
+// https://docs.cloud.google.com/vertex-ai/generative-ai/docs/model-reference/api-errors
+// The snake_case `error.code` values at https://aistudio.google.com/docs/api-errors
+// belong to the Interactions API, which generation does not call.
 fn assess_google_code(code: String) -> RetryProspect {
   case code {
     "RESOURCE_EXHAUSTED" | "INTERNAL" | "UNAVAILABLE" | "DEADLINE_EXCEEDED" ->
