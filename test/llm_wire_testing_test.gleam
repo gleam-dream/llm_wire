@@ -569,6 +569,9 @@ pub fn error_bodies_follow_each_providers_shape_test() {
   body(testing.overloaded(message.Anthropic))
   |> string.contains("\"type\":\"overloaded_error\"")
   |> should.be_true
+  body(testing.http_status(message.Anthropic, 409, "conflict"))
+  |> string.contains("\"type\":\"conflict_error\"")
+  |> should.be_true
   body(testing.rate_limited(message.Google))
   |> string.contains("\"status\":\"RESOURCE_EXHAUSTED\"")
   |> should.be_true

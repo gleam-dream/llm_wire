@@ -877,6 +877,7 @@ fn assess_anthropic_code(code: String) -> RetryProspect {
     | "billing_error"
     | "permission_error"
     | "not_found_error"
+    | "conflict_error"
     | "request_too_large" -> WillNotHelpUnchanged
     _ -> Unknown
   }
