@@ -2,6 +2,8 @@
 
 <a id="adr-0021"></a>
 
+> Note (2026-11-28): OpenAI's reasoning guide (developers.openai.com/api/docs/guides/reasoning, read 2026-11-28) now says that in stateless mode (`store: false` or Zero Data Retention) reasoning items carry `encrypted_content` by default, and calls `include: ["reasoning.encrypted_content"]` a legacy value it accepts but does not require. The evidence below that the include is needed is out of date. The decision not to carry encrypted reasoning is unaffected: the turn still keeps no reasoning item, whether or not the request asks for one.
+
 ## Decision and alternatives
 
 - **The problem.** dash-crm moves every agent from Gemini to OpenAI's Responses API, and the owner ruled on 2026-11-19 that LLM Wire closes three gaps itself instead of the application working around them or forking.
