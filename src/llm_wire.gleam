@@ -98,7 +98,9 @@ pub type Prepared(o) =
   call.Prepared(o)
 
 /// An executing call. Read it with `next` until `Done`; `close` ends it
-/// early. Only the process that started it may read it, one read at a time.
+/// early. Any process holding the stream may read it, one read at a time: a
+/// read made while another waits returns `ConcurrentRead`. The call ends when
+/// the process that started it exits.
 pub type Stream(o) =
   call.Stream(o)
 
