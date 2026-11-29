@@ -2,6 +2,12 @@
 
 Release notes begin with the first published version ([ADR 0016](docs/adr/0016-record-unpublished-changes-in-adrs-not-a-changelog.md)). Present behavior lives in the design layer, and the reasons for each change live in the ADRs.
 
+## Unreleased
+
+### Breaking
+
+- **`llm_wire.advise` answers `WillNotHelpUnchanged` for an Anthropic 409 `conflict_error`, where it answered `Unknown`.** Anthropic's error reference says to resolve the conflict before retrying, so the unchanged request does not help. A caller that branches on the prospect and retries `Unknown` errors must now change the request, or stop, for this error. A scripted Anthropic 409 from `testing.http_status` carries `conflict_error` instead of `api_error`, so a test that matched on `api_error` must match on `conflict_error`.
+
 ## 0.3.0
 
 This is a breaking release. The [migration guide](https://github.com/gleam-dream/llm_wire/blob/main/docs/MIGRATION.md) gives before and after code for each change, ordered by how many applications it affects.

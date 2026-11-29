@@ -8,7 +8,7 @@ This supersedes [ADR-0007](0007-leave-stream-read-authority-open.md), which left
 
 - Any process that holds a `Stream` may read it with `next`, `next_within` or `collect`. A handle can be copied or sent to another process, and every copy reads the same owner and the same FIFO.
 - A stream has at most one pending read. A read that arrives while another waits returns `ConcurrentRead` at once and changes nothing; the waiting read keeps its place.
-- Lifetime stays with the process that started the call. The owner monitors that creator, and the creator's exit ends the call. A reader that is not the creator and exits while it waits clears only its own read.
+- Lifetime stays with the process that started the call. The owner monitors that creator, and the creator's exit ends the call. A reader that is not the creator and exits while it waits clears only its own read, unless the owner processes a provider terminal before it handles that reader's exit. The owner then delivers the outcome to the dead reader and stops, and other holders cannot read it.
 - The public `Stream` comment said only the creating process may read. The owner never enforced that, so the comment was the error. Restricting reads to the creator would add an identity check to every read and forbid handing a stream to a worker, with no resource it would protect: the creator already owns cleanup, and the single pending read already serializes delivery.
 
 ## Evidence and limits
