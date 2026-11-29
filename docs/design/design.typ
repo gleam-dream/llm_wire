@@ -53,7 +53,7 @@
     #points(
       [Generation owns request admission, configured provider encoding, semantic SSE reduction, streaming delivery and normalized outcomes. Classification owns authored questions, candidate validation and pure durable evidence decoding. Transcription owns inline audio admission and terminal text decoding through the same caller-owned HTTP authority.],
       [The whole model follows: request values are prepared without execution; generation creates a #term("term-stream-owner"); terminal response values return to the caller. A #term("term-classification-receipt") reconstructs classification values without restarting an operation.],
-      [The package has no published release. Present behavior lives in this design layer and the reasoning behind each change lives in the ADRs (#adr(16)).],
+      [Present behavior lives in this design layer and the reasoning behind each change lives in the ADRs (#adr(16)).],
       [Gleam on Erlang/OTP is the execution platform. The JavaScript target is unsupported. The dependency boundaries and separation from agent state follow #adr(1) and #adr(2).],
     )
     #md-table(3, (

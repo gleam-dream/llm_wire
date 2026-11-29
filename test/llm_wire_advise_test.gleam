@@ -164,6 +164,8 @@ pub fn documented_provider_codes_distinguish_transience_from_required_changes_te
     #(message.Anthropic, "permission_error", llm_wire.WillNotHelpUnchanged),
     #(message.Anthropic, "not_found_error", llm_wire.WillNotHelpUnchanged),
     #(message.Anthropic, "request_too_large", llm_wire.WillNotHelpUnchanged),
+    // 409: "Resolve the conflict, then retry the request."
+    #(message.Anthropic, "conflict_error", llm_wire.WillNotHelpUnchanged),
     #(message.Google, "RESOURCE_EXHAUSTED", llm_wire.MayHelp),
     #(message.Google, "INTERNAL", llm_wire.MayHelp),
     #(message.Google, "UNAVAILABLE", llm_wire.MayHelp),
@@ -186,7 +188,7 @@ pub fn unknown_codes_never_guess_from_names_or_diagnostic_text_test() {
     #(message.OpenAI, "rate_limit"),
     #(message.OpenAI, "overloaded_error"),
     #(message.Anthropic, "server_error"),
-    #(message.Anthropic, "conflict_error"),
+    #(message.Anthropic, "already_exists"),
     #(message.Google, "unavailable"),
     #(message.Google, "ABORTED"),
     #(message.Custom("anthropic"), "overloaded_error"),

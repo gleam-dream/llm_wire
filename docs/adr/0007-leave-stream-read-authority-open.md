@@ -2,6 +2,8 @@
 
 <a id="adr-0007"></a>
 
+Superseded by [ADR-0026](0026-let-any-process-read-a-stream-one-read-at-a-time.md): any process may read a stream, one pending read at a time, and lifetime stays with the creator.
+
 ## Decision and alternatives
 
 - Stream's public comment says only the creating process may read, while [owner.handle_next](https://github.com/gleam-dream/llm_wire/blob/4726271d1671f48fe63222bc2133af1aacfe60e9/src/llm_wire/internal/owner.gleam) accepts another process and serializes pending reads. The creator still owns lifetime through monitoring.

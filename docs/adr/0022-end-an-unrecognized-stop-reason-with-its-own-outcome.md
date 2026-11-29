@@ -2,6 +2,8 @@
 
 <a id="adr-0022"></a>
 
+> Note (2026-11-28): the statement below that the package was unpublished was wrong when written; versions up to 0.2.1 were already on Hex. The break shipped in 0.3.0 with a migration guide (`docs/MIGRATION.md`). The decision is unaffected.
+
 ## Decision and alternatives
 
 - Providers add stop reasons without notice. A built-in reducer used to fail the call with `error.Provider(code: reason)` for any stop reason it did not know. The provider had finished a normal response and the tokens were spent, but the text was discarded, and `advise` gave no prospect, so a retry loop could pay for the same failure again. Anthropic's `stop_sequence` (fixed separately) and `model_context_window_exceeded`, and Gemini's `CONTINUATION` and `ESCALATION`, all reached callers this way.

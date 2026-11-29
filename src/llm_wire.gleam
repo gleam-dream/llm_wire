@@ -98,7 +98,9 @@ pub type Prepared(o) =
   call.Prepared(o)
 
 /// An executing call. Read it with `next` until `Done`; `close` ends it
-/// early. Only the process that started it may read it, one read at a time.
+/// early. Any process holding the stream may read it, one read at a time: a
+/// read made while another waits returns `ConcurrentRead`. The call ends when
+/// the process that started it exits.
 pub type Stream(o) =
   call.Stream(o)
 
@@ -877,14 +879,16 @@ fn assess_anthropic_code(code: String) -> RetryProspect {
     | "billing_error"
     | "permission_error"
     | "not_found_error"
+    | "conflict_error"
     | "request_too_large" -> WillNotHelpUnchanged
     _ -> Unknown
   }
 }
 
-// Canonical status strings retained by the GenerateContent adapter:
-// https://ai.google.dev/gemini-api/docs/troubleshooting
-// https://cloud.google.com/vertex-ai/generative-ai/docs/model-reference/api-errors
+// Canonical status strings that GenerateContent sends in `error.status`:
+// https://docs.cloud.google.com/vertex-ai/generative-ai/docs/model-reference/api-errors
+// The snake_case `error.code` values at https://aistudio.google.com/docs/api-errors
+// belong to the Interactions API, which generation does not call.
 fn assess_google_code(code: String) -> RetryProspect {
   case code {
     "RESOURCE_EXHAUSTED" | "INTERNAL" | "UNAVAILABLE" | "DEADLINE_EXCEEDED" ->
