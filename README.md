@@ -7,7 +7,7 @@
 > - An unknown stop reason ends the call with the new outcome `UnrecognizedStop`.
 > - `message.ProviderExtension` is renamed `message.UnrecognizedEvent` and also reports unknown block, delta and item types.
 > - Anthropic tool rounds replay thinking blocks unchanged; `error.ThinkingInToolRound` is removed.
-> - Depend on `http_gun >= 0.4.0 and < 0.5.0`, `sinal >= 0.2.0 and < 0.3.0` and `json_blueprint >= 3.0.0 and < 4.0.0`.
+> - Depend on `http_gun >= 0.4.0 and < 0.5.0`, `sinal >= 0.2.0 and < 0.4.0` and `json_blueprint >= 3.0.0 and < 4.0.0`.
 
 [![CI](https://github.com/gleam-dream/llm_wire/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/gleam-dream/llm_wire/actions/workflows/ci.yml)
 [![llm_wire on Hex](https://img.shields.io/hexpm/v/llm_wire?label=Hex%3A%20llm_wire)](https://hex.pm/packages/llm_wire)
