@@ -2,11 +2,17 @@
 
 Release notes begin with the first published version ([ADR 0016](docs/adr/0016-record-unpublished-changes-in-adrs-not-a-changelog.md)). Present behavior lives in the design layer, and the reasons for each change live in the ADRs.
 
-## Unreleased
+## 0.4.0
+
+This is a breaking release for one behaviour: the advice for an Anthropic 409. The [migration guide](https://github.com/gleam-dream/llm_wire/blob/main/docs/MIGRATION.md) says who must act. No signature changes.
 
 ### Breaking
 
 - **`llm_wire.advise` answers `WillNotHelpUnchanged` for an Anthropic 409 `conflict_error`, where it answered `Unknown`.** Anthropic's error reference says to resolve the conflict before retrying, so the unchanged request does not help. A caller that branches on the prospect and retries `Unknown` errors must now change the request, or stop, for this error. A scripted Anthropic 409 from `testing.http_status` carries `conflict_error` instead of `api_error`, so a test that matched on `api_error` must match on `conflict_error`.
+
+### Changed
+
+- **Accepts `sinal >= 0.2.0 and < 0.4.0`, where it required `sinal >= 0.2.0 and < 0.3.0`.** Sinal 0.3.0 is breaking only for code that calls Erlang's `:telemetry` directly, and LLM Wire uses only the Sinal API that 0.2 and 0.3 share. An application gets Sinal 0.3 once every package it depends on accepts it. The `http_gun` and `json_blueprint` ranges are unchanged.
 
 ## 0.3.0
 

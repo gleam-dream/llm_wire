@@ -1,3 +1,40 @@
+# Migrating from LLM Wire 0.3 to 0.4
+
+LLM Wire 0.4.0 is a breaking release for one behaviour. Change the dependency to `llm_wire = ">= 0.4.0 and < 0.5.0"` in `gleam.toml`. No signature changed, so the compiler does not point at the code to review.
+
+| Change                                                                                | Who must act                                                       |
+| ------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| [An Anthropic 409 will not help unchanged](#an-anthropic-409-will-not-help-unchanged) | Code that retries on `Unknown` advice, and tests that script a 409 |
+| [Sinal 0.3 is accepted](#sinal-03-is-accepted)                                        | Nobody; applications that want Sinal 0.3 widen their own range     |
+
+## An Anthropic 409 will not help unchanged
+
+**What changed.** `llm_wire.advise` answers `WillNotHelpUnchanged` for an Anthropic 409 `conflict_error`, where it answered `Unknown`. A scripted Anthropic 409 from `testing.http_status` carries `conflict_error` instead of `api_error`.
+
+**Why.** Anthropic's error reference says to resolve the conflict before retrying, so sending the same request again does not help.
+
+**What to do.**
+
+- A caller that retries when the prospect is `Unknown` no longer retries this error. Change the request before another attempt, or stop.
+- A caller that retries only on `MayHelp` needs no change.
+- A test that matched `api_error` in the body of a scripted Anthropic 409 matches `conflict_error`.
+
+```gleam
+// 0.3
+let assert True =
+  string.contains(body, "\"type\":\"api_error\"")
+
+// 0.4
+let assert True =
+  string.contains(body, "\"type\":\"conflict_error\"")
+```
+
+## Sinal 0.3 is accepted
+
+**What changed.** LLM Wire 0.4.0 requires `sinal >= 0.2.0 and < 0.4.0`, where 0.3.0 required `sinal >= 0.2.0 and < 0.3.0`. The `http_gun` and `json_blueprint` ranges are unchanged.
+
+**What to do.** Nothing, to stay on Sinal 0.2. To move to Sinal 0.3, read [Sinal's migration guide](https://github.com/gleam-dream/sinal/blob/main/docs/MIGRATION.md), widen the `sinal` range your application declares, and run `gleam deps update sinal`. Sinal 0.3 is selected only once every package in the application's dependency tree accepts it.
+
 # Migrating from LLM Wire 0.2 to 0.3
 
 LLM Wire 0.3.0 is a breaking release. Change the dependency to `llm_wire >= 0.3.0 and < 0.4.0` in `gleam.toml`, then work through the sections below in order. The first ones affect most applications.
