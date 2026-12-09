@@ -1148,17 +1148,21 @@ fn handle_message_delta(
       // thinking part of `output_tokens` on the final delta (ADR 0020).
       // A delta may also restate the input and its cache parts; a reported
       // count replaces the one from message_start. A report with a negative
-      // count is ignored whole (ADR 0028).
+      // count is ignored whole (ADR 0028). Without a valid message_start
+      // report, a delta is usage only when it restates the input: an output
+      // count alone would report an input of 0 that nobody measured.
       let usage_valid =
         counts_are_valid(payload.cache, [
           option.unwrap(payload.input_tokens, 0),
           option.unwrap(payload.output_tokens, 0),
           option.unwrap(payload.thinking_tokens, 0),
         ])
+        && { reducer.has_usage || option.is_some(payload.input_tokens) }
       let reducer = case usage_valid {
         True ->
           Reducer(
             ..reducer,
+            has_usage: True,
             input_tokens: option.unwrap(
               payload.input_tokens,
               reducer.input_tokens,

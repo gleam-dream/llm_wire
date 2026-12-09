@@ -173,6 +173,31 @@ pub fn anthropic_negative_cache_count_is_not_usage_test() {
     ])
   progress |> should.equal([])
   final |> should.equal(None)
+
+  // After an ignored message_start, a valid delta's output count alone is
+  // not usage: its input would read 0, which nobody measured.
+  let #(progress, final) =
+    anthropic_events([
+      start(
+        "{\"input_tokens\":10,\"cache_read_input_tokens\":-5,\"output_tokens\":1}",
+      ),
+      delta(",\"usage\":{\"output_tokens\":4}"),
+      stop,
+    ])
+  progress |> should.equal([])
+  final |> should.equal(None)
+
+  // A delta that restates the input is usage on its own.
+  let #(progress, final) =
+    anthropic_events([
+      start(
+        "{\"input_tokens\":10,\"cache_read_input_tokens\":-5,\"output_tokens\":1}",
+      ),
+      delta(",\"usage\":{\"input_tokens\":10,\"output_tokens\":4}"),
+      stop,
+    ])
+  progress |> should.equal([message.UsageUpdate(usage(10, 4, None, None))])
+  final |> should.equal(Some(usage(10, 4, None, None)))
 }
 
 /// Negative input and output counts are ignored the same way.
