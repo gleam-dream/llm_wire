@@ -1,3 +1,132 @@
+# Migrating from LLM Wire 0.3 to 0.4
+
+LLM Wire 0.4.0 is a breaking release. Change the dependency to `llm_wire >= 0.4.0 and < 0.5.0` in `gleam.toml`, run `gleam deps update llm_wire` and commit `manifest.toml`, then work through the sections below in order. The first ones affect most applications. The ranges of `http_gun`, `sinal` and `json_blueprint` are unchanged.
+
+| Change                                                                                          | Who must act                                                                                   |
+| ----------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| [`Usage` counts cached input](#usage-counts-cached-input)                                       | Code that builds `message.Usage` or matches it without `..`, and Anthropic budgets and pricing |
+| [An exhausted Google quota will not help](#an-exhausted-google-quota-will-not-help)             | Code that follows `llm_wire.advise` on Gemini, and schedulers that snooze on a provider delay  |
+| [A hosted tool makes a failure `MaybeSent`](#a-hosted-tool-makes-a-failure-maybesent)           | Code that reads `Failure.sent` with Anthropic server tools or OpenAI hosted tools              |
+| [Classification checks the state on every wire](#classification-checks-the-state-on-every-wire) | Custom classification wires and their stored receipts                                          |
+| [Other behaviour changes in 0.4](#other-behaviour-changes-in-04)                                | Applications that rely on the old behaviour                                                    |
+
+## `Usage` counts cached input
+
+**What changed.** `message.Usage` has two more fields, `cache_read_tokens: Option(Int)` and `cache_write_tokens: Option(Int)`: the parts of the input the provider reports as read from or written to its prompt cache, `None` when it reports none. OpenAI and Google report reads only. `input_tokens` now counts every input token, cached ones included, on every built-in provider. OpenAI and Google already did; Anthropic reported only uncached input and now adds its cache reads and writes, with `total_tokens` as input plus output.
+
+**Why.** Each provider's count meant something different, and the cache counts were dropped, so an Anthropic call with prompt caching reported far fewer input tokens than it processed and no caller could see what caching saved ([ADR 0028](https://github.com/gleam-dream/llm_wire/blob/main/docs/adr/0028-count-cached-tokens-as-input.md)).
+
+**What to do.** Add the new fields wherever you build a usage value, for example in a custom adapter's reducer, in a custom classification wire's `classify.decoded`, or in a test that passes one to `testing.with_usage`. A pattern that lists the fields needs them too, or `..`.
+
+```gleam
+// 0.3
+let usage = message.Usage(10, 5, 15, None)
+let message.Usage(input, output, total, _) = usage
+let scripted =
+  message.Usage(
+    input_tokens: 10,
+    output_tokens: 5,
+    total_tokens: 15,
+    thought_tokens: None,
+  )
+
+// 0.4
+let usage = message.Usage(10, 5, 15, None, None, None)
+let message.Usage(input, output, total, ..) = usage
+let scripted =
+  message.Usage(
+    input_tokens: 10,
+    output_tokens: 5,
+    total_tokens: 15,
+    thought_tokens: None,
+    cache_read_tokens: None,
+    cache_write_tokens: None,
+  )
+```
+
+Anthropic input counts grow for calls that use prompt caching. A budget on input tokens now counts cached input. Input no longer tracks cost on Anthropic, where a cache read costs about a tenth of an uncached token; to price a call, read the parts:
+
+```gleam
+let uncached =
+  usage.input_tokens
+  - option.unwrap(usage.cache_read_tokens, 0)
+  - option.unwrap(usage.cache_write_tokens, 0)
+```
+
+On Anthropic, `testing.events_for` panics on usage whose cache reads and writes exceed its input tokens, because Anthropic's wire carries the uncached part.
+
+## An exhausted Google quota will not help
+
+**What changed.** For a Google error status with `RESOURCE_EXHAUSTED`, `llm_wire.advise` now reads the `QuotaFailure` and `RetryInfo` details of the error body.
+
+- A violation whose `quotaId` names a per-day window (`PerDay`) gives `RetryAdvice(WillNotHelpUnchanged, Backoff)`, even when the response carried `Retry-After`. In 0.3 it was `MayHelp`.
+- Any other quota overrun stays `MayHelp`. Without a `Retry-After`, its `RetryInfo` delay becomes `ProviderDelay`, where 0.3 answered `Backoff`.
+
+**Why.** Google answers a passing per-minute rate and a quota that is spent, or zero, with the same 429 and code. A caller following the advice retried a free-tier model with a zero quota until its budget ran out ([ADR 0029](https://github.com/gleam-dream/llm_wire/blob/main/docs/adr/0029-classify-an-exhausted-google-quota.md)).
+
+**What to do.** A scheduler that maps `ProviderDelay` to a snooze without spending an attempt must cap its snoozes, as Gemini 429s now carry a provider delay and a quota that waiting never clears can name one. A caller that stops on `WillNotHelpUnchanged` needs no change.
+
+```gleam
+// 0.3
+case llm_wire.advise(failure) {
+  llm_wire.RetryAdvice(llm_wire.MayHelp, delay: llm_wire.ProviderDelay(wait)) ->
+    snooze(wait)
+  llm_wire.RetryAdvice(llm_wire.MayHelp, delay: llm_wire.Backoff) ->
+    retry_with_backoff()
+  llm_wire.RetryAdvice(_, _) -> give_up(llm_wire.describe_failure(failure))
+}
+
+// 0.4
+case llm_wire.advise(failure) {
+  llm_wire.RetryAdvice(llm_wire.MayHelp, delay: llm_wire.ProviderDelay(wait))
+    if snoozes < max_snoozes
+  -> snooze(wait)
+  llm_wire.RetryAdvice(llm_wire.MayHelp, delay: _) -> retry_with_backoff()
+  llm_wire.RetryAdvice(_, _) -> give_up(llm_wire.describe_failure(failure))
+}
+```
+
+A zero quota whose violations name only per-minute windows is still `MayHelp`, because Google omits a zero quota value from the body; the snooze cap is what stops it. An in-stream `RESOURCE_EXHAUSTED` error has no body and keeps `MayHelp` with `Backoff`.
+
+## A hosted tool makes a failure `MaybeSent`
+
+**What changed.** A failure the provider reports in the stream after one of its own hosted tools started now has `sent: MaybeSent` instead of `Completed`. Hosted tools are Anthropic `server_tool_use` and OpenAI's `web_search_call`, `file_search_call`, `code_interpreter_call`, `image_generation_call` and `mcp_call` items. Gemini recognises none, so a Gemini provider-reported failure stays `Completed`.
+
+**Why.** The provider runs a hosted tool itself, so its effect may already have happened when the response fails. Application function calls do not count: the application runs them, and only after a successful call ([ADR 0030](https://github.com/gleam-dream/llm_wire/blob/main/docs/adr/0030-report-maybesent-only-after-a-provider-hosted-tool.md)).
+
+**What to do.** Nothing changes at compile time. Treat such a failure as you treat any `MaybeSent` one: the call may have spent tokens, and the hosted tool, such as an MCP call, may have acted. `llm_wire.advise` is unchanged.
+
+```gleam
+case failure.sent {
+  llm_wire.NotSent -> retry()
+  // 0.4: also a provider-reported failure after a hosted tool started.
+  llm_wire.MaybeSent -> check_hosted_effects_then_retry()
+  llm_wire.Completed -> retry_if_advised()
+}
+```
+
+## Classification checks the state on every wire
+
+**What changed.** `classify.prepare` and `classify.receipt_codec` check the request state for every wire, not only TypeSafe. The state must be text, an object or an array, without duplicate object keys and nested at most 128 levels; other state fails preparation with `InvalidRequest(InvalidClassificationContent(..))`. A custom wire's encoder receives the state as the shared JSON parser reads it, not the caller's original value. TypeSafe callers see no change.
+
+**What to do.** Send scalar state inside an object or as text. A custom wire's encoder no longer needs its own check for the state's kind.
+
+```gleam
+// 0.3: a custom wire received the boolean as given
+classify.request(model, value.Bool(flagged), questions)
+
+// 0.4
+classify.request(model, value.Object([#("flagged", value.Bool(flagged))]), questions)
+```
+
+A stored custom-wire receipt whose state is null, a number or a boolean, holds a duplicate key, or nests deeper than 128 no longer decodes with `classify.receipt_codec`. If you still need such receipts, read them with 0.3 before you upgrade.
+
+## Other behaviour changes in 0.4
+
+- **OpenAI and Anthropic ignore a usage report with a negative count**, input, output, total, thought or cache, as Google already did. The previous report, if any, stands.
+- **An Anthropic `message_delta` that restates the input or its cache counts replaces the counts from `message_start`.** A delta with only an output count, and no valid `message_start` report before it, no longer reports an input of 0.
+- **An OpenAI response that sends `cached_tokens: 0` has `cache_read_tokens: Some(0)`.** An absent count is `None` on every provider.
+
 # Migrating from LLM Wire 0.2 to 0.3
 
 LLM Wire 0.3.0 is a breaking release. Change the dependency to `llm_wire >= 0.3.0 and < 0.4.0` in `gleam.toml`, then work through the sections below in order. The first ones affect most applications.
