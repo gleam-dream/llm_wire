@@ -13,12 +13,6 @@
     #principle(title: "Separate pure protocol from live operation", lens: "composition")[A wire is fixed for an operation version while fresh live configuration is obtained after approval or restart. Absent measurements stay absent.]
   ])
 
-  #pending-ledger(
-    pending-entry(title: "Decide who checks the kind of classification state", kind: "verify", since: "2026-10-17", adr: [#adr(17)])[
-      The other carried-over bounds and evidence-failure cases were checked against code and tests. One mismatch remains. This design says state content is text, an object or an array. Only the TypeSafe wire checks that; shared preparation and receipt restoration pass any JSON state to a custom wire.
-    ],
-  )
-
   #section(title: "Classification", lead: "Typed questions use pure protocol adapters and shared evidence validation.", body: [
     #subsection(title: "Question and candidate model")[
       #entity(id: "question-batch", title: "Question batch", description: [The typed classification definition owned by the application.], kind: "value-object", owner: "classification questions", lifecycle: "immutable", domain: "classification")[
@@ -34,7 +28,7 @@
         #attribute(name: "Evidence", type: "requested/resolved model, state, request JSON and response JSON", provenance: "observed")[This material supports pure reconstruction; it contains no live authentication or HTTP process.]
       ]
       #points(
-        [Question instructions/state content is text, object or array validated as JSON within the admitted byte allowance; choice descriptions may explicitly be null. Ids/labels are nonempty, trimmed only for the emptiness check. Batches contain at most 256 unique questions, choices 2 through 255 alternatives, scores 2 through 10 levels.],
+        [Question instructions/state content is text, object or array validated as JSON within the admitted byte allowance; choice descriptions may explicitly be null. Shared preparation and receipt restoration check the state's kind for every wire before it encodes, so a custom wire never receives scalar state. Ids/labels are nonempty, trimmed only for the emptiness check. Batches contain at most 256 unique questions, choices 2 through 255 alternatives, scores 2 through 10 levels.],
         [The candidate sum is Yes(yes), Selected(label, probabilities, confidence) or Rated(position, indexed probabilities, levels, confidence). Exact question ids/kinds and exact distribution keys are checked, including duplicates. Probabilities are finite in 0 through 1 and sum to one within 0.00001.],
         [A selected choice must be a known label and maximal within 0.00001. Returned probabilities are reordered to authored alternative order and retain each application value even when several labels map to the same value. A score's canonical rubric must match; its position is in 0 through levels minus one and matches the weighted distribution within 0.00001 times level count.],
         [Present confidence must be within 0 through 1; absent #term("term-concentration-evidence") remains None. Missing usage is None, and reported counts must be nonnegative. TypeSafe's protocol still requires its mandatory confidence/usage fields; shared optionality does not make malformed mandatory evidence absent.],

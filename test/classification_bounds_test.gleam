@@ -252,3 +252,71 @@ pub fn typesafe_state_is_text_an_object_or_an_array_test() {
       prepare(state)
   })
 }
+
+fn state_wire(encoded: process.Subject(Nil)) -> classify.Wire {
+  classify.wire(
+    message.Custom("extension"),
+    "https://extension.example/classify",
+    fn(_, _, _) {
+      process.send(encoded, Nil)
+      Ok("{}")
+    },
+    fn(_) {
+      Ok(classify.decoded("extension", [#("yes", protocol.Yes(0.9))], None))
+    },
+  )
+}
+
+pub fn every_wire_receives_only_text_object_or_array_state_test() {
+  let encoded = process.new_subject()
+  let prepare = fn(state) {
+    classify.prepare(
+      state_wire(encoded),
+      classify.config(fn() { "key" }),
+      classify.request("model", state, yes_batch("yes")),
+    )
+  }
+  list.each(
+    [value.Null, value.Bool(True), value.Number(number_one())],
+    fn(state) {
+      let assert Error(error.InvalidRequest(error.InvalidClassificationContent(
+        _,
+      ))) = prepare(state)
+      process.receive(encoded, 0) |> should.be_error
+    },
+  )
+  list.each([value.String("s"), value.Object([]), value.Array([])], fn(state) {
+    prepare(state) |> should.be_ok
+    process.receive(encoded, 0) |> should.equal(Ok(Nil))
+  })
+}
+
+pub fn receipts_with_scalar_state_are_refused_for_every_wire_test() {
+  let encoded = process.new_subject()
+  let receipt = classify.receipt_codec(state_wire(encoded), yes_batch("yes"))
+  let saved = fn(state) {
+    value.Array([
+      value.String("llm.classification.receipt.v1"),
+      value.String("model"),
+      state,
+      value.String("{}"),
+      value.String("{}"),
+    ])
+  }
+  list.each(
+    [value.Null, value.Bool(False), value.Number(number_one())],
+    fn(state) {
+      codec.decode(receipt, saved(state)) |> should.be_error
+      process.receive(encoded, 0) |> should.be_error
+    },
+  )
+  list.each([value.String("s"), value.Object([]), value.Array([])], fn(state) {
+    let restored = codec.decode(receipt, saved(state)) |> should.be_ok
+    restored.state |> should.equal(state)
+  })
+}
+
+fn number_one() {
+  let assert Ok(value.Number(n)) = value.parse("1", value.default_limits())
+  n
+}

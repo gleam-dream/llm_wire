@@ -53,23 +53,18 @@ fn encode(
   state: value.Value,
   questions: List(#(String, protocol.QuestionView)),
 ) -> Result(String, error.PrepareError) {
-  use state <- result.map(
-    wire.content(state)
-    |> result.map_error(fn(detail) {
-      error.InvalidRequest(
-        error.InvalidClassificationContent(wire.describe_error(detail)),
-      )
-    }),
-  )
-  value.to_string(
-    value.Object([
-      #("model", value.String(model)),
-      #("state", state),
-      #(
-        "questions",
-        value.Object(list.map(questions, fn(q) { #(q.0, definition(q.1)) })),
-      ),
-    ]),
+  // Shared preparation and receipt restoration admit the state kind.
+  Ok(
+    value.to_string(
+      value.Object([
+        #("model", value.String(model)),
+        #("state", state),
+        #(
+          "questions",
+          value.Object(list.map(questions, fn(q) { #(q.0, definition(q.1)) })),
+        ),
+      ]),
+    ),
   )
 }
 

@@ -43,7 +43,8 @@ pub fn typesafe() -> Wire {
 }
 
 /// Another wire projects the question vocabulary into its own protocol.
-/// Both callbacks must be pure and must not capture credentials. Shared JSON
+/// Both callbacks must be pure and must not capture credentials. The encoder
+/// receives only text, object or array state. Shared JSON
 /// syntax and duplicate-key checks precede decoding within the admitted byte
 /// allowance and Blueprint's default nesting depth of 128. No value-count or
 /// numeric-token limit is added here. The

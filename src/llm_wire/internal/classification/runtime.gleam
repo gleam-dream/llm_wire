@@ -182,9 +182,17 @@ pub fn prepare(
       "invalid HTTP endpoint",
     )),
   )
+  use state <- result.try(
+    json_wire.content(request.state)
+    |> result.map_error(fn(problem) {
+      error.InvalidRequest(
+        error.InvalidClassificationContent(json_wire.describe_error(problem)),
+      )
+    }),
+  )
   use body <- result.try(wire.encode(
     request.model,
-    request.state,
+    state,
     question.definitions(request.questions),
   ))
   use Nil <- result.try(check_request_size(body, config.request_bytes))
@@ -374,8 +382,10 @@ pub fn receipt_codec(
       check_response_size(response, response_bytes)
       |> result.map_error(json_wire.ResponseFailed),
     )
+    // Every wire receives the same state kinds as live preparation admits.
+    use checked_state <- result.try(json_wire.content(state))
     use expected <- result.try(
-      encode_request(model, state, question.definitions(questions))
+      encode_request(model, checked_state, question.definitions(questions))
       |> result.map_error(json_wire.PreparationFailed),
     )
     use Nil <- result.try(
