@@ -59,16 +59,6 @@ fn request(with_tool: Bool) -> llm_wire.Request(String) {
   }
 }
 
-fn terminal(
-  stream: llm_wire.Stream(o),
-) -> Result(llm_wire.Outcome(o), llm_wire.Failure) {
-  case llm_wire.next(stream) {
-    Ok(llm_wire.Progress(_)) -> terminal(stream)
-    Ok(llm_wire.Done(result)) -> result
-    Error(_) -> panic as "stream read failed"
-  }
-}
-
 pub fn external_provider_text_over_real_http_test() {
   use owned_http <- http_test_helpers.with_client
   let assert Ok(server) = fake_server.start()
