@@ -141,6 +141,9 @@ pub fn deadlines_validation_test() {
   // The overall deadline became the whole-call timeout; its default rose
   // from 60 s to 600 s.
   config.default_timeouts().whole_call |> should.equal(600_000)
+  // First token and idle gap default to 180 s and 60 s.
+  config.default_timeouts().first_token |> should.equal(Some(180_000))
+  config.default_timeouts().idle_gap |> should.equal(Some(60_000))
   llm_wire.prepare(
     testing.config()
       |> llm_wire.with_call_timeout(duration.seconds(30)),

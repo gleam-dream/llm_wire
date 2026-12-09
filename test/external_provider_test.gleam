@@ -301,3 +301,63 @@ pub fn external_provider_failure_terminal_is_a_provider_error_test() {
   failure.provider |> should.equal(message.Custom("scripted-fourth"))
   llm_wire.advise(failure).prospect |> should.equal(llm_wire.Unknown)
 }
+
+fn adapter_with_encoder(
+  encode: fn(
+    provider.Request,
+    List(provider.ProjectedTool),
+    option.Option(provider.OutputFormat),
+  ) -> Result(provider.Encoded, error.PrepareError),
+) -> provider.Adapter {
+  provider.new(
+    message.Custom("encoder-only"),
+    "http://127.0.0.1:1",
+    encode,
+    fn() { provider.reducer(Nil, fn(s, _) { Ok(#(s, [])) }, fn(_) { None }) },
+  )
+}
+
+/// An encoder's refusal is returned by `prepare`, before any transport.
+pub fn a_custom_encoder_refusal_refuses_preparation_test() {
+  let refusal =
+    error.InvalidRequest(error.InvalidProviderData("cannot carry this"))
+  let config =
+    adapter_with_encoder(fn(_, _, _) { Error(refusal) }) |> provider.config
+  llm_wire.prepare(config, request(False)) |> should.equal(Error(refusal))
+}
+
+/// A tool-schema projection error refuses preparation as `UnsupportedSchema`.
+pub fn a_custom_schema_projection_error_refuses_preparation_test() {
+  let config =
+    adapter_with_encoder(fn(_, _, _) { Ok(provider.encoded("/x", "{}")) })
+    |> provider.with_tool_schema(fn(_) { Error("no schemas here") })
+    |> provider.config
+  llm_wire.prepare(config, request(True))
+  |> should.equal(
+    Error(error.UnsupportedSchema(error.ToolInput("calc"), "no schemas here")),
+  )
+}
+
+/// A reducer error ends the call with that error and local cleanup.
+pub fn a_custom_reducer_error_ends_the_call_test() {
+  let assert Error(failure) =
+    run_bounded_event(
+      "event: text\ndata: before\n\nevent: tool\ndata: malformed\n\n",
+      [],
+      True,
+    )
+  failure.error
+  |> should.equal(error.Protocol("Malformed fixture tool event"))
+  failure.sent |> should.equal(llm_wire.MaybeSent)
+  failure.partial_output |> should.be_true
+}
+
+/// An event the adapter reports as unrecognized never becomes a tool call.
+pub fn a_custom_unrecognized_event_is_not_a_tool_call_test() {
+  run_bounded_event(
+    "event: extension\ndata: future_tool_call\n\nevent: text\ndata: ok\n\nevent: done\ndata: ok\n\n",
+    [],
+    True,
+  )
+  |> should.equal(Ok(llm_wire.Answer("ok", "ok", None)))
+}

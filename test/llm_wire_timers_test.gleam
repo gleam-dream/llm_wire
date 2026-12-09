@@ -218,3 +218,75 @@ pub fn usage_alone_does_not_end_the_first_token_wait_test() {
   failure.error |> should.equal(error.DeadlineExceeded(error.FirstToken))
   failure.partial_output |> should.be_false
 }
+
+/// An event the reducer does not interpret is not a first token either.
+pub fn unrecognized_events_do_not_count_as_the_first_token_test() {
+  let #(start, _) = anthropic_text("late")
+  let future = "event: future_event\ndata: {\"type\":\"future_event\"}\n\n"
+  let server = serve([#(0, start), ..list.repeat(#(60, future), 8)])
+  let assert Error(failure) =
+    run(server, llm_wire.with_first_token_timeout(_, ms(200)))
+  failure.error |> should.equal(error.DeadlineExceeded(error.FirstToken))
+  failure.partial_output |> should.be_false
+}
+
+/// SSE comments frame no event, so they do not keep a stream alive.
+pub fn comments_do_not_reset_the_idle_gap_test() {
+  let assert [a, b, c, ..] =
+    testing.chunks(testing.events_for(message.Anthropic, testing.text("quiet")))
+  let server =
+    serve([
+      #(0, a),
+      #(0, b),
+      #(0, c),
+      ..list.repeat(#(60, ": keepalive\n\n"), 8)
+    ])
+  let assert Error(failure) =
+    run(server, llm_wire.with_idle_timeout(_, ms(200)))
+  failure.error |> should.equal(error.DeadlineExceeded(error.IdleGap))
+}
+
+/// Lifting the first-token timer leaves the idle gap in force.
+pub fn lifting_the_first_token_timer_keeps_the_idle_gap_test() {
+  let assert [a, b, c, ..] =
+    testing.chunks(testing.events_for(
+      message.Anthropic,
+      testing.text("partial"),
+    ))
+  let server = serve([#(0, a), #(0, b), #(0, c), #(800, ping())])
+  let assert Error(failure) =
+    run(server, fn(config) {
+      config
+      |> llm_wire.with_first_token_timeout(llm_wire.Infinity)
+      |> llm_wire.with_idle_timeout(ms(150))
+    })
+  failure.error |> should.equal(error.DeadlineExceeded(error.IdleGap))
+}
+
+/// Lifting the idle gap leaves the first-token timer in force, and a stall
+/// after the first token then ends only at the whole-call bound.
+pub fn lifting_the_idle_gap_keeps_the_first_token_timer_test() {
+  let #(start, _) = anthropic_text("late")
+  let server = serve([#(0, start), ..list.repeat(#(60, ping()), 8)])
+  let assert Error(failure) =
+    run(server, fn(config) {
+      config
+      |> llm_wire.with_idle_timeout(llm_wire.Infinity)
+      |> llm_wire.with_first_token_timeout(ms(200))
+    })
+  failure.error |> should.equal(error.DeadlineExceeded(error.FirstToken))
+
+  let assert [a, b, c, ..] =
+    testing.chunks(testing.events_for(
+      message.Anthropic,
+      testing.text("partial"),
+    ))
+  let server = serve([#(0, a), #(0, b), #(0, c), #(1500, ping())])
+  let assert Error(failure) =
+    run(server, fn(config) {
+      config
+      |> llm_wire.with_idle_timeout(llm_wire.Infinity)
+      |> llm_wire.with_call_timeout(duration.milliseconds(400))
+    })
+  failure.error |> should.equal(error.DeadlineExceeded(error.WholeCall))
+}
