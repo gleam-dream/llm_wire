@@ -238,7 +238,7 @@ fn shapes(mebibyte: Int) -> List(#(String, String)) {
 /// The standard decoder, used for provider events and error bodies, stays
 /// within 16 heap words per input byte. Binaries live off-heap and, as
 /// sub-binaries or unescaped copies, never exceed the input's bytes.
-pub fn native_json_decoding_allocates_linearly_in_its_input_test() {
+pub fn native_json_decoding_stays_within_16_words_per_byte_test() {
   list.each(shapes(mebibyte), fn(shape) {
     let #(name, text) = shape
     let budget = 16 * string.byte_size(text)
@@ -251,7 +251,7 @@ pub fn native_json_decoding_allocates_linearly_in_its_input_test() {
 /// Blueprint's exact-number parse, used for tool arguments, structured
 /// output and buffered classification and transcription bodies, stays
 /// within 32 heap words per input byte.
-pub fn exact_json_parsing_allocates_linearly_in_its_input_test() {
+pub fn exact_json_parsing_stays_within_32_words_per_byte_test() {
   list.each(shapes(mebibyte), fn(shape) {
     let #(name, text) = shape
     let bytes = string.byte_size(text)
