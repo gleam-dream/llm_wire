@@ -65,18 +65,13 @@ pub fn terminal(reducer: Reducer) -> Option(stream_types.TerminalOutcome) {
   reducer.terminal_outcome
 }
 
+/// The Gemini reducer recognises no provider-hosted tool, and application
+/// function calls run only in the application, so a failure it reports never
+/// leaves a hosted effect unknown.
 pub fn retry_evidence(
   reducer: Reducer,
-  fallback_classification: stream_types.RetryClassification,
+  classification: stream_types.RetryClassification,
 ) -> stream_types.RetryEvidence {
-  let classification = case reducer.semantic_progress_observed {
-    True ->
-      case list.is_empty(reducer.tool_order) {
-        False -> stream_types.EffectUnknown
-        True -> fallback_classification
-      }
-    False -> fallback_classification
-  }
   stream_types.RetryEvidence(
     classification: classification,
     response_bytes_observed: reducer.response_bytes_observed,

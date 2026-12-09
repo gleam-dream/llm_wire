@@ -459,7 +459,9 @@ fn google_status(status: Int) -> String {
 /// `code` (OpenAI's `error.code`, Anthropic's `error.type`, Google's
 /// `error.status`) and `message`. The call fails with
 /// `error.Provider(Some(code), message)`, `sent: Completed` and the
-/// partial output. The result is already in `provider`'s wire, like
+/// partial output: a scripted reply's tool calls are application calls, and
+/// only a provider-hosted tool started before the error makes it
+/// `MaybeSent`. The result is already in `provider`'s wire, like
 /// `events_for`'s. Pass the reply before lowering; a lowered reply, one
 /// from `events` and a `Status` reply are unchanged.
 pub fn stream_error(
