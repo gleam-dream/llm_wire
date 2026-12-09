@@ -165,6 +165,17 @@ fn run_bounded_event(
   limits: List(#(limit.Limit, Int)),
   with_tool: Bool,
 ) -> Result(llm_wire.Outcome(String), llm_wire.Failure) {
+  run_bounded_event_items(event_stream, limits, with_tool).1
+}
+
+fn run_bounded_event_items(
+  event_stream: String,
+  limits: List(#(limit.Limit, Int)),
+  with_tool: Bool,
+) -> #(
+  List(message.Progress),
+  Result(llm_wire.Outcome(String), llm_wire.Failure),
+) {
   use owned_http <- http_test_helpers.with_client
   let assert Ok(server) = fake_server.start()
   process.spawn_unlinked(fn() {
@@ -184,9 +195,20 @@ fn run_bounded_event(
     })
   let assert Ok(prepared) = llm_wire.prepare(configured, request(with_tool))
   let assert Ok(stream) = llm_wire.stream(owned_http, prepared)
-  let outcome = terminal(stream)
+  let outcome = progress_and_terminal(stream, [])
   fake_server.stop(server)
   outcome
+}
+
+fn progress_and_terminal(
+  stream: llm_wire.Stream(o),
+  seen: List(message.Progress),
+) -> #(List(message.Progress), Result(llm_wire.Outcome(o), llm_wire.Failure)) {
+  case llm_wire.next(stream) {
+    Ok(llm_wire.Progress(item)) -> progress_and_terminal(stream, [item, ..seen])
+    Ok(llm_wire.Done(result)) -> #(list.reverse(seen), result)
+    Error(_) -> panic as "stream read failed"
+  }
 }
 
 fn limit_failure(
@@ -354,10 +376,18 @@ pub fn a_custom_reducer_error_ends_the_call_test() {
 
 /// An event the adapter reports as unrecognized never becomes a tool call.
 pub fn a_custom_unrecognized_event_is_not_a_tool_call_test() {
-  run_bounded_event(
-    "event: extension\ndata: future_tool_call\n\nevent: text\ndata: ok\n\nevent: done\ndata: ok\n\n",
-    [],
-    True,
-  )
-  |> should.equal(Ok(llm_wire.Answer("ok", "ok", None)))
+  let #(items, outcome) =
+    run_bounded_event_items(
+      "event: extension\ndata: future_tool_call\n\nevent: text\ndata: ok\n\nevent: done\ndata: ok\n\n",
+      [],
+      True,
+    )
+  outcome |> should.equal(Ok(llm_wire.Answer("ok", "ok", None)))
+  // The event is still delivered as progress, unchanged.
+  items
+  |> list.contains(message.UnrecognizedEvent(
+    "scripted-fourth",
+    "future_tool_call",
+  ))
+  |> should.be_true
 }
