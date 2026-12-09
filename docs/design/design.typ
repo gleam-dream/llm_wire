@@ -12,12 +12,6 @@
     #principle(title: "State each lifecycle's own contract")[A protocol with a different lifetime states its own limits, ownership and failure evidence instead of inheriting another family's guarantees by name.]
   ])
 
-  #pending-ledger(
-    pending-entry(title: "Broaden provider and runtime conformance evidence", kind: "verify", since: "2026-10-06", adr: [#adr(5)])[
-      Selected local protocol, OTP, TLS and H2 cases and recorded provider cases do not establish exhaustive provider parity, every offered model, other runtime combinations or long-running soak. A new classification wire needs its own protocol and replay evidence.
-    ],
-  )
-
   #section(title: "System at a glance", lead: "Generation, classification and transcription keep distinct models within one library.", visual: diagram(
     altitude: "L1", viewpoint: "context-ownership", title: "Authorities around one provider interaction",
     groups: ((id: "wire", label: "LLM Wire", kind: "domain", tint: "slate"), (id: "external", label: "External authorities", kind: "domain", tint: "slate")),
@@ -108,8 +102,8 @@
     ]
     #subsection(title: "Local HTTP measurement")[
       #points(
-        [A harness measures finite simultaneous demand (1, 10, 100 and 1,000 callers on one verified H2 connection to a local nghttpd) and the isolation of a cancelled stream from a sibling that collects its full response. The workload, method, recorded environment, dated results and limits are in #lnk("../BENCHMARKS.md")[the benchmarks reference].],
-        [Acceptance checks semantic results, one H2 connection and cancellation isolation; timing has no speed ceiling. A run writes a fresh receipt directory recording raw consumer output and a bounded server-log prefix, and an existing directory is refused. The measurements are finite local observations and establish no provider throughput, soak result or universal memory bound (#adr(15)).],
+        [A harness measures finite simultaneous demand (1, 10, 100 and 1,000 callers on one verified H2 connection to a local nghttpd), the isolation of a cancelled stream from a sibling that collects its full response, and a bounded soak of 200 rounds, each 100 simultaneous calls and one stream cancelled mid-body, on the same client and connection. The workload, method, recorded environment, dated results and limits are in #lnk("../BENCHMARKS.md")[the benchmarks reference].],
+        [Acceptance checks semantic results, one H2 connection and cancellation isolation, and that after the soak the client holds no open body or queued request and the VM holds no more processes or ports than before it; timing and memory have no ceiling. A run writes a fresh receipt directory recording raw consumer output and a bounded server-log prefix, and an existing directory is refused. The measurements are finite local observations and establish no provider throughput, long-running soak result or universal memory bound (#adr(15)).],
       )
     ]
     #subsection(title: "Provider recording")[
@@ -134,7 +128,10 @@
     #subsection(title: "Oracle evidence")[
       #points(
         [ReqLLM v1.24.0 is a pinned behavioral comparator, neither a dependency nor a parity commitment, and no upstream suite runs wholesale. #lnk("../ORACLE.md")[The oracle references] hold every pin, the selected cases, the exclusions and the run command. #term("term-oracle-evidence") pairs each selected upstream law with retained local assertions and states each difference or limit (#adr(5)).],
-        [Exact request fixtures, malformed and fragmented SSE, offline cassettes and retained HTTP adoption receipts stay as preserved inputs. A newer model or extension needs its own named wire and ownership evidence.],
+        [Exact request fixtures, malformed and fragmented SSE, offline cassettes and retained HTTP adoption receipts stay as preserved inputs.],
+        [Provider evidence is a set of named cases, listed per provider and feature in #lnk("../ORACLE.md")[the oracle references]. OpenAI Responses has recorded cassettes for named structured-output, tool-round, thinking, PDF-file and unstored-response scenarios, and Gemini for named text-streaming, tool-call, structured-output and thinking scenarios, each at its recorded model. Anthropic Messages has documentation-shaped streams through the public path, loopback HTTP, reducer and every-split fragmentation cases, and no recording. The TypeSafe classification wire has protocol, transport and recorded replay cases. Transcription has a request oracle and scripted playback, and no recording. Provider error bodies are documentation-shaped on every provider and never recorded.],
+        [Outside the claim by policy: parity with a provider or a reference beyond the named cases, models other than the recorded ones (a model is a caller-chosen string the provider may reject), runtimes other than the pinned Nix shell, and soak beyond the bounded local one. A passing case is evidence for its revision, runtime and model only.],
+        [A new provider wire, classification wire, model or extension enters the claim only with its own named protocol and replay evidence (#adr(5)).],
       )
     ]
   ])

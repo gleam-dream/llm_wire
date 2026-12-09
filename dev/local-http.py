@@ -41,15 +41,30 @@ def validate_receipt(receipt):
                 raise ValueError(
                     "Local simultaneous calls failed or lost shared-connection evidence"
                 )
+        elif row["scenario"] == "soak":
+            if (
+                row["failures"] != 0
+                or row["connections"] != 1
+                or row["open_bodies"] != 0
+                or row["queued_requests"] != 0
+                or row["process_count_after"] > row["process_count_before"]
+                or row["ports_after"] > row["ports_before"]
+            ):
+                raise ValueError("Bounded soak failed or left resources behind")
         elif row["healthy_text_bytes"] != 2097152 or row["cancelled"] is not True:
             raise ValueError("Cancelled stream did not preserve its healthy sibling")
+    soaks = [row for row in rows if row["scenario"] == "soak"]
+    if len(soaks) != 1:
+        raise ValueError("Bounded soak did not report")
+    soak_cancelled = soaks[0]["cancelled"]
+    soak_requests = soaks[0]["calls"] + soak_cancelled
     if receipt["consumer_exit"] != 0:
         raise ValueError("Local consumer failed")
     if (
         len(receipt["request_connection_ids"]) != 1
         or receipt["h2_selected"] != 1
-        or receipt["rst_stream"] < 2
-        or receipt["request_headers"] != 1116
+        or receipt["rst_stream"] < 2 + soak_cancelled
+        or receipt["request_headers"] != 1116 + soak_requests
     ):
         raise ValueError("Local HTTP transport evidence is incomplete")
 
@@ -162,7 +177,7 @@ def main(output=None):
         (evidence / "local-http.json").write_text(json.dumps(receipt, indent=2) + "\n")
         validate_receipt(receipt)
         print(
-            "Verified TLS H2: one connection, cancelled streams and healthy siblings, 1/10/100/1000 simultaneous callers."
+            "Verified TLS H2: one connection, cancelled streams and healthy siblings, 1/10/100/1000 simultaneous callers, bounded soak."
         )
 
 
