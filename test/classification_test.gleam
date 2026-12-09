@@ -595,3 +595,39 @@ pub fn typesafe_usage_remains_required_and_validated_test() {
     },
   )
 }
+
+pub fn receipts_with_an_unknown_format_or_changed_questions_are_refused_test() {
+  let answer =
+    replay_classification(config(), request(), padded_response("null"))
+    |> should.be_ok
+  let receipt = classify.receipt_codec(large_wire(), receipt_questions())
+  let saved = codec.encode(receipt, answer) |> should.be_ok
+  codec.decode(receipt, saved) |> should.equal(Ok(answer))
+  list.each(
+    [
+      value.Array([
+        value.String("llm.classification.receipt.v2"),
+        value.String(answer.requested_model),
+        answer.state,
+        value.String(answer.request_json),
+        value.String(answer.response_json),
+      ]),
+      value.Array([
+        value.String("fabric.typesafe.receipt.v1"),
+        value.String(answer.request_json),
+      ]),
+      value.String(answer.response_json),
+    ],
+    fn(saved) { codec.decode(receipt, saved) |> should.be_error },
+  )
+  let changed =
+    classify.receipt_codec(
+      large_wire(),
+      question.ask(
+        "correct",
+        question.noul(value.String("Is it still correct?"), None),
+      ),
+    )
+  codec.decode(changed, saved) |> should.be_error
+  codec.encode(changed, answer) |> should.be_error
+}

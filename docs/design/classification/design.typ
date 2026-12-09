@@ -14,8 +14,8 @@
   ])
 
   #pending-ledger(
-    pending-entry(title: "Check carried-over classification bounds against code", kind: "verify", since: "2026-10-17", adr: [#adr(17)])[
-      The receipt bounds and the admission limits came from retired guides. The classification consumer exercises live admission and durable reconstruction. The numeric bounds and the evidence-failure cases are not yet checked against code.
+    pending-entry(title: "Decide who checks the kind of classification state", kind: "verify", since: "2026-10-17", adr: [#adr(17)])[
+      The other carried-over bounds and evidence-failure cases were checked against code and tests. One mismatch remains. This design says state content is text, an object or an array. Only the TypeSafe wire checks that; shared preparation and receipt restoration pass any JSON state to a custom wire.
     ],
   )
 
