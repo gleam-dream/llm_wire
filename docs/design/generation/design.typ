@@ -22,6 +22,9 @@
     pending-entry(title: "Specify advanced interaction lifecycles", kind: "ruling", since: "2026-10-06", adr: [#adr(6)])[
       Richer audio and video, embeddings, realtime and WebSockets, provider batch and background work, interrupted-stream resumption and optional remote cancellation acknowledgement need distinct protocol, state, ownership and compatibility contracts. They are not generation guarantees.
     ],
+    pending-entry(title: "Cached input and exhausted Google quotas are accepted and unbuilt", kind: "build", since: "2026-12-09", adr: [#adr(28)])[
+      Usage still reports each provider's own input count without cache parts, and advise still says another attempt may help for every Google quota overrun. #adr(29)
+    ],
     pending-entry(title: "Decide the OpenAI store default", kind: "ruling", since: "2026-11-19", adr: [#adr(21)])[
       openai.with_store sends store explicitly; without it the field is left out and OpenAI stores the response. LLM Wire never reads a stored response, so false could become the default. Flipping it silently changes existing callers' stored data, so it waits for a deliberate breaking change.
     ],
@@ -160,7 +163,7 @@
         [Progress alternatives are TextDelta, RefusalDelta, ReasoningDelta, ToolArgumentsDelta, UsageUpdate and UnrecognizedEvent. An unrecognized event retains the provider's bounded name, not its payload. A custom adapter returns text, tool_calls, output_limited, refused, unrecognized_stop or failed terminal values.],
         [Built-in reducers track provider routing keys, ordered blocks, completion flags, usage and observed evidence. Deltas after closure, contradictory routing, duplicate starts/ids, malformed arguments or incomplete normal terminal calls fail. Multiple tool calls remain in declaration order despite interleaved completion.],
         [Outcome(o) separates Answer(output, text, usage), NeedsTools(turn, issues, usage), OutputLimited(partial_text, partial_calls, usage), Refused(reason, usage) and UnrecognizedStop(reason, partial_text, partial_calls, usage). OutputLimited data is incomplete evidence and must not enter normal tool dispatch. A stop reason a reducer does not know ends the call with UnrecognizedStop, carrying the provider's own reason unchanged and what arrived before it: providers add stop reasons without notice, and failing the call would discard a paid answer, while calling it an answer would assert a meaning the library does not know. Its calls are not admitted against the catalog and must not enter normal tool dispatch. A known reason that names a provider-side fault still fails. ContentFiltered is a failure, distinct from a model's own refusal. #adr(22)],
-        [Usage is optional. Output tokens count every generated token, thoughts included, on every built-in provider; thought tokens hold the provider's thought count where it reports one and are otherwise None. Google's output is its candidate count plus its thought count, a count Google leaves out reading as zero. Each usage report replaces the previous one: Anthropic cumulative output updates replace the prior total rather than being summed, and Google/OpenAI report their own final or updated counts. No provider usage parity is claimed for cache billing. #adr(20)],
+        [Usage is optional. Output tokens count every generated token, thoughts included, on every built-in provider; thought tokens hold the provider's thought count where it reports one and are otherwise None. Google's output is its candidate count plus its thought count, a count Google leaves out reading as zero. Each usage report replaces the previous one: Anthropic cumulative output updates replace the prior total rather than being summed, and Google/OpenAI report their own final or updated counts. Input tokens count every input token the provider processed, cached ones included: the Anthropic adapter adds its cache reads and writes to its uncached count, and total tokens are input plus output. Cache read and cache write tokens are parts of the input a provider may report, otherwise None; OpenAI and Google report reads only. No provider parity is claimed for cache billing. #adr(20) #adr(28)],
       )
       #state-type(id: "block-state", title: "Provider block state", variants: ("absent", "open", "complete", "invalid"))
       #entity(id: "provider-block", title: "Provider block", description: [A routed text or argument buffer in one reducer.], kind: "entity", owner: "provider reducer", lifecycle: "stateful", domain: "generation")[
@@ -187,6 +190,12 @@
       #when[The reducer accepts the usage, as progress or with the outcome.]
       #then[Output tokens count every generated token, thoughts included.]
       #then[Thought tokens hold the provider's thought count, or None when the provider reports none.]
+    ]
+    #behavior(title: "Usage counts cached input as input", area: "Provider reduction", level: "interface")[
+      #given[A provider reports usage for a request that read from or wrote to its prompt cache.]
+      #when[The reducer accepts the usage.]
+      #then[Input tokens include the cached tokens on every built-in provider.]
+      #then[Cache read and cache write tokens hold the provider's counts, or None when the provider reports none.]
     ]
     #behavior(title: "An output-limited result shows how the limit was spent", area: "Provider reduction", level: "interface")[
       #given[The output limit ends a response that thought, even one with no visible output, and the provider reported usage.]
@@ -216,6 +225,12 @@
         #when[The reducer handles that filtering terminal.]
       #then[The failure contains ContentFiltered with stage and the provider's reason, and Completed send evidence.]
       #then[Retry advice says WillNotHelpUnchanged.]
+    ]
+    #behavior(title: "An exhausted Google quota is not worth waiting for", area: "Retry advice", level: "interface")[
+      #given[Google answers 429 RESOURCE_EXHAUSTED with QuotaFailure details.]
+      #when[The caller requests retry advice.]
+      #then[A violation with a zero quota value or a per-day quota id gives WillNotHelpUnchanged.]
+      #then[Any other overrun gives MayHelp, with the RetryInfo delay as the provider delay when no Retry-After was sent.]
     ]
   ])
 
@@ -378,8 +393,8 @@
       [error.kind classifies every error into the closed set Transport, ProviderError, ContentPolicy, UnusableResponse, OverLimit and Ended. The set gains no variants, so a caller's exhaustive match stays complete.],
       [Internal evidence retains NoRequestSent, RequestMayHaveReachedProvider, ResponseCompleted or EffectUnknown plus byte/progress flags. The byte and progress flags merge monotonically, so a later failure cannot clear an observation. The classification comes from the failure that ends the call. A reducer's EffectUnknown survives when the reducer itself ends the call: a failure the provider reports after a provider-hosted tool started is EffectUnknown, so public send evidence is MaybeSent, and any other provider-reported failure, one after application tool calls included, is ResponseCompleted. Every failure path of a wire agrees: OpenAI's error event, response.failed, and a completed or incomplete response that ends in failure. An HTTP failure carries the transport's classification, and a timer or limit failure the owner raises carries RequestMayHaveReachedProvider, whatever the reducer observed. Public #term("term-send-evidence") deliberately collapses both uncertain classifications, RequestMayHaveReachedProvider and EffectUnknown, to MaybeSent.],
       [advise reads Failure alone. HTTP unavailable/network/timeout failures may help; invalid/refused/too-large/cancelled/misuse/playback failures will not help unchanged. DeadlineExceeded may help; capacity, local cancellation and filtering will not; protocol, invalid output, stopped and unknown provider codes remain Unknown.],
-      [Statuses 408, 429, 500, 502, 503 and 504 may help; Anthropic 529 may help. Common client/account/request rejection statuses will not help unchanged. Provider error-code mappings are exact, per provider, for in-stream errors and for an error status's code; a code the mapping knows decides before the status, so OpenAI's insufficient_quota 429 will not help. Diagnostic prose is never parsed. #adr(23)],
-      [RetryDelay is #term("term-provider-delay") when Retry-After is readable, otherwise Backoff. Delay seconds and HTTP dates are supported; a past date yields zero. Prospect says neither replay-safe nor successful: the caller weighs sent/progress, hosted effects, remaining deadline, budgets and its chosen retry owner. #adr(3) records this distinction.],
+      [Statuses 408, 429, 500, 502, 503 and 504 may help; Anthropic 529 may help. Common client/account/request rejection statuses will not help unchanged. Provider error-code mappings are exact, per provider, for in-stream errors and for an error status's code; a code the mapping knows decides before the status, so OpenAI's insufficient_quota 429 will not help. A Google RESOURCE_EXHAUSTED status whose QuotaFailure details name a zero quota or a per-day quota will not help unchanged; other quota overruns may help. Diagnostic prose is never parsed. #adr(23) #adr(29)],
+      [RetryDelay is #term("term-provider-delay") when Retry-After is readable, or for Google a RetryInfo retryDelay in the error body, otherwise Backoff. Delay seconds and HTTP dates are supported; a past date yields zero. Prospect says neither replay-safe nor successful: the caller weighs sent/progress, hosted effects, remaining deadline, budgets and its chosen retry owner. #adr(3) records this distinction.],
       [LLM Wire performs no automatic retry. Scheduling a provider delay as a snooze may preserve a queue attempt, while ordinary queue retry consumes one under Grind's own contract. The application translates that distinction without a shared retry runtime.],
     )
     #behavior(title: "A provider failure after a hosted effect may have had effects", area: "Send evidence", level: "interface")[
