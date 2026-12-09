@@ -8,7 +8,7 @@ Google answers every quota overrun with HTTP 429 and `RESOURCE_EXHAUSTED`, wheth
 
 ## Decision
 
-- For a Google `Status` with `RESOURCE_EXHAUSTED`, `advise` reads the `google.rpc.QuotaFailure` violations in the retained error body, each on its own, so a malformed violation does not hide a valid one. A violation whose `quotaId` names a per-day window (`PerDay`) makes the advice `WillNotHelpUnchanged` with `Backoff`: waiting within a call's budget does not refill it, so Google's `RetryInfo` delay is not passed on. Any other quota overrun stays `MayHelp`.
+- For a Google `Status` with `RESOURCE_EXHAUSTED`, `advise` reads the `google.rpc.QuotaFailure` violations in the retained error body, each on its own, so a malformed violation does not hide a valid one. A violation whose `quotaId` names a per-day window (`PerDay`) makes the advice `WillNotHelpUnchanged` with `Backoff`: waiting within a call's budget does not refill it, so neither Google's `RetryInfo` delay nor a `Retry-After` header is passed on: an exhausted quota is always `Backoff`. Any other quota overrun stays `MayHelp`.
 - For a quota overrun that may help and has no `Retry-After`, the delay of a `google.rpc.RetryInfo` detail (`retryDelay`, such as `"27s"`) becomes the `ProviderDelay`. It is Google's equivalent of `Retry-After`.
 - The quota value is not read. Google writes these details as proto3 JSON, which omits a zero `int64`, so a zero quota never arrives as `"0"`.
 - Only these structured fields are read. The diagnostic message stays unparsed, and a body without them keeps the code's advice.

@@ -785,7 +785,9 @@ pub fn describe_failure(failure: Failure) -> String {
 /// other quota overruns may help. Prose is never parsed. The `delay` is
 /// `ProviderDelay` when the provider sent a readable `Retry-After` (delay
 /// seconds or an HTTP date), or, for a Google quota overrun that may help,
-/// a `RetryInfo` delay, and `Backoff` otherwise. LLM Wire never retries by itself, and `MayHelp`
+/// a `RetryInfo` delay, and `Backoff` otherwise. An exhausted Google quota
+/// is always `Backoff`, even with a `Retry-After`: waiting does not clear
+/// it. LLM Wire never retries by itself, and `MayHelp`
 /// does not make a `MaybeSent` call free: it may have spent tokens.
 ///
 /// ```gleam

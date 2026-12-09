@@ -456,6 +456,23 @@ pub fn google_zero_quota_will_not_help_test() {
   ))
 }
 
+/// An exhausted quota is Backoff even when the provider also sent a
+/// Retry-After: the delay names no time at which waiting clears it.
+pub fn google_exhausted_quota_is_backoff_despite_retry_after_test() {
+  google_quota(
+    quota_failure(
+      "{\"quotaId\":\"GenerateRequestsPerDayPerProjectPerModel-FreeTier\"}",
+    )
+      <> ","
+      <> retry_info,
+    Some(duration.seconds(30)),
+  )
+  |> should.equal(llm_wire.RetryAdvice(
+    llm_wire.WillNotHelpUnchanged,
+    llm_wire.Backoff,
+  ))
+}
+
 /// A zero quota that lists only per-minute violations cannot be told from a
 /// passing rate (ADR 0029's known gap): it may help after Google's delay.
 pub fn google_per_minute_only_quota_may_help_after_its_retry_delay_test() {
