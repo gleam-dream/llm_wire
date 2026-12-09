@@ -2,6 +2,40 @@
 
 Release notes begin with the first published version ([ADR 0016](docs/adr/0016-record-unpublished-changes-in-adrs-not-a-changelog.md)). Present behavior lives in the design layer, and the reasons for each change live in the ADRs.
 
+## 0.4.0
+
+This is a breaking release. The [migration guide](https://github.com/gleam-dream/llm_wire/blob/main/docs/MIGRATION.md) gives before and after code for each change, ordered by how many applications it affects.
+
+### Breaking
+
+- **`message.Usage` gains `cache_read_tokens: Option(Int)` and `cache_write_tokens: Option(Int)`.** Every construction of `message.Usage(...)` that does not name the new fields stops compiling, positional or labelled, and so does a pattern that lists the fields without `..`. Code that reads fields by label, or matches with `..`, is unaffected ([ADR 0028](https://github.com/gleam-dream/llm_wire/blob/main/docs/adr/0028-count-cached-tokens-as-input.md)).
+- **`input_tokens` counts every input token, cached ones included, on every built-in provider.** OpenAI and Google already counted cached input there. Anthropic reported only uncached input; its `input_tokens` now adds the cache reads and cache writes, and its `total_tokens` is that input plus output. An Anthropic call with prompt caching reports a larger input than before, so budgets and dashboards built on Anthropic input change in value ([ADR 0028](https://github.com/gleam-dream/llm_wire/blob/main/docs/adr/0028-count-cached-tokens-as-input.md)).
+- **Classification checks the state on every wire, not only TypeSafe.** `classify.prepare` and `classify.receipt_codec` admit only text, object or array state, without duplicate object keys and nested at most 128 levels; other state fails preparation with `InvalidClassificationContent`. A custom wire's encoder receives the state as the shared JSON parser reads it, not the caller's original value. A stored custom-wire receipt whose state is null, a number or a boolean, holds a duplicate key, or nests deeper than 128 no longer decodes. TypeSafe callers see no change.
+
+### Added
+
+- **Cache counts from each provider.** `cache_read_tokens` comes from OpenAI's `input_tokens_details.cached_tokens`, Google's `cachedContentTokenCount` and Anthropic's `cache_read_input_tokens`; `cache_write_tokens` from Anthropic's `cache_creation_input_tokens`. OpenAI and Google report no writes, so theirs is always `None`. A field the provider sends as zero is `Some(0)`; an absent one is `None`.
+- **`testing.with_usage` lowers the cache counts into each provider's wire.** On Anthropic the scripted input is sent as uncached input with the cache parts beside it, so `testing.events_for` panics on Anthropic usage whose cache reads and writes exceed its input tokens.
+
+### Changed
+
+- **`llm_wire.advise` reads the structured details of a Google `RESOURCE_EXHAUSTED` error status** ([ADR 0029](https://github.com/gleam-dream/llm_wire/blob/main/docs/adr/0029-classify-an-exhausted-google-quota.md)).
+  - A `QuotaFailure` violation whose `quotaId` names a per-day window (`PerDay`) gives `WillNotHelpUnchanged` with `Backoff`, even when the response carried `Retry-After`: waiting within a call's budget does not refill the quota. A free-tier model with a zero quota names such a window and is no longer retried by a caller that follows the advice.
+  - Any other Google quota overrun stays `MayHelp`. Without a `Retry-After`, its `RetryInfo` delay (such as `"27s"`) is the `ProviderDelay`, where it was `Backoff`. A scheduler that snoozes on a provider delay without spending an attempt must cap its snoozes.
+  - A zero quota whose violations name only per-minute windows is still `MayHelp`, because Google omits a zero quota value from the body. An in-stream `RESOURCE_EXHAUSTED` error carries no body and keeps `MayHelp` with `Backoff`.
+- **A failure the provider reports after one of its own hosted tools started has `sent: MaybeSent`, not `Completed`** ([ADR 0030](https://github.com/gleam-dream/llm_wire/blob/main/docs/adr/0030-report-maybesent-only-after-a-provider-hosted-tool.md)). Hosted tools are Anthropic `server_tool_use` and OpenAI's `web_search_call`, `file_search_call`, `code_interpreter_call`, `image_generation_call` and `mcp_call` items; the provider runs them, so their effect may already have happened. Gemini recognises none. Application function calls never make a failure `MaybeSent`, other provider-reported failures stay `Completed`, and HTTP, timer and limit failures keep their own classification. `llm_wire.advise` is unchanged.
+- **An Anthropic `message_delta` that restates the input or its cache counts replaces the counts from `message_start`.**
+
+### Fixed
+
+- **OpenAI and Anthropic ignore a usage report with a negative count**, input, output, total, thought or cache, as Google already did. The previous report, if any, stands.
+- **Anthropic reports no usage from a `message_delta` whose input is unknown.** Without a valid `message_start` report, a delta with only an output count used to report an input of 0 that nobody measured.
+
+### Compatibility
+
+- **The dependency ranges are unchanged:** `http_gun >= 0.4.0 and < 0.5.0`, `sinal >= 0.2.0 and < 0.4.0` and `json_blueprint >= 3.0.0 and < 4.0.0`.
+- Fabric's requirement `>= 0.3.0 and < 0.4.0` does not admit this release. Fabric widens it and adds the cache fields where it builds `message.Usage` or matches it positionally.
+
 ## 0.3.1
 
 This release corrects the retry advice for one Anthropic error and accepts Sinal 0.3. No signature changes.
