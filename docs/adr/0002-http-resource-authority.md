@@ -2,6 +2,8 @@
 
 <a id="adr-0002"></a>
 
+[ADR-0027](0027-state-allocation-bounds-from-dependency-evidence.md) settles the allocation verification this record left open.
+
 ## Decision and alternatives
 
 - The accepted 2026-09-30 migration uses one application-owned HTTP Gun client. LLM Wire retains provider admission, encoding, SSE reduction, semantic limits and conservative evidence; HTTP Gun owns generic HTTP/TLS, pooling, body resources, cancellation and fixtures.

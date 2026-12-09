@@ -1,0 +1,20 @@
+# State allocation bounds from dependency evidence
+
+<a id="adr-0027"></a>
+
+This settles the allocation verification that [ADR-0002](0002-http-resource-authority.md) left open. ADR-0002 otherwise stands.
+
+## Decision
+
+- Response header blocks are bounded by the parser limits of the resolved Gun and Cowlib versions, which HTTP Gun leaves at their defaults apart from the header count. The library adds no second parser and asks for no transport change: the evidence below shows the inherited limits refuse an oversized head before it is held whole. HTTP Gun's header byte and count limits judge the parsed head, so a head between HTTP Gun's limit and Gun's is parsed in full before it is refused.
+- JSON from a provider is decoded only after a byte limit has bounded its text. The decoders allocate in proportion to that text; the library adds no separate cap on decoded size, so the guarantee is a multiple of the applied byte limit, not the limit itself.
+- What reaches a reducer is bounded, and its progress and terminals pass shared admission. A custom reducer's own state and per-step allocation remain the adapter author's, as the generation design already states; the library neither measures nor caps them.
+- Rejected: setting Gun's `max_header_block_size` from HTTP Gun's header byte limit, which would tighten the H1 bound to that limit but belongs to HTTP Gun, not this package, and is not needed for a finite bound; capping each owner process with `max_heap_size`, which would turn any oversized reducer or decoder into a killed process and is a universal memory policy this library does not adopt.
+
+## Evidence and limits
+
+- Gun 2.6.0 `gun_http.erl:161-176` buffers an incomplete H1 head only while it stays within `max_header_block_size` (default 100000 bytes) and parses the head only once its end has arrived, so a parsed head is at most that limit plus one transport delivery. `gun_http.erl:349-356` counts fields after parsing; HTTP Gun sets that count. Trailers follow the same rule with `max_trailer_block_size` at `gun_http.erl:274-285`. On the gated runtime a plaintext delivery was at most the 9,216-byte inet buffer and a TLS delivery at most one 16,384-byte record.
+- Cowlib 2.21.0 `cow_http2.erl:116-117` refuses an H2 frame from its 9-byte header when its length exceeds `max_frame_size_received` (default 16384); `cow_http2_machine.erl:1317-1327` refuses a fragmented header block past `max_fragmented_header_block_size` (default 32768) before decoding; `cow_hpack.erl:114-124` stops decoding at `max_headers`, which HTTP Gun 0.4.0 sets to its header count plus one (`http_gun_ffi.erl:65-72`).
+- `llm_wire_upstream_allocation_test` serves each case from a local adversary: a complete 1 MiB H1 head, over plaintext and TLS, ends with `HeaderLimitReached` rather than a measured `ResponseHeaderBytes`; a 64,000-byte head is measured whole and refused by HTTP Gun; 150 H1 fields end with `HeaderLimitReached`; an H2 frame header declaring 16,385 bytes draws a `FRAME_SIZE_ERROR` GOAWAY with no payload sent; three 16,000-byte fragments and a 200-field HPACK block draw `ENHANCE_YOUR_CALM`.
+- The SSE framer bounds a line and an event before any reducer step (`sse.gleam`), and every provider JSON decode reads text bounded by an event, argument, text, error-body or HTTP collection limit. The same test runs adversarial 1 MiB shapes in a process whose heap may not grow past a budget: OTP 29's `json:decode` stayed within 16 heap words per input byte (measured peak about 8, deep nesting) and Blueprint's exact parse within 32 (measured peak about 14, integers and nesting). Measurements at 4 MiB gave the same ratios. Strings stay off-heap as sub-binaries or unescaped copies no larger than the input. `custom_reducer_never_receives_an_event_over_its_bound_test` shows an over-limit event failing the call before a custom reducer's step.
+- These are bounds of the pinned dependency and runtime versions. A dependency or OTP update that changes them fails those tests. They establish no bound on mailboxes, process heaps or off-heap binaries outside these paths, and no universal memory guarantee.
