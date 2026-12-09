@@ -409,3 +409,124 @@ pub fn a_scheduler_chooses_snooze_backoff_or_discard_from_the_advice_test() {
   choose(error.Status(529, None, None, "", None)) |> should.equal("backoff")
   choose(error.Status(401, None, None, "", None)) |> should.equal("discard")
 }
+
+// --- Google quota details (ADR 0029) -----------------------------------------
+
+fn google_quota(details: String, after: Option(duration.Duration)) {
+  let body =
+    "{\"error\":{\"code\":429,\"message\":\"Quota exceeded for metric PerDay, limit: 0\",\"status\":\"RESOURCE_EXHAUSTED\",\"details\":["
+    <> details
+    <> "]}}"
+  llm_wire.advise(failure(
+    message.Google,
+    error.Status(429, Some("RESOURCE_EXHAUSTED"), None, body, after),
+  ))
+}
+
+fn quota_failure(violation: String) -> String {
+  "{\"@type\":\"type.googleapis.com/google.rpc.QuotaFailure\",\"violations\":["
+  <> violation
+  <> "]}"
+}
+
+const retry_info =
+  "{\"@type\":\"type.googleapis.com/google.rpc.RetryInfo\",\"retryDelay\":\"27s\"}"
+
+pub fn google_zero_quota_will_not_help_test() {
+  let advice =
+    google_quota(
+      quota_failure(
+        "{\"quotaMetric\":\"generativelanguage.googleapis.com/generate_content_free_tier_requests\",\"quotaId\":\"GenerateRequestsPerMinutePerProjectPerModel-FreeTier\",\"quotaValue\":\"0\"}",
+      )
+        <> ","
+        <> retry_info,
+      None,
+    )
+  advice
+  |> should.equal(llm_wire.RetryAdvice(
+    llm_wire.WillNotHelpUnchanged,
+    llm_wire.ProviderDelay(duration.seconds(27)),
+  ))
+}
+
+pub fn google_per_day_quota_will_not_help_test() {
+  google_quota(
+    quota_failure(
+      "{\"quotaId\":\"GenerateRequestsPerDayPerProjectPerModel-FreeTier\",\"quotaValue\":\"250\"}",
+    ),
+    None,
+  )
+  |> should.equal(llm_wire.RetryAdvice(
+    llm_wire.WillNotHelpUnchanged,
+    llm_wire.Backoff,
+  ))
+}
+
+pub fn google_per_minute_quota_may_help_after_its_retry_delay_test() {
+  google_quota(
+    quota_failure(
+      "{\"quotaId\":\"GenerateRequestsPerMinutePerProjectPerModel\",\"quotaValue\":\"15\"}",
+    )
+      <> ","
+      <> "{\"@type\":\"type.googleapis.com/google.rpc.RetryInfo\",\"retryDelay\":\"1.5s\"}",
+    None,
+  )
+  |> should.equal(llm_wire.RetryAdvice(
+    llm_wire.MayHelp,
+    llm_wire.ProviderDelay(duration.milliseconds(1500)),
+  ))
+}
+
+pub fn google_retry_after_takes_precedence_over_retry_info_test() {
+  google_quota(retry_info, Some(duration.seconds(3)))
+  |> should.equal(llm_wire.RetryAdvice(
+    llm_wire.MayHelp,
+    llm_wire.ProviderDelay(duration.seconds(3)),
+  ))
+}
+
+pub fn google_malformed_quota_details_change_nothing_test() {
+  let malformed = [
+    "",
+    "42",
+    "{\"retryDelay\":\"27s\"}",
+    "{\"@type\":\"type.googleapis.com/google.rpc.QuotaFailure\",\"violations\":\"0\"}",
+    quota_failure("{\"quotaValue\":0,\"quotaId\":7}"),
+    "{\"@type\":\"type.googleapis.com/google.rpc.RetryInfo\",\"retryDelay\":\"soon\"}",
+    "{\"@type\":\"type.googleapis.com/google.rpc.RetryInfo\",\"retryDelay\":\"-5s\"}",
+    "{\"@type\":\"type.googleapis.com/google.rpc.RetryInfo\",\"retryDelay\":27}",
+    // A zero or per-day quota named in another detail type is not read.
+    "{\"@type\":\"type.googleapis.com/google.rpc.ErrorInfo\",\"quotaValue\":\"0\",\"quotaId\":\"PerDay\"}",
+  ]
+  list.each(malformed, fn(details) {
+    google_quota(details, None)
+    |> should.equal(llm_wire.RetryAdvice(llm_wire.MayHelp, llm_wire.Backoff))
+  })
+  // The message prose names PerDay and a zero limit; a body that is not JSON
+  // or has no details keeps the code's advice.
+  list.each(
+    [
+      "not json",
+      "{\"error\":{\"status\":\"RESOURCE_EXHAUSTED\",\"message\":\"PerDay limit: 0\"}}",
+    ],
+    fn(body) {
+      llm_wire.advise(failure(
+        message.Google,
+        error.Status(429, Some("RESOURCE_EXHAUSTED"), None, body, None),
+      ))
+      |> should.equal(llm_wire.RetryAdvice(llm_wire.MayHelp, llm_wire.Backoff))
+    },
+  )
+}
+
+pub fn quota_details_are_read_only_from_google_test() {
+  let body =
+    "{\"error\":{\"details\":["
+    <> quota_failure("{\"quotaValue\":\"0\"}")
+    <> "]}}"
+  llm_wire.advise(failure(
+    message.OpenAI,
+    error.Status(429, Some("RESOURCE_EXHAUSTED"), None, body, None),
+  )).prospect
+  |> should.equal(llm_wire.MayHelp)
+}

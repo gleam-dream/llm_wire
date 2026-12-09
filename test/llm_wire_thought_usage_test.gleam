@@ -32,6 +32,8 @@ fn usage(input: Int, output: Int, total: Int, thought) -> message.Usage {
     output_tokens: output,
     total_tokens: total,
     thought_tokens: thought,
+    cache_read_tokens: None,
+    cache_write_tokens: None,
   )
 }
 

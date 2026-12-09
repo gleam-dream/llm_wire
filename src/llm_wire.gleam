@@ -65,6 +65,7 @@ import llm_wire/internal/adapter
 import llm_wire/internal/api
 import llm_wire/internal/call
 import llm_wire/internal/config
+import llm_wire/internal/google
 import llm_wire/internal/http_client
 import llm_wire/internal/limits
 import llm_wire/internal/observe
@@ -776,9 +777,12 @@ pub fn describe_failure(failure: Failure) -> String {
 /// Anthropic's 529) may help. Provider error codes are matched exactly per
 /// provider, in a stream error and in an error status's `code`, where a
 /// known code decides before the status: OpenAI's `insufficient_quota` 429
-/// will not help. Prose is never parsed. The `delay` is `ProviderDelay` when the
-/// provider sent a readable `Retry-After` (delay seconds or an HTTP date)
-/// and `Backoff` otherwise. LLM Wire never retries by itself, and `MayHelp`
+/// will not help. A Google `RESOURCE_EXHAUSTED` status whose `QuotaFailure`
+/// details name a zero quota or a per-day quota will not help unchanged;
+/// other quota overruns may help. Prose is never parsed. The `delay` is
+/// `ProviderDelay` when the provider sent a readable `Retry-After` (delay
+/// seconds or an HTTP date), or else a Google `RetryInfo` delay, and
+/// `Backoff` otherwise. LLM Wire never retries by itself, and `MayHelp`
 /// does not make a `MaybeSent` call free: it may have spent tokens.
 ///
 /// ```gleam
@@ -806,6 +810,21 @@ pub fn advise(failure: Failure) -> RetryAdvice {
       )
     // The provider's code is more specific than the status: OpenAI answers
     // an exhausted quota and a rate limit both with 429.
+    // Google answers every quota overrun with RESOURCE_EXHAUSTED; its
+    // structured details tell a zero or per-day quota from a passing rate
+    // (ADR 0029).
+    error.Status(_, Some("RESOURCE_EXHAUSTED"), _, body, after)
+      if failure.provider == message.Google
+    -> {
+      let details = google.quota_details(body)
+      RetryAdvice(
+        case details.exhausted {
+          True -> WillNotHelpUnchanged
+          False -> MayHelp
+        },
+        delay(option.or(after, details.retry_delay)),
+      )
+    }
     error.Status(status, code, _, _, after) ->
       RetryAdvice(
         case option.map(code, assess_code(failure.provider, _)) {

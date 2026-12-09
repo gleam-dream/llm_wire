@@ -978,11 +978,25 @@ fn decode_response_completed() -> decode.Decoder(ResponseCompleted) {
             decode.success,
           )),
         )
+        // Cached tokens are part of `input_tokens`; OpenAI reports no
+        // cache writes (ADR 0028).
+        use cached <- decode.optional_field(
+          "input_tokens_details",
+          None,
+          decode.optional(decode.optional_field(
+            "cached_tokens",
+            None,
+            decode.optional(decode.int),
+            decode.success,
+          )),
+        )
         decode.success(message.Usage(
-          in_tok,
-          out_tok,
-          tot_tok,
-          option.flatten(reasoning),
+          input_tokens: in_tok,
+          output_tokens: out_tok,
+          total_tokens: tot_tok,
+          thought_tokens: option.flatten(reasoning),
+          cache_read_tokens: option.flatten(cached),
+          cache_write_tokens: None,
         ))
       }),
       fn(u) { decode.success(u) },

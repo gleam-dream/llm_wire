@@ -104,12 +104,20 @@ pub type Message {
 /// token, thoughts included, on every built-in provider: it is the quantity
 /// the output limit bounds. `thought_tokens` is the part the provider
 /// reports as the model's thinking, or `None` when it reports none.
+/// `input_tokens` counts every input token the provider processed, cached
+/// ones included, on every built-in provider, and `total_tokens` is input
+/// plus output. `cache_read_tokens` and `cache_write_tokens` are the parts of
+/// the input the provider reports as read from or written to its prompt
+/// cache, or `None` when it reports none; OpenAI and Google report reads
+/// only.
 pub type Usage {
   Usage(
     input_tokens: Int,
     output_tokens: Int,
     total_tokens: Int,
     thought_tokens: Option(Int),
+    cache_read_tokens: Option(Int),
+    cache_write_tokens: Option(Int),
   )
 }
 

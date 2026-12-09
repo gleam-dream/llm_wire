@@ -260,7 +260,10 @@ pub fn configured_refusal_keeps_usage_test() {
     llm_wire.prepare(local_config(server.port), request())
   llm_wire.run(owned_http, prepared)
   |> should.equal(
-    Ok(llm_wire.Refused("declined", Some(message.Usage(3, 2, 5, None)))),
+    Ok(llm_wire.Refused(
+      "declined",
+      Some(message.Usage(3, 2, 5, None, None, None)),
+    )),
   )
   fake_server.stop(server)
 }

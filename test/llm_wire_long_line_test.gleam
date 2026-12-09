@@ -8,7 +8,7 @@
 import gleam/bit_array
 import gleam/http/response
 import gleam/list
-import gleam/option.{Some}
+import gleam/option.{None, Some}
 import gleam/string
 import gleeunit/should
 import http_gun/testing as http_testing
@@ -96,7 +96,7 @@ pub fn openai_reply_over_20_kb_succeeds_with_default_limits_test() {
     Ok(llm_wire.Answer(
       output: expected,
       text: expected,
-      usage: Some(message.Usage(37, 5012, 5049, Some(0))),
+      usage: Some(message.Usage(37, 5012, 5049, Some(0), Some(0), None)),
     )),
   )
 }
