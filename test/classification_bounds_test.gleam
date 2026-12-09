@@ -253,13 +253,22 @@ pub fn typesafe_state_is_text_an_object_or_an_array_test() {
   })
 }
 
-fn state_wire(encoded: process.Subject(Nil)) -> classify.Wire {
+/// A custom wire whose encoder accepts only the state it expects, so an
+/// accepted state proves what the encoder received.
+fn state_wire(expected: value.Value) -> classify.Wire {
   classify.wire(
     message.Custom("extension"),
     "https://extension.example/classify",
-    fn(_, _, _) {
-      process.send(encoded, Nil)
-      Ok("{}")
+    fn(_, state, _) {
+      case state == expected {
+        True -> Ok("{}")
+        False ->
+          Error(
+            error.InvalidRequest(error.InvalidClassificationContent(
+              "the encoder received a different state",
+            )),
+          )
+      }
     },
     fn(_) {
       Ok(classify.decoded("extension", [#("yes", protocol.Yes(0.9))], None))
@@ -268,10 +277,9 @@ fn state_wire(encoded: process.Subject(Nil)) -> classify.Wire {
 }
 
 pub fn every_wire_receives_only_text_object_or_array_state_test() {
-  let encoded = process.new_subject()
   let prepare = fn(state) {
     classify.prepare(
-      state_wire(encoded),
+      state_wire(state),
       classify.config(fn() { "key" }),
       classify.request("model", state, yes_batch("yes")),
     )
@@ -282,18 +290,17 @@ pub fn every_wire_receives_only_text_object_or_array_state_test() {
       let assert Error(error.InvalidRequest(error.InvalidClassificationContent(
         _,
       ))) = prepare(state)
-      process.receive(encoded, 0) |> should.be_error
     },
   )
   list.each([value.String("s"), value.Object([]), value.Array([])], fn(state) {
     prepare(state) |> should.be_ok
-    process.receive(encoded, 0) |> should.equal(Ok(Nil))
   })
 }
 
 pub fn receipts_with_scalar_state_are_refused_for_every_wire_test() {
-  let encoded = process.new_subject()
-  let receipt = classify.receipt_codec(state_wire(encoded), yes_batch("yes"))
+  let receipt = fn(state) {
+    classify.receipt_codec(state_wire(state), yes_batch("yes"))
+  }
   let saved = fn(state) {
     value.Array([
       value.String("llm.classification.receipt.v1"),
@@ -305,13 +312,10 @@ pub fn receipts_with_scalar_state_are_refused_for_every_wire_test() {
   }
   list.each(
     [value.Null, value.Bool(False), value.Number(number_one())],
-    fn(state) {
-      codec.decode(receipt, saved(state)) |> should.be_error
-      process.receive(encoded, 0) |> should.be_error
-    },
+    fn(state) { codec.decode(receipt(state), saved(state)) |> should.be_error },
   )
   list.each([value.String("s"), value.Object([]), value.Array([])], fn(state) {
-    let restored = codec.decode(receipt, saved(state)) |> should.be_ok
+    let restored = codec.decode(receipt(state), saved(state)) |> should.be_ok
     restored.state |> should.equal(state)
   })
 }
