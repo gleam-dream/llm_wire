@@ -17,7 +17,11 @@ import llm_wire/message
 pub opaque type Reducer {
   Reducer(
     limits: limits.Limits,
+    /// Uncached input only, as Anthropic reports it; cache reads and writes
+    /// are added when usage is reported (ADR 0028).
     input_tokens: Int,
+    cache_read_tokens: Option(Int),
+    cache_write_tokens: Option(Int),
     output_tokens: Int,
     has_usage: Bool,
     thought_tokens: Option(Int),
@@ -70,6 +74,8 @@ pub fn new(limits: limits.Limits) -> Reducer {
   Reducer(
     limits: limits,
     input_tokens: 0,
+    cache_read_tokens: None,
+    cache_write_tokens: None,
     output_tokens: 0,
     has_usage: False,
     thought_tokens: None,
@@ -171,7 +177,63 @@ pub fn step(
 }
 
 type MessageStartPayload {
-  MessageStartPayload(id: Option(String), input_tokens: Int, output_tokens: Int)
+  MessageStartPayload(
+    id: Option(String),
+    input_tokens: Int,
+    cache: CacheTokens,
+    output_tokens: Int,
+  )
+}
+
+/// The cache parts of an Anthropic usage object: `Some` when the field is
+/// present, zero included.
+type CacheTokens {
+  CacheTokens(read: Option(Int), write: Option(Int))
+}
+
+/// A reported token count is never negative; a usage report with one is
+/// ignored whole, as on every built-in provider (ADR 0028). `counts` are the
+/// report's other counts, absent ones as zero.
+fn counts_are_valid(cache: CacheTokens, counts: List(Int)) -> Bool {
+  list.all(
+    [option.unwrap(cache.read, 0), option.unwrap(cache.write, 0), ..counts],
+    fn(count) { count >= 0 },
+  )
+}
+
+fn decode_cache_tokens() -> decode.Decoder(CacheTokens) {
+  use read <- decode.optional_field(
+    "cache_read_input_tokens",
+    None,
+    decode.optional(decode.int),
+  )
+  use write <- decode.optional_field(
+    "cache_creation_input_tokens",
+    None,
+    decode.optional(decode.int),
+  )
+  decode.success(CacheTokens(read, write))
+}
+
+/// The usage to report: input counts every input token, cache reads and
+/// writes included, and the total is input plus output (ADR 0028).
+fn usage_of(
+  reducer: Reducer,
+  output_tokens: Int,
+  thought_tokens: Option(Int),
+) -> message.Usage {
+  let input =
+    reducer.input_tokens
+    + option.unwrap(reducer.cache_read_tokens, 0)
+    + option.unwrap(reducer.cache_write_tokens, 0)
+  message.Usage(
+    input_tokens: input,
+    output_tokens: output_tokens,
+    total_tokens: input + output_tokens,
+    thought_tokens: thought_tokens,
+    cache_read_tokens: reducer.cache_read_tokens,
+    cache_write_tokens: reducer.cache_write_tokens,
+  )
 }
 
 fn decode_message_start() -> decode.Decoder(MessageStartPayload) {
@@ -186,6 +248,16 @@ fn decode_message_start() -> decode.Decoder(MessageStartPayload) {
     ["message", "usage", "input_tokens"],
     decode.int,
   )
+  use cache <- decode.optional_field(
+    "message",
+    CacheTokens(None, None),
+    decode.optional_field(
+      "usage",
+      CacheTokens(None, None),
+      decode_cache_tokens(),
+      decode.success,
+    ),
+  )
   use out_tok <- decode.optional_field(
     "message",
     0,
@@ -198,7 +270,7 @@ fn decode_message_start() -> decode.Decoder(MessageStartPayload) {
       fn(u) { decode.success(u) },
     ),
   )
-  decode.success(MessageStartPayload(id, in_tok, out_tok))
+  decode.success(MessageStartPayload(id, in_tok, cache, out_tok))
 }
 
 fn handle_message_start(
@@ -207,20 +279,31 @@ fn handle_message_start(
 ) -> Result(#(Reducer, List(message.Progress)), error.Error) {
   case json.parse(data, decode_message_start()) {
     Error(_) -> Error(error.Protocol("Malformed message_start payload"))
-    Ok(payload) -> {
-      Ok(
-        #(
-          Reducer(
-            ..reducer,
-            input_tokens: payload.input_tokens,
-            output_tokens: payload.output_tokens,
-            has_usage: True,
-            response_id: payload.id,
-          ),
-          [],
-        ),
-      )
-    }
+    // A usage report with a negative cache count is ignored (ADR 0028).
+    Ok(payload) ->
+      case
+        counts_are_valid(payload.cache, [
+          payload.input_tokens,
+          payload.output_tokens,
+        ])
+      {
+        True ->
+          Ok(
+            #(
+              Reducer(
+                ..reducer,
+                input_tokens: payload.input_tokens,
+                cache_read_tokens: payload.cache.read,
+                cache_write_tokens: payload.cache.write,
+                output_tokens: payload.output_tokens,
+                has_usage: True,
+                response_id: payload.id,
+              ),
+              [],
+            ),
+          )
+        False -> Ok(#(Reducer(..reducer, response_id: payload.id), []))
+      }
   }
 }
 
@@ -984,6 +1067,8 @@ type MessageDeltaPayload {
     stop_reason: Option(String),
     output_tokens: Option(Int),
     thinking_tokens: Option(Int),
+    input_tokens: Option(Int),
+    cache: CacheTokens,
   )
 }
 
@@ -1024,10 +1109,27 @@ fn decode_message_delta() -> decode.Decoder(MessageDeltaPayload) {
       fn(details) { decode.success(option.flatten(details)) },
     ),
   )
+  use input_tokens <- decode.optional_field(
+    "usage",
+    None,
+    decode.optional_field(
+      "input_tokens",
+      None,
+      decode.optional(decode.int),
+      decode.success,
+    ),
+  )
+  use cache <- decode.optional_field(
+    "usage",
+    CacheTokens(None, None),
+    decode_cache_tokens(),
+  )
   decode.success(MessageDeltaPayload(
     stop_reason,
     output_tokens,
     thinking_tokens,
+    input_tokens,
+    cache,
   ))
 }
 
@@ -1044,21 +1146,46 @@ fn handle_message_delta(
       }
       // Each usage report replaces the previous one; Anthropic reports the
       // thinking part of `output_tokens` on the final delta (ADR 0020).
+      // A delta may also restate the input and its cache parts; a reported
+      // count replaces the one from message_start. A report with a negative
+      // count is ignored whole (ADR 0028). Without a valid message_start
+      // report, a delta is usage only when it restates the input: an output
+      // count alone would report an input of 0 that nobody measured.
+      let usage_valid =
+        counts_are_valid(payload.cache, [
+          option.unwrap(payload.input_tokens, 0),
+          option.unwrap(payload.output_tokens, 0),
+          option.unwrap(payload.thinking_tokens, 0),
+        ])
+        && { reducer.has_usage || option.is_some(payload.input_tokens) }
+      let reducer = case usage_valid {
+        True ->
+          Reducer(
+            ..reducer,
+            has_usage: True,
+            input_tokens: option.unwrap(
+              payload.input_tokens,
+              reducer.input_tokens,
+            ),
+            cache_read_tokens: option.or(
+              payload.cache.read,
+              reducer.cache_read_tokens,
+            ),
+            cache_write_tokens: option.or(
+              payload.cache.write,
+              reducer.cache_write_tokens,
+            ),
+          )
+        False -> reducer
+      }
       let #(updated_out_tokens, updated_thought, progress) = case
         payload.output_tokens
       {
-        Some(ot) -> {
-          let tot = reducer.input_tokens + ot
-          let usage =
-            message.Usage(
-              input_tokens: reducer.input_tokens,
-              output_tokens: ot,
-              total_tokens: tot,
-              thought_tokens: payload.thinking_tokens,
-            )
+        Some(ot) if usage_valid -> {
+          let usage = usage_of(reducer, ot, payload.thinking_tokens)
           #(ot, payload.thinking_tokens, [message.UsageUpdate(usage)])
         }
-        None -> #(reducer.output_tokens, reducer.thought_tokens, [])
+        _ -> #(reducer.output_tokens, reducer.thought_tokens, [])
       }
 
       Ok(#(
@@ -1109,12 +1236,7 @@ fn handle_message_stop(
 
       let final_usage = case reducer.has_usage {
         True ->
-          Some(message.Usage(
-            input_tokens: reducer.input_tokens,
-            output_tokens: reducer.output_tokens,
-            total_tokens: reducer.input_tokens + reducer.output_tokens,
-            thought_tokens: reducer.thought_tokens,
-          ))
+          Some(usage_of(reducer, reducer.output_tokens, reducer.thought_tokens))
         False -> None
       }
 

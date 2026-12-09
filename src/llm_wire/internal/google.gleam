@@ -7,6 +7,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
+import gleam/time/duration.{type Duration}
 import llm_wire/error
 import llm_wire/internal/ids
 import llm_wire/internal/limits
@@ -242,14 +243,16 @@ fn extract_usage(
         get_field(meta, "promptTokenCount") |> result.try(get_int),
         count("candidatesTokenCount"),
         count("thoughtsTokenCount"),
+        count("cachedContentTokenCount"),
         get_field(meta, "totalTokenCount") |> result.try(get_int)
       {
-        Ok(prompt), Ok(candidates), Ok(thoughts), Ok(total) -> {
+        Ok(prompt), Ok(candidates), Ok(thoughts), Ok(cached), Ok(total) -> {
           let candidates = option.unwrap(candidates, 0)
           case
             prompt >= 0
             && candidates >= 0
             && option.unwrap(thoughts, 0) >= 0
+            && option.unwrap(cached, 0) >= 0
             && total >= 0
           {
             True -> {
@@ -259,6 +262,10 @@ fn extract_usage(
                   output_tokens: candidates + option.unwrap(thoughts, 0),
                   total_tokens: total,
                   thought_tokens: thoughts,
+                  // Cached tokens are part of the prompt count; Google
+                  // reports no cache writes (ADR 0028).
+                  cache_read_tokens: cached,
+                  cache_write_tokens: None,
                 )
               #(Reducer(..reducer, usage: Some(usage)), [
                 message.UsageUpdate(usage),
@@ -267,7 +274,7 @@ fn extract_usage(
             False -> #(reducer, [])
           }
         }
-        _, _, _, _ -> #(reducer, [])
+        _, _, _, _, _ -> #(reducer, [])
       }
     }
   }
@@ -712,5 +719,95 @@ fn dynamic_json(value: Dynamic) -> Result(json.Json, Nil) {
       }
     }
     Error(_) -> Error(Nil)
+  }
+}
+
+// --- quota details -----------------------------------------------------------
+
+/// What the structured details of a Google `RESOURCE_EXHAUSTED` error body
+/// say (ADR 0029): whether a violated quota is per-day, which waiting does
+/// not refill, and the `RetryInfo` delay. The quota value is not read:
+/// proto3 JSON omits a zero limit, so it never arrives as `"0"`. Malformed
+/// or missing details say nothing; the message prose is never read.
+pub type QuotaDetails {
+  QuotaDetails(exhausted: Bool, retry_delay: Option(Duration))
+}
+
+pub fn quota_details(body: String) -> QuotaDetails {
+  let details =
+    json.parse(
+      body,
+      decode.at(["error", "details"], decode.list(decode.dynamic)),
+    )
+    |> result.unwrap([])
+  let per_day = {
+    use id <- decode.field("quotaId", decode.string)
+    decode.success(string.contains(id, "PerDay"))
+  }
+  // Each violation is read on its own, so a malformed one does not hide a
+  // per-day one beside it.
+  let exhausted =
+    typed(
+      details,
+      "QuotaFailure",
+      decode.field("violations", decode.list(decode.dynamic), decode.success),
+    )
+    |> list.flatten
+    |> list.any(fn(violation) { decode.run(violation, per_day) == Ok(True) })
+  let retry_delay =
+    typed(
+      details,
+      "RetryInfo",
+      decode.field("retryDelay", decode.string, decode.success),
+    )
+    |> list.find_map(parse_delay)
+    |> option.from_result
+  QuotaDetails(exhausted, retry_delay)
+}
+
+/// The details of type `google.rpc.<name>` that `decoder` reads; others and
+/// malformed ones are skipped.
+fn typed(
+  details: List(Dynamic),
+  name: String,
+  decoder: decode.Decoder(a),
+) -> List(a) {
+  list.filter_map(details, fn(detail) {
+    case decode.run(detail, decode.at(["@type"], decode.string)) {
+      Ok(kind) if kind == "type.googleapis.com/google.rpc." <> name ->
+        decode.run(detail, decoder) |> result.replace_error(Nil)
+      _ -> Error(Nil)
+    }
+  })
+}
+
+/// A protobuf JSON duration: non-negative decimal seconds ending in `s`,
+/// such as `"27s"` or `"1.5s"`.
+fn parse_delay(text: String) -> Result(Duration, Nil) {
+  use seconds <- result.try(case string.ends_with(text, "s") {
+    True -> Ok(string.drop_end(text, 1))
+    False -> Error(Nil)
+  })
+  let #(whole, fraction) = case string.split_once(seconds, ".") {
+    Ok(#(whole, fraction)) -> #(whole, fraction)
+    Error(Nil) -> #(seconds, "0")
+  }
+  use whole <- result.try(digits(whole))
+  use nanos <- result.try(case string.length(fraction) <= 9 {
+    True -> digits(string.pad_end(fraction, 9, "0"))
+    False -> Error(Nil)
+  })
+  Ok(duration.add(duration.seconds(whole), duration.nanoseconds(nanos)))
+}
+
+/// A non-empty run of ASCII digits.
+fn digits(text: String) -> Result(Int, Nil) {
+  case
+    text != ""
+    && string.to_graphemes(text)
+    |> list.all(string.contains("0123456789", _))
+  {
+    True -> int.parse(text)
+    False -> Error(Nil)
   }
 }

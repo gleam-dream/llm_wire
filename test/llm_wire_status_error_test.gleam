@@ -4,6 +4,7 @@
 //// a bad key, without parsing the body.
 
 import gleam/option.{None, Some}
+import gleam/time/duration
 import http_test_helpers
 import llm_wire
 import llm_wire/anthropic
@@ -148,6 +149,17 @@ pub fn google_status_names_its_canonical_code_test() {
     ),
     ..,
   ) = failure.error
+}
+
+/// A per-minute overrun without a Retry-After header waits the RetryInfo
+/// delay from the retained body (ADR 0029).
+pub fn google_quota_retry_info_is_the_provider_delay_test() {
+  let failure = fail_with(google_config(), 429, google_quota)
+  assert llm_wire.advise(failure)
+    == llm_wire.RetryAdvice(
+      llm_wire.MayHelp,
+      llm_wire.ProviderDelay(duration.seconds(35)),
+    )
 }
 
 pub fn google_invalid_argument_will_not_help_test() {

@@ -393,19 +393,207 @@ pub fn failures_without_response_headers_advise_a_backoff_test() {
   })
 }
 
-/// grind's choice: snooze for a provider's delay, back off otherwise, and
-/// discard when a retry will not help.
+/// grind's choice: snooze for a provider's delay without spending an
+/// attempt until its own snooze cap, back off otherwise, and discard when a
+/// retry will not help. The cap matters: a provider can name a delay for a
+/// quota that waiting never clears (ADR 0029).
 pub fn a_scheduler_chooses_snooze_backoff_or_discard_from_the_advice_test() {
-  let choose = fn(problem) {
+  let max_snoozes = 3
+  let choose = fn(problem, snoozes) {
     case llm_wire.advise(failure(message.Anthropic, problem)) {
-      llm_wire.RetryAdvice(llm_wire.MayHelp, llm_wire.ProviderDelay(_)) ->
-        "snooze"
-      llm_wire.RetryAdvice(llm_wire.MayHelp, llm_wire.Backoff) -> "backoff"
+      llm_wire.RetryAdvice(llm_wire.MayHelp, llm_wire.ProviderDelay(_))
+        if snoozes < max_snoozes
+      -> "snooze"
+      llm_wire.RetryAdvice(llm_wire.MayHelp, _) -> "backoff"
       llm_wire.RetryAdvice(_, _) -> "discard"
     }
   }
-  choose(error.Status(429, None, None, "", Some(duration.seconds(2))))
-  |> should.equal("snooze")
-  choose(error.Status(529, None, None, "", None)) |> should.equal("backoff")
-  choose(error.Status(401, None, None, "", None)) |> should.equal("discard")
+  let limited = error.Status(429, None, None, "", Some(duration.seconds(2)))
+  choose(limited, 0) |> should.equal("snooze")
+  // Past the cap, the same advice spends an attempt instead.
+  choose(limited, max_snoozes) |> should.equal("backoff")
+  choose(error.Status(529, None, None, "", None), 0) |> should.equal("backoff")
+  choose(error.Status(401, None, None, "", None), 0) |> should.equal("discard")
+}
+
+// --- Google quota details (ADR 0029) -----------------------------------------
+
+fn google_quota(details: String, after: Option(duration.Duration)) {
+  let body =
+    "{\"error\":{\"code\":429,\"message\":\"Quota exceeded for metric PerDay, limit: 0\",\"status\":\"RESOURCE_EXHAUSTED\",\"details\":["
+    <> details
+    <> "]}}"
+  llm_wire.advise(failure(
+    message.Google,
+    error.Status(429, Some("RESOURCE_EXHAUSTED"), None, body, after),
+  ))
+}
+
+fn quota_failure(violation: String) -> String {
+  "{\"@type\":\"type.googleapis.com/google.rpc.QuotaFailure\",\"violations\":["
+  <> violation
+  <> "]}"
+}
+
+const retry_info =
+  "{\"@type\":\"type.googleapis.com/google.rpc.RetryInfo\",\"retryDelay\":\"27s\"}"
+
+/// A free-tier model with a zero quota, as Google answers it: proto3 JSON
+/// leaves the zero limit out, so only the per-day quota id tells it apart.
+/// Its RetryInfo delay is not passed on.
+pub fn google_zero_quota_will_not_help_test() {
+  google_quota(
+    quota_failure(
+      "{\"quotaMetric\":\"generativelanguage.googleapis.com/generate_content_free_tier_requests\",\"quotaId\":\"GenerateRequestsPerDayPerProjectPerModel-FreeTier\",\"quotaDimensions\":{\"location\":\"global\",\"model\":\"gemini-3.8-pro\"}},{\"quotaMetric\":\"generativelanguage.googleapis.com/generate_content_free_tier_requests\",\"quotaId\":\"GenerateRequestsPerMinutePerProjectPerModel-FreeTier\",\"quotaDimensions\":{\"location\":\"global\",\"model\":\"gemini-3.8-pro\"}}",
+    )
+      <> ","
+      <> retry_info,
+    None,
+  )
+  |> should.equal(llm_wire.RetryAdvice(
+    llm_wire.WillNotHelpUnchanged,
+    llm_wire.Backoff,
+  ))
+}
+
+/// An exhausted quota is Backoff even when the provider also sent a
+/// Retry-After: the delay names no time at which waiting clears it.
+pub fn google_exhausted_quota_is_backoff_despite_retry_after_test() {
+  google_quota(
+    quota_failure(
+      "{\"quotaId\":\"GenerateRequestsPerDayPerProjectPerModel-FreeTier\"}",
+    )
+      <> ","
+      <> retry_info,
+    Some(duration.seconds(30)),
+  )
+  |> should.equal(llm_wire.RetryAdvice(
+    llm_wire.WillNotHelpUnchanged,
+    llm_wire.Backoff,
+  ))
+}
+
+/// A zero quota that lists only per-minute violations cannot be told from a
+/// passing rate (ADR 0029's known gap): it may help after Google's delay.
+pub fn google_per_minute_only_quota_may_help_after_its_retry_delay_test() {
+  google_quota(
+    quota_failure(
+      "{\"quotaMetric\":\"generativelanguage.googleapis.com/generate_content_free_tier_input_token_count\",\"quotaId\":\"GenerateContentInputTokensPerModelPerMinute-FreeTier\",\"quotaDimensions\":{\"location\":\"global\",\"model\":\"gemini-3.8-pro\"}}",
+    )
+      <> ","
+      <> retry_info,
+    None,
+  )
+  |> should.equal(llm_wire.RetryAdvice(
+    llm_wire.MayHelp,
+    llm_wire.ProviderDelay(duration.seconds(27)),
+  ))
+}
+
+/// A malformed violation does not hide a per-day one beside it.
+pub fn a_malformed_violation_does_not_hide_a_per_day_one_test() {
+  google_quota(
+    quota_failure(
+      "{\"quotaId\":7},\"garbage\",{\"quotaId\":\"GenerateRequestsPerDayPerProjectPerModel-FreeTier\"}",
+    ),
+    None,
+  )
+  |> should.equal(llm_wire.RetryAdvice(
+    llm_wire.WillNotHelpUnchanged,
+    llm_wire.Backoff,
+  ))
+}
+
+/// A quota error inside a stream has no body to read, so it keeps the code's
+/// advice.
+pub fn an_in_stream_quota_error_keeps_the_codes_advice_test() {
+  llm_wire.advise(failure(
+    message.Google,
+    error.Provider(Some("RESOURCE_EXHAUSTED"), "Quota exceeded"),
+  ))
+  |> should.equal(llm_wire.RetryAdvice(llm_wire.MayHelp, llm_wire.Backoff))
+}
+
+pub fn google_per_day_quota_will_not_help_test() {
+  google_quota(
+    quota_failure(
+      "{\"quotaId\":\"GenerateRequestsPerDayPerProjectPerModel-FreeTier\"}",
+    ),
+    None,
+  )
+  |> should.equal(llm_wire.RetryAdvice(
+    llm_wire.WillNotHelpUnchanged,
+    llm_wire.Backoff,
+  ))
+}
+
+pub fn google_per_minute_quota_may_help_after_its_retry_delay_test() {
+  google_quota(
+    quota_failure(
+      "{\"quotaId\":\"GenerateRequestsPerMinutePerProjectPerModel\"}",
+    )
+      <> ","
+      <> "{\"@type\":\"type.googleapis.com/google.rpc.RetryInfo\",\"retryDelay\":\"1.5s\"}",
+    None,
+  )
+  |> should.equal(llm_wire.RetryAdvice(
+    llm_wire.MayHelp,
+    llm_wire.ProviderDelay(duration.milliseconds(1500)),
+  ))
+}
+
+pub fn google_retry_after_takes_precedence_over_retry_info_test() {
+  google_quota(retry_info, Some(duration.seconds(3)))
+  |> should.equal(llm_wire.RetryAdvice(
+    llm_wire.MayHelp,
+    llm_wire.ProviderDelay(duration.seconds(3)),
+  ))
+}
+
+pub fn google_malformed_quota_details_change_nothing_test() {
+  let malformed = [
+    "",
+    "42",
+    "{\"retryDelay\":\"27s\"}",
+    "{\"@type\":\"type.googleapis.com/google.rpc.QuotaFailure\",\"violations\":\"0\"}",
+    quota_failure("{\"quotaId\":7}"),
+    "{\"@type\":\"type.googleapis.com/google.rpc.RetryInfo\",\"retryDelay\":\"soon\"}",
+    "{\"@type\":\"type.googleapis.com/google.rpc.RetryInfo\",\"retryDelay\":\"-5s\"}",
+    "{\"@type\":\"type.googleapis.com/google.rpc.RetryInfo\",\"retryDelay\":27}",
+    // A per-day quota named in another detail type is not read.
+    "{\"@type\":\"type.googleapis.com/google.rpc.ErrorInfo\",\"quotaId\":\"PerDay\"}",
+  ]
+  list.each(malformed, fn(details) {
+    google_quota(details, None)
+    |> should.equal(llm_wire.RetryAdvice(llm_wire.MayHelp, llm_wire.Backoff))
+  })
+  // The message prose names PerDay and a zero limit; a body that is not JSON
+  // or has no details keeps the code's advice.
+  list.each(
+    [
+      "not json",
+      "{\"error\":{\"status\":\"RESOURCE_EXHAUSTED\",\"message\":\"PerDay limit: 0\"}}",
+    ],
+    fn(body) {
+      llm_wire.advise(failure(
+        message.Google,
+        error.Status(429, Some("RESOURCE_EXHAUSTED"), None, body, None),
+      ))
+      |> should.equal(llm_wire.RetryAdvice(llm_wire.MayHelp, llm_wire.Backoff))
+    },
+  )
+}
+
+pub fn quota_details_are_read_only_from_google_test() {
+  let body =
+    "{\"error\":{\"details\":["
+    <> quota_failure(
+      "{\"quotaId\":\"GenerateRequestsPerDayPerProjectPerModel\"}",
+    )
+    <> "]}}"
+  llm_wire.advise(failure(
+    message.OpenAI,
+    error.Status(429, Some("RESOURCE_EXHAUSTED"), None, body, None),
+  )).prospect
+  |> should.equal(llm_wire.MayHelp)
 }

@@ -287,6 +287,8 @@ pub fn gemini_takes_a_thinking_level_test() {
       output_tokens: 1,
       total_tokens: 14,
       thought_tokens: None,
+      cache_read_tokens: None,
+      cache_write_tokens: None,
     )),
     ..,
   )) = outcome
@@ -306,6 +308,8 @@ pub fn gemini_cut_off_while_thinking_shows_how_the_limit_was_spent_test() {
         output_tokens: 60,
         total_tokens: 80,
         thought_tokens: Some(60),
+        cache_read_tokens: None,
+        cache_write_tokens: None,
       )),
     )),
   )
@@ -316,7 +320,14 @@ pub fn openai_takes_a_reasoning_effort_test() {
   string.contains(body, "\"reasoning\":{\"effort\":\"low\"}") |> should.be_true
   let assert Ok(llm_wire.Answer(
     output: "Paris",
-    usage: Some(message.Usage(thought_tokens: Some(_), ..)),
+    // The recorded response read nothing from the cache: a reported zero,
+    // and OpenAI reports no cache writes.
+    usage: Some(message.Usage(
+      thought_tokens: Some(_),
+      cache_read_tokens: Some(0),
+      cache_write_tokens: None,
+      ..,
+    )),
     ..,
   )) = outcome
 }

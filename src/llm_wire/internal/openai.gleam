@@ -978,16 +978,46 @@ fn decode_response_completed() -> decode.Decoder(ResponseCompleted) {
             decode.success,
           )),
         )
+        // Cached tokens are part of `input_tokens`; OpenAI reports no
+        // cache writes (ADR 0028).
+        use cached <- decode.optional_field(
+          "input_tokens_details",
+          None,
+          decode.optional(decode.optional_field(
+            "cached_tokens",
+            None,
+            decode.optional(decode.int),
+            decode.success,
+          )),
+        )
         decode.success(message.Usage(
-          in_tok,
-          out_tok,
-          tot_tok,
-          option.flatten(reasoning),
+          input_tokens: in_tok,
+          output_tokens: out_tok,
+          total_tokens: tot_tok,
+          thought_tokens: option.flatten(reasoning),
+          cache_read_tokens: option.flatten(cached),
+          cache_write_tokens: None,
         ))
       }),
       fn(u) { decode.success(u) },
     ),
   )
+  // A negative count makes the report unusable, as on every built-in
+  // provider (ADR 0028).
+  let usage =
+    option.then(usage, fn(usage: message.Usage) {
+      let counts = [
+        usage.input_tokens,
+        usage.output_tokens,
+        usage.total_tokens,
+        option.unwrap(usage.thought_tokens, 0),
+        option.unwrap(usage.cache_read_tokens, 0),
+      ]
+      case list.all(counts, fn(count) { count >= 0 }) {
+        True -> Some(usage)
+        False -> None
+      }
+    })
   decode.success(ResponseCompleted(id, status, usage))
 }
 

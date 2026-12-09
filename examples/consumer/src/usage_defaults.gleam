@@ -3,7 +3,7 @@
 
 import gleam/io
 import gleam/list
-import gleam/option.{Some}
+import gleam/option.{None, Some}
 import gleam/string
 import gleam/time/duration
 import llm_wire
@@ -90,6 +90,8 @@ fn thinking_level() -> Nil {
       output_tokens: 1020,
       total_tokens: 1030,
       thought_tokens: Some(979),
+      cache_read_tokens: None,
+      cache_write_tokens: None,
     )
   let reply =
     testing.events_for(
@@ -107,5 +109,34 @@ fn thinking_level() -> Nil {
     <> " output tokens, "
     <> string.inspect(thought)
     <> " of them thought",
+  )
+
+  // Input tokens count cached input on every provider; `cache_read_tokens`
+  // is the part read from the provider's prompt cache.
+  let cached =
+    message.Usage(
+      input_tokens: 1200,
+      output_tokens: 20,
+      total_tokens: 1220,
+      thought_tokens: None,
+      cache_read_tokens: Some(1024),
+      cache_write_tokens: None,
+    )
+  let reply =
+    testing.events_for(
+      message.Google,
+      testing.text("done") |> testing.with_usage(cached),
+    )
+  let assert Ok(llm_wire.Answer(usage: Some(usage), ..)) = {
+    use client <- scripted([testing.exchange(call, reply)])
+    llm_wire.run(client, call)
+  }
+  let assert Some(read) = usage.cache_read_tokens
+  io.println(
+    "cached input: "
+    <> string.inspect(read)
+    <> " of "
+    <> string.inspect(usage.input_tokens)
+    <> " input tokens read from the cache",
   )
 }

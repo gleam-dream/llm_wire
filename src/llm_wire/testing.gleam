@@ -606,7 +606,11 @@ pub fn with_usage(reply: Reply, usage: Usage) -> Reply {
         #("input_tokens", json.int(usage.input_tokens)),
         #("output_tokens", json.int(usage.output_tokens)),
         #("total_tokens", json.int(usage.total_tokens)),
-        ..thought_field("thought_tokens", usage)
+        ..list.flatten([
+          count_field("thought_tokens", usage.thought_tokens),
+          count_field("cache_read_tokens", usage.cache_read_tokens),
+          count_field("cache_write_tokens", usage.cache_write_tokens),
+        ])
       ]),
     )
   case reply {
@@ -906,18 +910,26 @@ fn usage_decoder() -> decode.Decoder(Usage) {
   use input <- decode.field("input_tokens", decode.int)
   use output <- decode.field("output_tokens", decode.int)
   use total <- decode.field("total_tokens", decode.int)
-  use thought <- decode.optional_field(
-    "thought_tokens",
-    None,
-    decode.optional(decode.int),
-  )
-  decode.success(message.Usage(input, output, total, thought))
+  let count = fn(name, next) {
+    decode.optional_field(name, None, decode.optional(decode.int), next)
+  }
+  use thought <- count("thought_tokens")
+  use cache_read <- count("cache_read_tokens")
+  use cache_write <- count("cache_write_tokens")
+  decode.success(message.Usage(
+    input,
+    output,
+    total,
+    thought,
+    cache_read,
+    cache_write,
+  ))
 }
 
-/// `name: count` when the usage reports a thought count, for lowering it into
-/// each wire's own field.
-fn thought_field(name: String, usage: Usage) -> List(#(String, json.Json)) {
-  case usage.thought_tokens {
+/// `name: count` when the usage reports the count, for lowering it into each
+/// wire's own field.
+fn count_field(name: String, count: Option(Int)) -> List(#(String, json.Json)) {
+  case count {
     Some(count) -> [#(name, json.int(count))]
     None -> []
   }
@@ -969,7 +981,9 @@ type Script {
 /// arguments, which must be a JSON object (other text is sent as
 /// `{"unparsed_arguments": text}`); Anthropic always reports usage.
 /// `refusal` panics on Anthropic and Google and `prompt_blocked` on OpenAI
-/// and Anthropic, whose wires do not carry them.
+/// and Anthropic, whose wires do not carry them. On Anthropic, usage whose
+/// cache read and write tokens exceed its input tokens panics too: the wire
+/// reports uncached input, which would be negative.
 pub fn events_for(provider: Provider, reply: Reply) -> Reply {
   case reply, provider {
     Status(..), _ | Stream(Native, _, _), _ | _, message.Custom(_) -> reply
@@ -1195,26 +1209,55 @@ fn message_item(
 }
 
 fn usage_json(usage: Usage) -> json.Json {
-  let details = case thought_field("reasoning_tokens", usage) {
-    [] -> []
-    fields -> [#("output_tokens_details", json.object(fields))]
+  // OpenAI reports no cache writes, so a scripted write count is dropped.
+  let details = fn(member, name, count) {
+    case count_field(name, count) {
+      [] -> []
+      fields -> [#(member, json.object(fields))]
+    }
   }
   json.object([
     #("input_tokens", json.int(usage.input_tokens)),
     #("output_tokens", json.int(usage.output_tokens)),
     #("total_tokens", json.int(usage.total_tokens)),
-    ..details
+    ..list.flatten([
+      details("input_tokens_details", "cached_tokens", usage.cache_read_tokens),
+      details("output_tokens_details", "reasoning_tokens", usage.thought_tokens),
+    ])
   ])
 }
 
+/// Anthropic's uncached input. Its wire has no negative count, so usage
+/// whose cache parts exceed its input cannot be lowered into it.
+fn uncached_input(usage: Usage) -> Int {
+  let uncached =
+    usage.input_tokens
+    - option.unwrap(usage.cache_read_tokens, 0)
+    - option.unwrap(usage.cache_write_tokens, 0)
+  case uncached < 0 {
+    True ->
+      panic as "llm_wire/testing: Anthropic's wire cannot carry usage whose cache read and write tokens exceed its input tokens"
+    False -> uncached
+  }
+}
+
 fn anthropic_events(script: Script) -> List(String) {
-  let #(input, output) = case script.usage {
-    Some(usage) -> #(usage.input_tokens, usage.output_tokens)
-    None -> #(0, 0)
+  // Anthropic reports uncached input with its cache reads and writes beside
+  // it; the reducer adds them back.
+  let #(input, output, cache) = case script.usage {
+    Some(usage) -> #(
+      uncached_input(usage),
+      usage.output_tokens,
+      list.flatten([
+        count_field("cache_read_input_tokens", usage.cache_read_tokens),
+        count_field("cache_creation_input_tokens", usage.cache_write_tokens),
+      ]),
+    )
+    None -> #(0, 0, [])
   }
   let thinking = case script.usage {
     Some(usage) ->
-      case thought_field("thinking_tokens", usage) {
+      case count_field("thinking_tokens", usage.thought_tokens) {
         [] -> []
         fields -> [#("output_tokens_details", json.object(fields))]
       }
@@ -1293,6 +1336,7 @@ fn anthropic_events(script: Script) -> List(String) {
                 json.object([
                   #("input_tokens", json.int(input)),
                   #("output_tokens", json.int(0)),
+                  ..cache
                 ]),
               ),
             ]),
@@ -1370,7 +1414,12 @@ fn google_events(script: Script) -> List(String) {
             )),
           ),
           #("totalTokenCount", json.int(usage.total_tokens)),
-          ..thought_field("thoughtsTokenCount", usage)
+          // Google reports no cache writes, so a scripted write count is
+          // dropped.
+          ..list.flatten([
+            count_field("thoughtsTokenCount", usage.thought_tokens),
+            count_field("cachedContentTokenCount", usage.cache_read_tokens),
+          ])
         ]),
       )
     None -> ""

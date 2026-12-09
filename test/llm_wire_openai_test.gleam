@@ -262,6 +262,8 @@ pub fn openai_text_stream_test() {
       output_tokens: 5,
       total_tokens: 15,
       thought_tokens: None,
+      cache_read_tokens: None,
+      cache_write_tokens: None,
     )),
   ])
 
@@ -274,6 +276,8 @@ pub fn openai_text_stream_test() {
         output_tokens: 5,
         total_tokens: 15,
         thought_tokens: None,
+        cache_read_tokens: None,
+        cache_write_tokens: None,
       )),
     )),
   )

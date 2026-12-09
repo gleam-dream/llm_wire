@@ -94,6 +94,8 @@ pub fn anthropic_text_stream_test() {
       output_tokens: 10,
       total_tokens: 25,
       thought_tokens: None,
+      cache_read_tokens: None,
+      cache_write_tokens: None,
     )),
   ])
 
@@ -117,6 +119,8 @@ pub fn anthropic_text_stream_test() {
         output_tokens: 10,
         total_tokens: 25,
         thought_tokens: None,
+        cache_read_tokens: None,
+        cache_write_tokens: None,
       )),
     )),
   )
@@ -213,6 +217,8 @@ pub fn anthropic_tool_use_stream_test() {
       output_tokens: 35,
       total_tokens: 55,
       thought_tokens: None,
+      cache_read_tokens: None,
+      cache_write_tokens: None,
     )),
   )
 
@@ -372,6 +378,8 @@ pub fn anthropic_cumulative_usage_replacement_test() {
       output_tokens: 10,
       total_tokens: 110,
       thought_tokens: None,
+      cache_read_tokens: None,
+      cache_write_tokens: None,
     )),
   ])
 
@@ -391,6 +399,8 @@ pub fn anthropic_cumulative_usage_replacement_test() {
       output_tokens: 25,
       total_tokens: 125,
       thought_tokens: None,
+      cache_read_tokens: None,
+      cache_write_tokens: None,
     )),
   ])
 }
