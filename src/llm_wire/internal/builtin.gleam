@@ -1244,10 +1244,16 @@ fn map_builtin_terminal(
         stream_types.UnrecognizedStop(reason, text, calls) ->
           adapter.UnrecognizedStop(reason, text, calls, usage)
       })
-    Some(stream_types.StreamFailed(failure, _)) ->
-      Some(adapter.Failed(failure, None))
+    // The reducer's EffectUnknown survives: a hosted effect may have
+    // happened before the provider reported the failure.
+    Some(stream_types.StreamFailed(failure, evidence)) ->
+      Some(adapter.Failed(
+        failure,
+        None,
+        evidence.classification == stream_types.EffectUnknown,
+      ))
     Some(stream_types.StreamCancelledLocally(_)) ->
-      Some(adapter.Failed(error.Cancelled, None))
+      Some(adapter.Failed(error.Cancelled, None, False))
   }
 }
 

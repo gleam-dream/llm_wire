@@ -577,10 +577,9 @@ fn failed_classification(
 }
 
 /// After a hosted tool started, the failure that ends the call decides the
-/// classification: a provider-reported error ends with ResponseCompleted (the
-/// reducer's EffectUnknown is not carried), an HTTP failure keeps the
-/// transport's classification, and an owner timer or limit failure reports
-/// RequestMayHaveReachedProvider.
+/// classification: a provider-reported error keeps the reducer's
+/// EffectUnknown, an HTTP failure keeps the transport's classification, and
+/// an owner timer or limit failure reports RequestMayHaveReachedProvider.
 pub fn the_failure_that_ends_the_call_decides_its_classification_test() {
   let start = fn(bounds, timeouts) {
     let assert Ok(stream) =
@@ -599,8 +598,7 @@ pub fn the_failure_that_ends_the_call_decides_its_classification_test() {
   owner.feed_chunk(stream, <<
     "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"failure\"}}\n\n":utf8,
   >>)
-  failed_classification(stream)
-  |> should.equal(stream_types.ResponseCompleted)
+  failed_classification(stream) |> should.equal(stream_types.EffectUnknown)
 
   // An HTTP failure ends the call.
   let stream = start(limits.default(), config.default_timeouts())

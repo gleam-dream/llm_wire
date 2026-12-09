@@ -1153,11 +1153,16 @@ fn terminal_provider(
       |> result.map(fn(_) {
         Some(stream_types.StreamFinished(stream_types.Refused(reason), usage))
       })
-    Some(adapter.Failed(problem, _usage)) ->
+    // A provider-reported failure completes the response, unless the
+    // reducer reported a hosted effect whose outcome it leaves unknown.
+    Some(adapter.Failed(problem, _usage, effect_unknown)) ->
       Ok(
         Some(stream_types.StreamFailed(
           problem,
-          evidence(state, stream_types.ResponseCompleted),
+          evidence(state, case effect_unknown {
+            True -> stream_types.EffectUnknown
+            False -> stream_types.ResponseCompleted
+          }),
         )),
       )
   }

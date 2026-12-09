@@ -844,6 +844,7 @@ fn step(
             terminal: Some(adapter.Failed(
               error.Provider(Some(code), reason),
               turn.usage,
+              False,
             )),
           ),
           [],
@@ -865,11 +866,13 @@ fn step(
           Ok(adapter.Failed(
             error.ContentFiltered(error.InOutput, reason),
             turn.usage,
+            False,
           ))
         "blocked", [] ->
           Ok(adapter.Failed(
             error.ContentFiltered(error.InPrompt, reason),
             turn.usage,
+            False,
           ))
         _, _ ->
           Error(error.Protocol(
