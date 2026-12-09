@@ -297,6 +297,31 @@ pub fn every_wire_receives_only_text_object_or_array_state_test() {
   })
 }
 
+/// Admitted state passes through the shared JSON parse before a wire
+/// encodes it, so a custom encoder receives the parsed form. Erlang's parse
+/// does not keep this object's member order, so the encoder sees a state
+/// different from the caller's.
+pub fn every_wire_receives_state_normalised_by_the_shared_parse_test() {
+  let state =
+    value.Object([
+      #("zeta", value.String("z")),
+      #("alpha", value.Array([value.String("a")])),
+    ])
+  let assert Ok(parsed) =
+    value.parse(value.to_string(state), value.default_limits())
+  assert parsed != state
+  let prepare = fn(expected) {
+    classify.prepare(
+      state_wire(expected),
+      classify.config(fn() { "key" }),
+      classify.request("model", state, yes_batch("yes")),
+    )
+  }
+  prepare(parsed) |> should.be_ok
+  let assert Error(error.InvalidRequest(error.InvalidClassificationContent(_))) =
+    prepare(state)
+}
+
 pub fn receipts_with_scalar_state_are_refused_for_every_wire_test() {
   let receipt = fn(state) {
     classify.receipt_codec(state_wire(state), yes_batch("yes"))

@@ -612,6 +612,11 @@ pub fn receipts_with_an_unknown_format_or_changed_questions_are_refused_test() {
         value.String(answer.request_json),
         value.String(answer.response_json),
       ]),
+      // A legacy receipt cut short of its response.
+      value.Array([
+        value.String("fabric.typesafe.receipt.v1"),
+        value.String(answer.request_json),
+      ]),
       value.String(answer.response_json),
     ],
     fn(saved) { codec.decode(receipt, saved) |> should.be_error },
