@@ -191,10 +191,14 @@ type CacheTokens {
   CacheTokens(read: Option(Int), write: Option(Int))
 }
 
-/// A reported cache count is never negative; a report with one is ignored,
-/// as on every built-in provider (ADR 0028).
-fn cache_is_valid(cache: CacheTokens) -> Bool {
-  option.unwrap(cache.read, 0) >= 0 && option.unwrap(cache.write, 0) >= 0
+/// A reported token count is never negative; a usage report with one is
+/// ignored whole, as on every built-in provider (ADR 0028). `counts` are the
+/// report's other counts, absent ones as zero.
+fn counts_are_valid(cache: CacheTokens, counts: List(Int)) -> Bool {
+  list.all(
+    [option.unwrap(cache.read, 0), option.unwrap(cache.write, 0), ..counts],
+    fn(count) { count >= 0 },
+  )
 }
 
 fn decode_cache_tokens() -> decode.Decoder(CacheTokens) {
@@ -277,7 +281,12 @@ fn handle_message_start(
     Error(_) -> Error(error.Protocol("Malformed message_start payload"))
     // A usage report with a negative cache count is ignored (ADR 0028).
     Ok(payload) ->
-      case cache_is_valid(payload.cache) {
+      case
+        counts_are_valid(payload.cache, [
+          payload.input_tokens,
+          payload.output_tokens,
+        ])
+      {
         True ->
           Ok(
             #(
@@ -1139,8 +1148,13 @@ fn handle_message_delta(
       // thinking part of `output_tokens` on the final delta (ADR 0020).
       // A delta may also restate the input and its cache parts; a reported
       // count replaces the one from message_start. A report with a negative
-      // cache count is ignored whole (ADR 0028).
-      let usage_valid = cache_is_valid(payload.cache)
+      // count is ignored whole (ADR 0028).
+      let usage_valid =
+        counts_are_valid(payload.cache, [
+          option.unwrap(payload.input_tokens, 0),
+          option.unwrap(payload.output_tokens, 0),
+          option.unwrap(payload.thinking_tokens, 0),
+        ])
       let reducer = case usage_valid {
         True ->
           Reducer(

@@ -175,6 +175,51 @@ pub fn anthropic_negative_cache_count_is_not_usage_test() {
   final |> should.equal(None)
 }
 
+/// Negative input and output counts are ignored the same way.
+pub fn anthropic_negative_counts_are_not_usage_test() {
+  let start = fn(usage) {
+    named(
+      "message_start",
+      "{\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"usage\":"
+        <> usage
+        <> "}}",
+    )
+  }
+  let delta = fn(usage) {
+    named(
+      "message_delta",
+      "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":"
+        <> usage
+        <> "}",
+    )
+  }
+  let stop = named("message_stop", "{\"type\":\"message_stop\"}")
+  let valid_start = start("{\"input_tokens\":10,\"output_tokens\":1}")
+
+  list.each(
+    [
+      "{\"output_tokens\":-4}",
+      "{\"output_tokens\":4,\"input_tokens\":-12}",
+    ],
+    fn(report) {
+      let #(progress, final) =
+        anthropic_events([valid_start, delta(report), stop])
+      progress |> should.equal([])
+      final |> should.equal(Some(usage(10, 1, None, None)))
+    },
+  )
+  list.each(
+    [
+      "{\"input_tokens\":-10,\"output_tokens\":1}",
+      "{\"input_tokens\":10,\"output_tokens\":-1}",
+    ],
+    fn(report) {
+      let #(_, final) = anthropic_events([start(report), delta("{}"), stop])
+      final |> should.equal(None)
+    },
+  )
+}
+
 // --- OpenAI --------------------------------------------------------------
 
 fn openai_usage(fields: String) -> List(message.Progress) {
@@ -206,6 +251,31 @@ pub fn openai_reports_cached_tokens_as_reads_test() {
 pub fn openai_negative_cached_count_is_not_usage_test() {
   openai_usage(",\"input_tokens_details\":{\"cached_tokens\":-1}")
   |> should.equal([])
+}
+
+/// Any negative count makes the report unusable, as on every built-in
+/// provider.
+pub fn openai_negative_counts_are_not_usage_test() {
+  let report = fn(input, output, total) {
+    let assert Ok(#(_, progress)) =
+      openai.step(
+        openai.new(limits.default()),
+        named(
+          "response.completed",
+          "{\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"usage\":{\"input_tokens\":"
+            <> input
+            <> ",\"output_tokens\":"
+            <> output
+            <> ",\"total_tokens\":"
+            <> total
+            <> ",\"output_tokens_details\":{\"reasoning_tokens\":0}}}}",
+        ),
+      )
+    progress
+  }
+  report("-1", "3", "2") |> should.equal([])
+  report("1", "-3", "-2") |> should.equal([])
+  report("1", "3", "-2") |> should.equal([])
 }
 
 // --- Google --------------------------------------------------------------

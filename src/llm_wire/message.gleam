@@ -111,7 +111,7 @@ pub type Message {
 /// it is input plus output. `cache_read_tokens` and `cache_write_tokens` are
 /// the parts of the input the provider reports as read from or written to
 /// its prompt cache, or `None` when it reports none; OpenAI and Google
-/// report reads only. A report with a negative cache count is ignored.
+/// report reads only. A usage report with any negative count is ignored.
 pub type Usage {
   Usage(
     input_tokens: Int,
