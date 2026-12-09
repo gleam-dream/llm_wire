@@ -612,10 +612,6 @@ pub fn receipts_with_an_unknown_format_or_changed_questions_are_refused_test() {
         value.String(answer.request_json),
         value.String(answer.response_json),
       ]),
-      value.Array([
-        value.String("fabric.typesafe.receipt.v1"),
-        value.String(answer.request_json),
-      ]),
       value.String(answer.response_json),
     ],
     fn(saved) { codec.decode(receipt, saved) |> should.be_error },
@@ -630,4 +626,14 @@ pub fn receipts_with_an_unknown_format_or_changed_questions_are_refused_test() {
     )
   codec.decode(changed, saved) |> should.be_error
   codec.encode(changed, answer) |> should.be_error
+  // A well-formed legacy receipt reads under its own questions and is refused
+  // under changed ones.
+  let legacy =
+    value.Array([
+      value.String("fabric.typesafe.receipt.v1"),
+      value.String(answer.request_json),
+      value.String(answer.response_json),
+    ])
+  codec.decode(receipt, legacy) |> should.equal(Ok(answer))
+  codec.decode(changed, legacy) |> should.be_error
 }
