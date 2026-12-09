@@ -981,7 +981,9 @@ type Script {
 /// arguments, which must be a JSON object (other text is sent as
 /// `{"unparsed_arguments": text}`); Anthropic always reports usage.
 /// `refusal` panics on Anthropic and Google and `prompt_blocked` on OpenAI
-/// and Anthropic, whose wires do not carry them.
+/// and Anthropic, whose wires do not carry them. On Anthropic, usage whose
+/// cache read and write tokens exceed its input tokens panics too: the wire
+/// reports uncached input, which would be negative.
 pub fn events_for(provider: Provider, reply: Reply) -> Reply {
   case reply, provider {
     Status(..), _ | Stream(Native, _, _), _ | _, message.Custom(_) -> reply
@@ -1225,14 +1227,26 @@ fn usage_json(usage: Usage) -> json.Json {
   ])
 }
 
+/// Anthropic's uncached input. Its wire has no negative count, so usage
+/// whose cache parts exceed its input cannot be lowered into it.
+fn uncached_input(usage: Usage) -> Int {
+  let uncached =
+    usage.input_tokens
+    - option.unwrap(usage.cache_read_tokens, 0)
+    - option.unwrap(usage.cache_write_tokens, 0)
+  case uncached < 0 {
+    True ->
+      panic as "llm_wire/testing: Anthropic's wire cannot carry usage whose cache read and write tokens exceed its input tokens"
+    False -> uncached
+  }
+}
+
 fn anthropic_events(script: Script) -> List(String) {
   // Anthropic reports uncached input with its cache reads and writes beside
   // it; the reducer adds them back.
   let #(input, output, cache) = case script.usage {
     Some(usage) -> #(
-      usage.input_tokens
-        - option.unwrap(usage.cache_read_tokens, 0)
-        - option.unwrap(usage.cache_write_tokens, 0),
+      uncached_input(usage),
       usage.output_tokens,
       list.flatten([
         count_field("cache_read_input_tokens", usage.cache_read_tokens),

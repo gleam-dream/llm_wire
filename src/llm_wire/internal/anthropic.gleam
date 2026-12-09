@@ -191,6 +191,12 @@ type CacheTokens {
   CacheTokens(read: Option(Int), write: Option(Int))
 }
 
+/// A reported cache count is never negative; a report with one is ignored,
+/// as on every built-in provider (ADR 0028).
+fn cache_is_valid(cache: CacheTokens) -> Bool {
+  option.unwrap(cache.read, 0) >= 0 && option.unwrap(cache.write, 0) >= 0
+}
+
 fn decode_cache_tokens() -> decode.Decoder(CacheTokens) {
   use read <- decode.optional_field(
     "cache_read_input_tokens",
@@ -269,22 +275,26 @@ fn handle_message_start(
 ) -> Result(#(Reducer, List(message.Progress)), error.Error) {
   case json.parse(data, decode_message_start()) {
     Error(_) -> Error(error.Protocol("Malformed message_start payload"))
-    Ok(payload) -> {
-      Ok(
-        #(
-          Reducer(
-            ..reducer,
-            input_tokens: payload.input_tokens,
-            cache_read_tokens: payload.cache.read,
-            cache_write_tokens: payload.cache.write,
-            output_tokens: payload.output_tokens,
-            has_usage: True,
-            response_id: payload.id,
-          ),
-          [],
-        ),
-      )
-    }
+    // A usage report with a negative cache count is ignored (ADR 0028).
+    Ok(payload) ->
+      case cache_is_valid(payload.cache) {
+        True ->
+          Ok(
+            #(
+              Reducer(
+                ..reducer,
+                input_tokens: payload.input_tokens,
+                cache_read_tokens: payload.cache.read,
+                cache_write_tokens: payload.cache.write,
+                output_tokens: payload.output_tokens,
+                has_usage: True,
+                response_id: payload.id,
+              ),
+              [],
+            ),
+          )
+        False -> Ok(#(Reducer(..reducer, response_id: payload.id), []))
+      }
   }
 }
 
@@ -1128,31 +1138,36 @@ fn handle_message_delta(
       // Each usage report replaces the previous one; Anthropic reports the
       // thinking part of `output_tokens` on the final delta (ADR 0020).
       // A delta may also restate the input and its cache parts; a reported
-      // count replaces the one from message_start.
-      let reducer =
-        Reducer(
-          ..reducer,
-          input_tokens: option.unwrap(
-            payload.input_tokens,
-            reducer.input_tokens,
-          ),
-          cache_read_tokens: option.or(
-            payload.cache.read,
-            reducer.cache_read_tokens,
-          ),
-          cache_write_tokens: option.or(
-            payload.cache.write,
-            reducer.cache_write_tokens,
-          ),
-        )
+      // count replaces the one from message_start. A report with a negative
+      // cache count is ignored whole (ADR 0028).
+      let usage_valid = cache_is_valid(payload.cache)
+      let reducer = case usage_valid {
+        True ->
+          Reducer(
+            ..reducer,
+            input_tokens: option.unwrap(
+              payload.input_tokens,
+              reducer.input_tokens,
+            ),
+            cache_read_tokens: option.or(
+              payload.cache.read,
+              reducer.cache_read_tokens,
+            ),
+            cache_write_tokens: option.or(
+              payload.cache.write,
+              reducer.cache_write_tokens,
+            ),
+          )
+        False -> reducer
+      }
       let #(updated_out_tokens, updated_thought, progress) = case
         payload.output_tokens
       {
-        Some(ot) -> {
+        Some(ot) if usage_valid -> {
           let usage = usage_of(reducer, ot, payload.thinking_tokens)
           #(ot, payload.thinking_tokens, [message.UsageUpdate(usage)])
         }
-        None -> #(reducer.output_tokens, reducer.thought_tokens, [])
+        _ -> #(reducer.output_tokens, reducer.thought_tokens, [])
       }
 
       Ok(#(

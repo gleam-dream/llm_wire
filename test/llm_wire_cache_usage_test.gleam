@@ -1,6 +1,7 @@
 //// Input tokens count cached input on every built-in provider, and the
 //// cache reads and writes a provider reports are parts of it (ADR 0028).
 
+import gleam/erlang/process
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleeunit/should
@@ -113,6 +114,67 @@ pub fn anthropic_delta_cache_counts_replace_the_start_test() {
   final |> should.equal(usage(519, 4, Some(500), Some(7)))
 }
 
+fn anthropic_events(
+  events: List(sse.ServerSentEvent),
+) -> #(List(message.Progress), Option(message.Usage)) {
+  let #(reducer, progress) =
+    list.fold(events, #(anthropic.new(limits.default()), []), fn(acc, event) {
+      let #(reducer, seen) = acc
+      let assert Ok(#(reducer, progress)) = anthropic.step(reducer, event)
+      #(reducer, list.append(seen, progress))
+    })
+  let assert Some(stream_types.StreamFinished(usage: final, ..)) =
+    anthropic.terminal(reducer)
+  #(progress, final)
+}
+
+/// A usage report with a negative cache count is ignored whole, as on every
+/// built-in provider: a message_delta's leaves the start's counts standing,
+/// and a message_start's leaves no usage.
+pub fn anthropic_negative_cache_count_is_not_usage_test() {
+  let start = fn(usage) {
+    named(
+      "message_start",
+      "{\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"usage\":"
+        <> usage
+        <> "}}",
+    )
+  }
+  let delta = fn(usage) {
+    named(
+      "message_delta",
+      "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}"
+        <> usage
+        <> "}",
+    )
+  }
+  let stop = named("message_stop", "{\"type\":\"message_stop\"}")
+
+  let #(progress, final) =
+    anthropic_events([
+      start(
+        "{\"input_tokens\":10,\"cache_read_input_tokens\":5,\"output_tokens\":1}",
+      ),
+      delta(
+        ",\"usage\":{\"output_tokens\":4,\"cache_creation_input_tokens\":-1}",
+      ),
+      stop,
+    ])
+  progress |> should.equal([])
+  final |> should.equal(Some(usage(15, 1, Some(5), None)))
+
+  let #(progress, final) =
+    anthropic_events([
+      start(
+        "{\"input_tokens\":10,\"cache_read_input_tokens\":-5,\"output_tokens\":1}",
+      ),
+      delta(""),
+      stop,
+    ])
+  progress |> should.equal([])
+  final |> should.equal(None)
+}
+
 // --- OpenAI --------------------------------------------------------------
 
 fn openai_usage(fields: String) -> List(message.Progress) {
@@ -139,6 +201,11 @@ pub fn openai_reports_cached_tokens_as_reads_test() {
   |> should.equal([message.UsageUpdate(usage(2006, 300, None, None))])
   openai_usage(",\"input_tokens_details\":null")
   |> should.equal([message.UsageUpdate(usage(2006, 300, None, None))])
+}
+
+pub fn openai_negative_cached_count_is_not_usage_test() {
+  openai_usage(",\"input_tokens_details\":{\"cached_tokens\":-1}")
+  |> should.equal([])
 }
 
 // --- Google --------------------------------------------------------------
@@ -216,4 +283,29 @@ pub fn scripted_cache_usage_round_trips_each_provider_test() {
       |> should.equal(Ok(llm_wire.Answer("Hi", "Hi", Some(expected))))
     },
   )
+}
+
+/// Anthropic's wire reports uncached input, so a scripted usage whose cache
+/// parts exceed its input cannot be lowered into it.
+pub fn anthropic_refuses_scripted_cache_parts_over_the_input_test() {
+  let lower = fn(reported) {
+    let done = process.new_subject()
+    let worker =
+      process.spawn_unlinked(fn() {
+        testing.text("Hi")
+        |> testing.with_usage(reported)
+        |> testing.events_for(message.Anthropic, _)
+        process.send(done, Nil)
+      })
+    let monitor = process.monitor(worker)
+    let lowered =
+      process.new_selector()
+      |> process.select_map(done, fn(_) { True })
+      |> process.select_specific_monitor(monitor, fn(_) { False })
+      |> process.selector_receive_forever
+    process.demonitor_process(monitor)
+    lowered
+  }
+  lower(usage(2300, 40, Some(2000), Some(300))) |> should.be_true
+  lower(usage(2299, 40, Some(2000), Some(300))) |> should.be_false
 }

@@ -725,9 +725,10 @@ fn dynamic_json(value: Dynamic) -> Result(json.Json, Nil) {
 // --- quota details -----------------------------------------------------------
 
 /// What the structured details of a Google `RESOURCE_EXHAUSTED` error body
-/// say (ADR 0029): whether a violated quota is zero or per-day, which waiting
-/// does not refill, and the `RetryInfo` delay. Malformed or missing details
-/// say nothing; the message prose is never read.
+/// say (ADR 0029): whether a violated quota is per-day, which waiting does
+/// not refill, and the `RetryInfo` delay. The quota value is not read:
+/// proto3 JSON omits a zero limit, so it never arrives as `"0"`. Malformed
+/// or missing details say nothing; the message prose is never read.
 pub type QuotaDetails {
   QuotaDetails(exhausted: Bool, retry_delay: Option(Duration))
 }
@@ -739,30 +740,20 @@ pub fn quota_details(body: String) -> QuotaDetails {
       decode.at(["error", "details"], decode.list(decode.dynamic)),
     )
     |> result.unwrap([])
-  let violation = {
-    use id <- decode.optional_field(
-      "quotaId",
-      None,
-      decode.optional(decode.string),
-    )
-    use value <- decode.optional_field(
-      "quotaValue",
-      None,
-      decode.optional(decode.string),
-    )
-    decode.success(
-      value == Some("0")
-      || option.map(id, string.contains(_, "PerDay")) == Some(True),
-    )
+  let per_day = {
+    use id <- decode.field("quotaId", decode.string)
+    decode.success(string.contains(id, "PerDay"))
   }
+  // Each violation is read on its own, so a malformed one does not hide a
+  // per-day one beside it.
   let exhausted =
     typed(
       details,
       "QuotaFailure",
-      decode.field("violations", decode.list(violation), decode.success),
+      decode.field("violations", decode.list(decode.dynamic), decode.success),
     )
     |> list.flatten
-    |> list.any(fn(exhausted) { exhausted })
+    |> list.any(fn(violation) { decode.run(violation, per_day) == Ok(True) })
   let retry_delay =
     typed(
       details,

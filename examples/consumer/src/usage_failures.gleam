@@ -31,7 +31,8 @@ pub fn main() -> Nil {
       message.OpenAI,
       error.Status(429, None, None, "slow down", Some(duration.seconds(2))),
     )
-  // The provider named a wait: the caller may snooze without counting an attempt.
+  // The provider named a wait: the caller may snooze without counting an
+  // attempt, up to a cap of its own snoozes.
   let assert llm_wire.RetryAdvice(
     prospect: llm_wire.MayHelp,
     delay: llm_wire.ProviderDelay(wait),

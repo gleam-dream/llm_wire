@@ -1002,6 +1002,15 @@ fn decode_response_completed() -> decode.Decoder(ResponseCompleted) {
       fn(u) { decode.success(u) },
     ),
   )
+  // A negative cache count makes the report unusable, as on every built-in
+  // provider (ADR 0028).
+  let usage =
+    option.then(usage, fn(usage: message.Usage) {
+      case option.unwrap(usage.cache_read_tokens, 0) < 0 {
+        True -> None
+        False -> Some(usage)
+      }
+    })
   decode.success(ResponseCompleted(id, status, usage))
 }
 
