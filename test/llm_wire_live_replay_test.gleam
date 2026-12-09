@@ -12,7 +12,7 @@
 //// five scenarios on `gpt-6.2-sol` with responses unstored added a PDF
 //// file part, an optional field answered null and answered, and tool
 //// rounds of two exchanges at medium and high effort (ADR 0021). On
-//// 2026-12-08 two Gemini scenarios added a PDF file part read into a
+//// 2026-12-09 (UTC) two Gemini scenarios added a PDF file part read into a
 //// structured answer and the error envelope of an unknown model.
 
 import gleam/json
@@ -461,7 +461,7 @@ pub fn sol_tool_round_is_accepted_without_reasoning_items_test() {
 }
 
 // --- Gemini file input and a provider error ----------------------------------
-// Recorded on 2026-12-08 on gemini-3.8-flash.
+// Recorded on 2026-12-09 (UTC) on gemini-3.8-flash.
 
 pub fn gemini_pdf_is_sent_as_inline_data_test() {
   let body = llm_wire.request_json(live_scenarios.google_pdf_call(key))

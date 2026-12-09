@@ -18,6 +18,10 @@ import threading
 import time
 
 ROOT = Path(__file__).resolve().parent.parent
+# The whole local consumer run, compilation and the bounded soak included.
+# The soak alone took about 126 s on CI; this budget keeps it near a tenth of
+# the allowance so a slow runner does not fail the gate on time alone.
+CONSUMER_TIMEOUT_SECONDS = 1200
 
 
 def output_directory(selected=None):
@@ -144,7 +148,7 @@ def main(output=None):
                 text=True,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
-                timeout=240,
+                timeout=CONSUMER_TIMEOUT_SECONDS,
             )
             (evidence / "local-http.log").write_text(consumer.stdout)
             print(consumer.stdout, end="")

@@ -228,6 +228,22 @@ fn settled(client: http_gun.Client, tries: Int) -> http_gun.Stats {
   }
 }
 
+/// Samples until the process count is back to `limit` or `tries` polls of
+/// 10 ms have passed, and returns the last sample either way.
+fn processes_settled(
+  limit: Int,
+  tries: Int,
+) -> #(Int, Int, Int, Int, Int, Int) {
+  let current = sample()
+  case current.4 <= limit || tries <= 0 {
+    True -> current
+    False -> {
+      process.sleep(10)
+      processes_settled(limit, tries - 1)
+    }
+  }
+}
+
 /// A bounded soak: `rounds` repetitions of `callers` simultaneous calls plus
 /// one long stream cancelled after its first progress, on the same client
 /// and connection. Every call must answer, and after the soak the client
@@ -254,8 +270,7 @@ fn soak(
   let elapsed = now() - start
   let stats = settled(client, 500)
   // Owner and worker processes exit asynchronously after their result.
-  process.sleep(200)
-  let after = sample()
+  let after = processes_settled(before.4, 500)
   io.println(
     json.to_string(
       json.object([
