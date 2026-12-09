@@ -11,7 +11,9 @@
 //// `codec.value()`, all of which the strict profile refuses. On 2026-11-19
 //// five scenarios on `gpt-6.2-sol` with responses unstored added a PDF
 //// file part, an optional field answered null and answered, and tool
-//// rounds of two exchanges at medium and high effort (ADR 0021).
+//// rounds of two exchanges at medium and high effort (ADR 0021). On
+//// 2026-12-08 two Gemini scenarios added a PDF file part read into a
+//// structured answer and the error envelope of an unknown model.
 
 import gleam/json
 import gleam/list
@@ -28,6 +30,7 @@ import live_scenarios.{
   type Scenario, Address, Contact, NoSources, Reading, Written,
 }
 import llm_wire
+import llm_wire/error
 import llm_wire/message
 import llm_wire/tool
 import simplifile
@@ -455,4 +458,41 @@ pub fn sol_tool_round_is_accepted_without_reasoning_items_test() {
   string.starts_with(city, "Paris") |> should.be_true
   string.contains(output, "Paris") |> should.be_true
   string.contains(output, "sunny") |> should.be_true
+}
+
+// --- Gemini file input and a provider error ----------------------------------
+// Recorded on 2026-12-08 on gemini-3.8-flash.
+
+pub fn gemini_pdf_is_sent_as_inline_data_test() {
+  let body = llm_wire.request_json(live_scenarios.google_pdf_call(key))
+  string.contains(
+    body,
+    "\"inlineData\":{\"mimeType\":\"application/pdf\",\"data\":\"JVBERi0xLjQK",
+  )
+  |> should.be_true
+}
+
+pub fn gemini_reads_the_pdf_into_the_codec_test() {
+  let prepared = live_scenarios.google_pdf_call(key)
+  use client <- with_tape(live_scenarios.GoogleFilePdf)
+  let assert Ok(llm_wire.Answer(output:, text:, usage: Some(_))) =
+    llm_wire.run(client, prepared)
+  output |> should.equal(live_scenarios.Invoice("A-17", "42.50", "EUR"))
+  codec.decode_json(live_scenarios.invoice_output(), text)
+  |> should.equal(Ok(output))
+}
+
+/// Gemini's own error envelope for a model it does not serve: the status,
+/// the canonical code and the message reach the caller, and the recorded
+/// body is kept whole.
+pub fn gemini_unknown_model_is_a_typed_status_failure_test() {
+  let prepared = live_scenarios.unknown_model_call(key)
+  use client <- with_tape(live_scenarios.GoogleUnknownModel)
+  let assert Error(llm_wire.Failure(
+    error: error.Status(status: 404, code: Some("NOT_FOUND"), message:, ..),
+    ..,
+  )) = llm_wire.run(client, prepared)
+  let assert Some(message) = message
+  string.contains(message, live_scenarios.unknown_gemini_model)
+  |> should.be_true
 }

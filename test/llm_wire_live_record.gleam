@@ -89,6 +89,19 @@ fn record(scenario: Scenario) -> Result(Nil, Nil) {
     | live_scenarios.OpenAiThinkingLevel ->
       llm_wire.run(recorded.client, live_scenarios.thinking_call(scenario, key))
       |> result.map(summary)
+    live_scenarios.GoogleFilePdf ->
+      llm_wire.run(recorded.client, live_scenarios.google_pdf_call(key))
+      |> result.map(summary)
+    // The expected outcome is the provider's status failure.
+    live_scenarios.GoogleUnknownModel ->
+      case
+        llm_wire.run(recorded.client, live_scenarios.unknown_model_call(key))
+      {
+        Error(llm_wire.Failure(error: error.Status(..) as status, ..)) ->
+          Ok("Status " <> string.inspect(status))
+        Error(failure) -> Error(failure)
+        Ok(outcome) -> Ok("unexpected success: " <> summary(outcome))
+      }
     live_scenarios.OpenAiFilePdf ->
       llm_wire.run(recorded.client, live_scenarios.pdf_call(key))
       |> result.map(summary)
