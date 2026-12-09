@@ -160,9 +160,15 @@ pub type Sent {
   /// Nothing reached the network; another attempt cannot repeat any work.
   NotSent
   /// The provider may have received the request and spent tokens on it.
+  /// A failure the provider reports after one of its own hosted tools
+  /// started (Anthropic `server_tool_use`, or an OpenAI hosted tool item
+  /// such as `web_search_call`) is also MaybeSent: that tool may already
+  /// have had its effect.
   MaybeSent
   /// The provider finished its response, with an error status, a reported
-  /// error or content that failed admission.
+  /// error or content that failed admission, and no provider-hosted tool had
+  /// started. Application tool calls in the failed response do not change
+  /// this: the application runs them, and only after a successful call.
   Completed
 }
 

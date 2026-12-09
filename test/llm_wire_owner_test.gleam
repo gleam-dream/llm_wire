@@ -561,3 +561,75 @@ pub fn events_before_a_framing_failure_are_delivered_before_it_test() {
   )) = owner.next(stream, Some(1000))
   evidence.semantic_progress_observed |> should.be_true
 }
+
+fn hosted_tool_started() -> BitArray {
+  <<
+    "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"server_tool_use\",\"id\":\"srvtoolu_1\",\"name\":\"web_search\"}}\n\n":utf8,
+  >>
+}
+
+fn failed_classification(
+  stream: owner.Stream,
+) -> stream_types.RetryClassification {
+  let assert Ok(stream_types.StreamFailed(_, evidence)) =
+    read_to_terminal(stream)
+  evidence.classification
+}
+
+/// After a hosted tool started, the failure that ends the call decides the
+/// classification: a provider-reported error keeps the reducer's
+/// EffectUnknown, an HTTP failure keeps the transport's classification, and
+/// an owner timer or limit failure reports RequestMayHaveReachedProvider.
+pub fn the_failure_that_ends_the_call_decides_its_classification_test() {
+  let start = fn(bounds, timeouts) {
+    let assert Ok(stream) =
+      owner_provider_helper.start_anthropic_stream_with_tools(
+        bounds,
+        timeouts,
+        idle_port(),
+        [],
+      )
+    owner.feed_chunk(stream, hosted_tool_started())
+    stream
+  }
+
+  // The provider reports an error in the stream.
+  let stream = start(limits.default(), config.default_timeouts())
+  owner.feed_chunk(stream, <<
+    "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"failure\"}}\n\n":utf8,
+  >>)
+  failed_classification(stream) |> should.equal(stream_types.EffectUnknown)
+
+  // An HTTP failure ends the call.
+  let stream = start(limits.default(), config.default_timeouts())
+  owner.feed_failure(
+    stream,
+    error.Http(http_error.new(
+      http_error.RequestFailed(http_error.ConnectionReset),
+      http_error.MaybeSent,
+    )),
+    stream_types.RetryEvidence(
+      stream_types.RequestMayHaveReachedProvider,
+      False,
+      False,
+    ),
+  )
+  failed_classification(stream)
+  |> should.equal(stream_types.RequestMayHaveReachedProvider)
+
+  // The owner's timer ends the call.
+  let stream =
+    start(limits.default(), owner_provider_helper.timeouts(100, None, None))
+  failed_classification(stream)
+  |> should.equal(stream_types.RequestMayHaveReachedProvider)
+
+  // A limit ends the call.
+  let stream =
+    start(
+      limits.Limits(..limits.default(), response_body_bytes_limit: 300),
+      config.default_timeouts(),
+    )
+  owner.feed_chunk(stream, <<string.repeat("x", 300):utf8>>)
+  failed_classification(stream)
+  |> should.equal(stream_types.RequestMayHaveReachedProvider)
+}

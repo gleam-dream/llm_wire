@@ -59,16 +59,6 @@ fn request(with_tool: Bool) -> llm_wire.Request(String) {
   }
 }
 
-fn terminal(
-  stream: llm_wire.Stream(o),
-) -> Result(llm_wire.Outcome(o), llm_wire.Failure) {
-  case llm_wire.next(stream) {
-    Ok(llm_wire.Progress(_)) -> terminal(stream)
-    Ok(llm_wire.Done(result)) -> result
-    Error(_) -> panic as "stream read failed"
-  }
-}
-
 pub fn external_provider_text_over_real_http_test() {
   use owned_http <- http_test_helpers.with_client
   let assert Ok(server) = fake_server.start()
@@ -165,6 +155,17 @@ fn run_bounded_event(
   limits: List(#(limit.Limit, Int)),
   with_tool: Bool,
 ) -> Result(llm_wire.Outcome(String), llm_wire.Failure) {
+  run_bounded_event_items(event_stream, limits, with_tool).1
+}
+
+fn run_bounded_event_items(
+  event_stream: String,
+  limits: List(#(limit.Limit, Int)),
+  with_tool: Bool,
+) -> #(
+  List(message.Progress),
+  Result(llm_wire.Outcome(String), llm_wire.Failure),
+) {
   use owned_http <- http_test_helpers.with_client
   let assert Ok(server) = fake_server.start()
   process.spawn_unlinked(fn() {
@@ -184,9 +185,20 @@ fn run_bounded_event(
     })
   let assert Ok(prepared) = llm_wire.prepare(configured, request(with_tool))
   let assert Ok(stream) = llm_wire.stream(owned_http, prepared)
-  let outcome = terminal(stream)
+  let outcome = progress_and_terminal(stream, [])
   fake_server.stop(server)
   outcome
+}
+
+fn progress_and_terminal(
+  stream: llm_wire.Stream(o),
+  seen: List(message.Progress),
+) -> #(List(message.Progress), Result(llm_wire.Outcome(o), llm_wire.Failure)) {
+  case llm_wire.next(stream) {
+    Ok(llm_wire.Progress(item)) -> progress_and_terminal(stream, [item, ..seen])
+    Ok(llm_wire.Done(result)) -> #(list.reverse(seen), result)
+    Error(_) -> panic as "stream read failed"
+  }
 }
 
 fn limit_failure(
@@ -300,4 +312,72 @@ pub fn external_provider_failure_terminal_is_a_provider_error_test() {
   failure.error |> should.equal(error.Provider(Some("fixture"), "broken"))
   failure.provider |> should.equal(message.Custom("scripted-fourth"))
   llm_wire.advise(failure).prospect |> should.equal(llm_wire.Unknown)
+}
+
+fn adapter_with_encoder(
+  encode: fn(
+    provider.Request,
+    List(provider.ProjectedTool),
+    option.Option(provider.OutputFormat),
+  ) -> Result(provider.Encoded, error.PrepareError),
+) -> provider.Adapter {
+  provider.new(
+    message.Custom("encoder-only"),
+    "http://127.0.0.1:1",
+    encode,
+    fn() { provider.reducer(Nil, fn(s, _) { Ok(#(s, [])) }, fn(_) { None }) },
+  )
+}
+
+/// An encoder's refusal is returned by `prepare`, before any transport.
+pub fn a_custom_encoder_refusal_refuses_preparation_test() {
+  let refusal =
+    error.InvalidRequest(error.InvalidProviderData("cannot carry this"))
+  let config =
+    adapter_with_encoder(fn(_, _, _) { Error(refusal) }) |> provider.config
+  llm_wire.prepare(config, request(False)) |> should.equal(Error(refusal))
+}
+
+/// A tool-schema projection error refuses preparation as `UnsupportedSchema`.
+pub fn a_custom_schema_projection_error_refuses_preparation_test() {
+  let config =
+    adapter_with_encoder(fn(_, _, _) { Ok(provider.encoded("/x", "{}")) })
+    |> provider.with_tool_schema(fn(_) { Error("no schemas here") })
+    |> provider.config
+  llm_wire.prepare(config, request(True))
+  |> should.equal(
+    Error(error.UnsupportedSchema(error.ToolInput("calc"), "no schemas here")),
+  )
+}
+
+/// A reducer error ends the call with that error and local cleanup.
+pub fn a_custom_reducer_error_ends_the_call_test() {
+  let assert Error(failure) =
+    run_bounded_event(
+      "event: text\ndata: before\n\nevent: tool\ndata: malformed\n\n",
+      [],
+      True,
+    )
+  failure.error
+  |> should.equal(error.Protocol("Malformed fixture tool event"))
+  failure.sent |> should.equal(llm_wire.MaybeSent)
+  failure.partial_output |> should.be_true
+}
+
+/// An event the adapter reports as unrecognized never becomes a tool call.
+pub fn a_custom_unrecognized_event_is_not_a_tool_call_test() {
+  let #(items, outcome) =
+    run_bounded_event_items(
+      "event: extension\ndata: future_tool_call\n\nevent: text\ndata: ok\n\nevent: done\ndata: ok\n\n",
+      [],
+      True,
+    )
+  outcome |> should.equal(Ok(llm_wire.Answer("ok", "ok", None)))
+  // The event is still delivered as progress, unchanged.
+  items
+  |> list.contains(message.UnrecognizedEvent(
+    "scripted-fourth",
+    "future_tool_call",
+  ))
+  |> should.be_true
 }

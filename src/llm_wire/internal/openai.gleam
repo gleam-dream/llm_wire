@@ -33,6 +33,9 @@ pub opaque type Reducer {
     /// types over time, so such an item and its completion are accepted and
     /// its content is not kept.
     ignored_items: Set(String),
+    /// Whether an item of a provider-hosted tool started. OpenAI runs such a
+    /// tool itself, so a failure after it leaves the tool's effect unknown.
+    hosted_tool_observed: Bool,
     seen_call_ids: List(String),
     active_blocks_count: Int,
     total_text_bytes: Int,
@@ -62,6 +65,7 @@ pub fn new(limits: limits.Limits) -> Reducer {
     tool_order: [],
     index_to_item_id: dict.new(),
     ignored_items: set.new(),
+    hosted_tool_observed: False,
     seen_call_ids: [],
     active_blocks_count: 0,
     total_text_bytes: 0,
@@ -76,16 +80,15 @@ pub fn terminal(reducer: Reducer) -> Option(stream_types.TerminalOutcome) {
   reducer.terminal_outcome
 }
 
+/// A failure after a provider-hosted tool started leaves the tool's effect
+/// unknown. Application function calls never do: the application runs them,
+/// and only after the call succeeds.
 pub fn retry_evidence(
   reducer: Reducer,
   fallback_classification: stream_types.RetryClassification,
 ) -> stream_types.RetryEvidence {
-  let classification = case reducer.semantic_progress_observed {
-    True ->
-      case list.is_empty(reducer.tool_order) {
-        False -> stream_types.EffectUnknown
-        True -> fallback_classification
-      }
+  let classification = case reducer.hosted_tool_observed {
+    True -> stream_types.EffectUnknown
     False -> fallback_classification
   }
   stream_types.RetryEvidence(
@@ -93,6 +96,19 @@ pub fn retry_evidence(
     response_bytes_observed: reducer.response_bytes_observed,
     semantic_progress_observed: reducer.semantic_progress_observed,
   )
+}
+
+/// The Responses output item types of the tools OpenAI hosts and runs
+/// itself. Their content is not kept; their start is.
+fn is_hosted_tool_item(item_type: String) -> Bool {
+  case item_type {
+    "web_search_call"
+    | "file_search_call"
+    | "code_interpreter_call"
+    | "image_generation_call"
+    | "mcp_call" -> True
+    _ -> False
+  }
 }
 
 pub fn step(
@@ -393,6 +409,8 @@ fn handle_output_item_added(
                                   reducer.ignored_items,
                                   added.item_id,
                                 ),
+                                hosted_tool_observed: reducer.hosted_tool_observed
+                                  || is_hosted_tool_item(unknown),
                                 active_blocks_count: reducer.active_blocks_count
                                   + 1,
                               ),
@@ -1019,11 +1037,7 @@ fn handle_response_failed(
   let terminal =
     stream_types.StreamFailed(
       error: error.Provider(code:, message: reason),
-      retry: stream_types.RetryEvidence(
-        classification: stream_types.RequestMayHaveReachedProvider,
-        response_bytes_observed: reducer.response_bytes_observed,
-        semantic_progress_observed: reducer.semantic_progress_observed,
-      ),
+      retry: retry_evidence(reducer, stream_types.RequestMayHaveReachedProvider),
     )
   Ok(#(Reducer(..reducer, terminal_outcome: Some(terminal)), []))
 }
@@ -1076,11 +1090,7 @@ fn handle_response_completed(
             })
 
           let retry_evidence =
-            stream_types.RetryEvidence(
-              classification: stream_types.RequestMayHaveReachedProvider,
-              response_bytes_observed: reducer.response_bytes_observed,
-              semantic_progress_observed: reducer.semantic_progress_observed,
-            )
+            retry_evidence(reducer, stream_types.RequestMayHaveReachedProvider)
 
           let terminal = case completed.status {
             "completed" -> {
@@ -1196,11 +1206,7 @@ fn handle_error_event(
     Error(_) -> Error(error.Protocol("Malformed error event payload"))
     Ok(err) -> {
       let retry_evidence =
-        stream_types.RetryEvidence(
-          classification: stream_types.RequestMayHaveReachedProvider,
-          response_bytes_observed: reducer.response_bytes_observed,
-          semantic_progress_observed: reducer.semantic_progress_observed,
-        )
+        retry_evidence(reducer, stream_types.RequestMayHaveReachedProvider)
       let terminal =
         stream_types.StreamFailed(
           error: error.Provider(code: err.code, message: err.message),

@@ -223,5 +223,5 @@ pub fn unrecognized_stop(
 
 /// The provider ended its response with an error.
 pub fn failed(error: Error, usage: Option(Usage)) -> Terminal {
-  adapter.Failed(error, usage)
+  adapter.Failed(error, usage, False)
 }

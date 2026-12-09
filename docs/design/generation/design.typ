@@ -25,9 +25,6 @@
     pending-entry(title: "Decide the OpenAI store default", kind: "ruling", since: "2026-11-19", adr: [#adr(21)])[
       openai.with_store sends store explicitly; without it the field is left out and OpenAI stores the response. LLM Wire never reads a stored response, so false could become the default. Flipping it silently changes existing callers' stored data, so it waits for a deliberate breaking change.
     ],
-    pending-entry(title: "Check carried-over usage claims against code", kind: "verify", since: "2026-10-17", adr: [#adr(17)])[
-      The defaults and timer composition under Effect timing and deadlines, the extension rules under Provider interpretation and the retry guidance under Failure and retry evidence came from retired guides. The compiled usage examples exercise the defaults, conversation persistence, failure kinds, offline testing, observation and client ownership. The remaining statements in those sections are not yet checked against code.
-    ],
   )
 
   #section(title: "Generation admission", lead: "A reusable prepared value binds one encoded request to its output decoder.", body: [
@@ -181,7 +178,7 @@
       ))
       #points(
         [One rule covers what a provider sends that this version does not model: it is named, never guessed and never fatal on its own. What decides the outcome, a stop reason, ends the call with UnrecognizedStop; what does not, an event or a block, delta or item type, is skipped and reported as one UnrecognizedEvent progress named by the provider. OpenAI events the reducer does not interpret and Anthropic unknown named events produce an UnrecognizedEvent; Anthropic ping produces no progress. An Anthropic content block or delta type and an OpenAI output item type that a built-in reducer does not know, inside a known event, are reported the same way, named by the event and the type, and never interpreted. A delta's and an OpenAI item's content is not kept. An Anthropic block of an unknown type is part of the turn, so it is kept as the raw JSON its start event carried, byte for byte, and replay sends it back unchanged and in place; its deltas are skipped. A skipped block or item still follows the routing rules. A known delta type on the wrong kind of block and a malformed known payload still fail. Google reduction reads its JSON payload rather than relying on named SSE events. Usage, unrecognized-event and ping activity cannot end the first-progress wait. #adr(22)],
-        [Provider-hosted actions can already have effects. Anthropic server-tool observation and ambiguous tool activity strengthen internal uncertainty; these do not authorize application dispatch. A public structured provider-hosted outcome remains an explicit pending contract.],
+        [Provider-hosted actions can already have effects. A provider-hosted tool the reducer recognises strengthens internal uncertainty, which a provider-reported failure carries into its send evidence: Anthropic server_tool_use, and an OpenAI output item of a hosted tool (web_search_call, file_search_call, code_interpreter_call, image_generation_call or mcp_call), which is otherwise skipped like any unknown item. The Gemini reducer recognises no hosted tool. Application function calls never strengthen it: the application runs them, and only after a successful call. Hosted observation does not authorize application dispatch. A public structured provider-hosted outcome remains an explicit pending contract. #adr(30)],
         [Generation wire JSON uses standard Gleam JSON; duplicate-member rejection is not universally promised for provider envelopes. Tool/output schema values use Blueprint so exact schema numbers do not pass through a Float bridge. #adr(4) and #adr(5) distinguish profile support from measured provider evidence.],
       )
     ]
@@ -379,12 +376,22 @@
     ))
     #points(
       [error.kind classifies every error into the closed set Transport, ProviderError, ContentPolicy, UnusableResponse, OverLimit and Ended. The set gains no variants, so a caller's exhaustive match stays complete.],
-      [Internal evidence retains NoRequestSent, RequestMayHaveReachedProvider, ResponseCompleted or EffectUnknown plus byte/progress flags. Independent observations are merged monotonically; stronger uncertainty cannot be erased by a later HTTP error. Public #term("term-send-evidence") deliberately collapses uncertain effect to MaybeSent.],
+      [Internal evidence retains NoRequestSent, RequestMayHaveReachedProvider, ResponseCompleted or EffectUnknown plus byte/progress flags. The byte and progress flags merge monotonically, so a later failure cannot clear an observation. The classification comes from the failure that ends the call. A reducer's EffectUnknown survives when the reducer itself ends the call: a failure the provider reports after a provider-hosted tool started is EffectUnknown, so public send evidence is MaybeSent, and any other provider-reported failure, one after application tool calls included, is ResponseCompleted. Every failure path of a wire agrees: OpenAI's error event, response.failed, and a completed or incomplete response that ends in failure. An HTTP failure carries the transport's classification, and a timer or limit failure the owner raises carries RequestMayHaveReachedProvider, whatever the reducer observed. Public #term("term-send-evidence") deliberately collapses both uncertain classifications, RequestMayHaveReachedProvider and EffectUnknown, to MaybeSent.],
       [advise reads Failure alone. HTTP unavailable/network/timeout failures may help; invalid/refused/too-large/cancelled/misuse/playback failures will not help unchanged. DeadlineExceeded may help; capacity, local cancellation and filtering will not; protocol, invalid output, stopped and unknown provider codes remain Unknown.],
       [Statuses 408, 429, 500, 502, 503 and 504 may help; Anthropic 529 may help. Common client/account/request rejection statuses will not help unchanged. Provider error-code mappings are exact, per provider, for in-stream errors and for an error status's code; a code the mapping knows decides before the status, so OpenAI's insufficient_quota 429 will not help. Diagnostic prose is never parsed. #adr(23)],
       [RetryDelay is #term("term-provider-delay") when Retry-After is readable, otherwise Backoff. Delay seconds and HTTP dates are supported; a past date yields zero. Prospect says neither replay-safe nor successful: the caller weighs sent/progress, hosted effects, remaining deadline, budgets and its chosen retry owner. #adr(3) records this distinction.],
       [LLM Wire performs no automatic retry. Scheduling a provider delay as a snooze may preserve a queue attempt, while ordinary queue retry consumes one under Grind's own contract. The application translates that distinction without a shared retry runtime.],
     )
+    #behavior(title: "A provider failure after a hosted effect may have had effects", area: "Send evidence", level: "interface")[
+      #given[A provider-hosted tool started in the stream.]
+      #when[The provider then reports a failure that ends the call.]
+      #then[The failure's send evidence is MaybeSent, not Completed.]
+    ]
+    #behavior(title: "A failure after application tool calls is Completed", area: "Send evidence", level: "interface")[
+      #given[The stream carried application tool calls and no provider-hosted tool.]
+      #when[The provider reports a failure in the stream.]
+      #then[The failure's send evidence is Completed: the application runs its tools only after a successful call.]
+    ]
     #behavior(title: "Retry advice never schedules another call", area: "Retry advice", level: "interface")[
       #given[A caller has a failed interaction.]
       #when[It requests retry advice.]

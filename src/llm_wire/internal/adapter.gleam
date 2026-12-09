@@ -71,7 +71,9 @@ pub type Terminal {
     usage: Option(Usage),
   )
   /// The provider reported a failure as the end of its response.
-  Failed(error: Error, usage: Option(Usage))
+  /// `effect_unknown` is the reducer's report that a provider-hosted effect
+  /// had started, so the failure leaves its outcome unknown.
+  Failed(error: Error, usage: Option(Usage), effect_unknown: Bool)
 }
 
 pub type Reducer {

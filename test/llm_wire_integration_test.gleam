@@ -704,3 +704,50 @@ fn opening_failure(
       }
   }
 }
+
+/// A 200 response must be an event stream; any other body is refused
+/// rather than framed.
+pub fn a_success_status_without_an_event_stream_is_refused_test() {
+  use owned_http <- http_test_helpers.with_client
+  let assert Ok(server) = fake_server.start()
+  serve_raw(
+    server,
+    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+  )
+  let result =
+    client.open_openai_stream(owned_http, server.port, fn(c) { c }, [])
+  let assert Error(failure) = opening_failure(result)
+  failure.error
+  |> should.equal(error.Protocol("Response is not text/event-stream"))
+  fake_server.stop(server)
+}
+
+/// An error status body is retained only up to `ErrorBodyBytes`.
+pub fn an_error_body_past_its_bound_fails_with_the_limit_test() {
+  use owned_http <- http_test_helpers.with_client
+  let assert Ok(server) = fake_server.start()
+  process.spawn_unlinked(fn() {
+    let assert Ok(socket) = fake_server.accept_connection(server, 2000)
+    let assert Ok(_headers) = fake_server.read_request_headers(socket, 2000)
+    let _ =
+      fake_server.send_http_error(
+        socket,
+        500,
+        "Internal Server Error",
+        string.repeat("x", 64),
+      )
+    Nil
+  })
+  let result =
+    client.open_openai_stream(
+      owned_http,
+      server.port,
+      llm_wire.with_limit(_, limit.ErrorBodyBytes, 16),
+      [],
+    )
+  let assert Error(failure) = opening_failure(result)
+  let assert error.LimitExceeded(limit.ErrorBodyBytes, 16, measured) =
+    failure.error
+  { measured > 16 } |> should.be_true
+  fake_server.stop(server)
+}
