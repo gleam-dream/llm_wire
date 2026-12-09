@@ -8,8 +8,8 @@ Providers disagree on what an input-token count means. OpenAI and Google count e
 
 ## Decision
 
-- `input_tokens` counts every input token the provider processed, cached ones included, on every built-in provider. The Anthropic adapter adds its cache reads and cache writes to the input it reports; `total_tokens` is input plus output.
-- `Usage` gains `cache_read_tokens` and `cache_write_tokens`, each `Option(Int)`: parts of the input a provider may report, as `thought_tokens` is a part of the output. An unreported part stays `None`. OpenAI and Google report reads only, so their writes are always `None`.
+- `input_tokens` counts every input token the provider processed, cached ones included, on every built-in provider. The Anthropic adapter adds its cache reads and cache writes to the input it reports, and its `total_tokens` is input plus output. OpenAI and Google keep their own total: Google's `totalTokenCount` also counts tool-use prompt tokens, so there it can exceed input plus output.
+- `Usage` gains `cache_read_tokens` and `cache_write_tokens`, each `Option(Int)`: parts of the input a provider may report, as `thought_tokens` is a part of the output. A usage report with a negative cache count is ignored on every built-in provider, as Google already ignores a report with any negative count; the previous report, if any, stands. An unreported part stays `None`. OpenAI and Google report reads only, so their writes are always `None`.
 - Rejected: input as uncached only, which changes OpenAI and Google instead and makes a request's size a sum; and raw per-provider counts, which leave every caller to do provider-specific arithmetic.
 
 ## Consequences
