@@ -9,6 +9,8 @@
 # The OpenAI scenarios on gpt-6.2-sol: openai-file-pdf openai-optional-null
 # openai-optional-value openai-store-false openai-tool-round
 # openai-tool-round-high.
+# The Gemini scenarios added on 2026-12-09 (UTC): google-file-pdf and
+# google-unknown-model (a 404 that generates no tokens).
 set -eu
 cd "$(dirname "$0")/.."
 if [ -f .env.local ]; then

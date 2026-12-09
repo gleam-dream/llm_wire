@@ -1,16 +1,16 @@
 # Benchmarks
 
-LLM Wire retains one finite, non-asserting measurement: a local HTTP workload. It measures simultaneous callers sharing one HTTP/2 connection and the isolation of a cancelled stream, not provider latency. The workload sets no speed ceiling and no gate fails on timing. [ORACLE.md](ORACLE.md) records the comparison references that sit beside it.
+LLM Wire retains one finite, non-asserting measurement: a local HTTP workload. It measures simultaneous callers sharing one HTTP/2 connection, the isolation of a cancelled stream and a bounded soak, not provider latency. The workload sets no speed ceiling and no gate fails on timing. [ORACLE.md](ORACLE.md) records the comparison references that sit beside it.
 
 ## Scope
 
-- Measured: finite simultaneous demand (1, 10, 100 and 1,000 callers) and sibling cancellation against a verified H2 connection to a local `nghttpd`.
-- Not measured: provider generation latency, provider throughput, soak behavior and any universal memory bound.
-- Acceptance checks semantic results, one H2 connection and cancellation isolation. Timing has no threshold, because timing depends on the host and runtime and a threshold would fail correct changes ([ADR 0015](adr/0015-bound-http-benchmark-claims-to-the-local-fixture.md)).
+- Measured: finite simultaneous demand (1, 10, 100 and 1,000 callers), sibling cancellation and a bounded soak (200 rounds of 100 simultaneous calls and one stream cancelled after its first event, 20,200 requests) against a verified H2 connection to a local `nghttpd`.
+- Not measured: provider generation latency, provider throughput, long-running soak behavior and any universal memory bound.
+- Acceptance checks semantic results, one H2 connection and cancellation isolation. After the soak the client must hold no open body or queued request, and the VM no more processes or ports than before it; memory before and after is reported, not asserted. Timing has no threshold, because timing depends on the host and runtime and a threshold would fail correct changes ([ADR 0015](adr/0015-bound-http-benchmark-claims-to-the-local-fixture.md)).
 
 ## Method
 
-The harness releases the caller processes from a barrier. Each runs one prepared custom-provider request whose small fixed SSE reply yields `hello`. The calls share one verified H2 connection to a local `nghttpd`, with a peer limit of eight streams and client active and waiting limits of 2,048 each. A separate 2 MiB text stream stays unread during these batches. One further scenario cancels a long stream while a sibling collects its full 2 MiB response.
+The harness releases the caller processes from a barrier. Each runs one prepared custom-provider request whose small fixed SSE reply yields `hello`. The calls share one verified H2 connection to a local `nghttpd`, with a peer limit of eight streams and client active and waiting limits of 2,048 each. A separate 2 MiB text stream stays unread during these batches. One further scenario cancels a long stream while a sibling collects its full 2 MiB response. The soak then repeats waves of 100 simultaneous calls on the same client, each beside a long stream closed after its first event, and samples process and port counts before and after.
 
 Each row is one batch with one duration per caller. Batch elapsed time spans barrier release through collection of all results; call latency surrounds `llm_wire.run`. The p50 and p95 select sorted durations at rank `max(1, floor(callers × percentile / 100))`. VM resource sampling covers the whole Erlang VM at 10 ms intervals, so a sampled peak is not a maximum-allocation bound.
 
@@ -31,7 +31,7 @@ Darwin ARM64 25.5.0, Gleam 1.18.1, OTP 28.5.0.6 / ERTS 16.4.0.6, rebar3 3.27.0, 
 
 ## Retained results (2026-09-30)
 
-One batch per row, with no repeat runs and no confidence intervals. The run predates the current facade and classification changes.
+One batch per row, with no repeat runs and no confidence intervals. The run predates the current facade and classification changes and the bounded soak, so it retains no soak row.
 
 | Callers | Failures | Batch elapsed (ms) | p50 (ms) | p95 (ms) | Maximum (ms) | Sampled VM peak (MiB) |
 | ------- | -------- | ------------------ | -------- | -------- | ------------ | --------------------- |

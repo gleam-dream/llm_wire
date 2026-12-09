@@ -24,6 +24,12 @@ fn now() -> Int
 @external(erlang, "llm_wire_measure_ffi", "sample")
 fn sample() -> #(Int, Int, Int, Int, Int, Int)
 
+/// The bounded soak: 200 rounds of 100 simultaneous calls and one cancelled
+/// long stream, 20,200 requests in all. `dev/local-http.py` counts them.
+const soak_rounds = 200
+
+const soak_callers = 100
+
 type Sample =
   #(Int, Int, Int, Int, Int, Int)
 
@@ -189,6 +195,114 @@ fn batch(
   Nil
 }
 
+/// Runs `n` simultaneous calls and returns how many did not answer `hello`.
+fn wave(
+  client: http_gun.Client,
+  call: llm_wire.Prepared(String),
+  n: Int,
+) -> Int {
+  let done = process.new_subject()
+  list.each(list.repeat(Nil, n), fn(_) {
+    let _ =
+      process.spawn(fn() { process.send(done, llm_wire.run(client, call)) })
+    Nil
+  })
+  list.repeat(Nil, n)
+  |> list.filter(fn(_) {
+    let assert Ok(outcome) = process.receive(done, 120_000)
+    outcome != hello()
+  })
+  |> list.length
+}
+
+/// Waits up to `tries` 10 ms steps for the client to hold no open body and no
+/// queued request, and returns the last observation.
+fn settled(client: http_gun.Client, tries: Int) -> http_gun.Stats {
+  let assert Ok(stats) = http_gun.stats(client)
+  case stats.open_bodies == 0 && stats.queued_requests == 0 || tries <= 0 {
+    True -> stats
+    False -> {
+      process.sleep(10)
+      settled(client, tries - 1)
+    }
+  }
+}
+
+/// Samples until the process and port counts are both back at or below
+/// `before`'s, or `tries` polls of 10 ms have passed, and returns the last
+/// sample either way.
+fn vm_settled(
+  before: #(Int, Int, Int, Int, Int, Int),
+  tries: Int,
+) -> #(Int, Int, Int, Int, Int, Int) {
+  let current = sample()
+  case current.4 <= before.4 && current.5 <= before.5 || tries <= 0 {
+    True -> current
+    False -> {
+      process.sleep(10)
+      vm_settled(before, tries - 1)
+    }
+  }
+}
+
+/// A bounded soak: `rounds` repetitions of `callers` simultaneous calls plus
+/// one long stream cancelled after its first progress, on the same client
+/// and connection. Every call must answer, and after the soak the client
+/// holds no body or queued request and the VM is back to its process and
+/// port counts from before the soak. Memory is reported, not asserted.
+fn soak(
+  client: http_gun.Client,
+  small: llm_wire.Prepared(String),
+  long: llm_wire.Prepared(String),
+  rounds: Int,
+  callers: Int,
+) -> Nil {
+  let before = sample()
+  let start = now()
+  let failures =
+    list.repeat(Nil, rounds)
+    |> list.fold(0, fn(failures, _) {
+      let assert Ok(cancelled) = llm_wire.stream(client, long)
+      let assert Ok(llm_wire.Progress(_)) = llm_wire.next(cancelled)
+      let failed = wave(client, small, callers)
+      let assert llm_wire.Closed = llm_wire.close(cancelled)
+      failures + failed
+    })
+  let elapsed = now() - start
+  let stats = settled(client, 500)
+  // Owner and worker processes exit, and their ports close,
+  // asynchronously after their result.
+  let after = vm_settled(before, 500)
+  io.println(
+    json.to_string(
+      json.object([
+        #("scenario", json.string("soak")),
+        #("rounds", json.int(rounds)),
+        #("calls", json.int(rounds * callers)),
+        #("cancelled", json.int(rounds)),
+        #("failures", json.int(failures)),
+        #("elapsed_us", json.int(elapsed)),
+        #("connections", json.int(stats.connections)),
+        #("open_bodies", json.int(stats.open_bodies)),
+        #("queued_requests", json.int(stats.queued_requests)),
+        #("process_count_before", json.int(before.4)),
+        #("process_count_after", json.int(after.4)),
+        #("ports_before", json.int(before.5)),
+        #("ports_after", json.int(after.5)),
+        #("vm_memory_before_bytes", json.int(before.0)),
+        #("vm_memory_after_bytes", json.int(after.0)),
+      ]),
+    ),
+  )
+  let assert 0 = failures
+  let assert 1 = stats.connections
+  let assert 0 = stats.open_bodies
+  let assert 0 = stats.queued_requests
+  let assert True = after.4 <= before.4
+  let assert True = after.5 <= before.5
+  Nil
+}
+
 pub fn main() -> Nil {
   let assert Ok(port) = simplifile.read("build/http-gun-local-port")
   let endpoint = "https://127.0.0.1:" <> string.trim(port)
@@ -229,6 +343,7 @@ pub fn main() -> Nil {
   let assert llm_wire.Closed = llm_wire.close(slow)
   let assert Ok(llm_wire.Answer(text: "hello", ..)) =
     llm_wire.run(client, small)
+  soak(client, small, long, soak_rounds, soak_callers)
   http_gun.stop(client)
   Nil
 }

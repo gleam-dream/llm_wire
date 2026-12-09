@@ -71,48 +71,16 @@ fn record(scenario: Scenario) -> Result(Nil, Nil) {
         |> cassette.with_max_bytes(1_000_000)
         |> cassette.replace_existing,
     )
-  let outcome = case scenario {
-    live_scenarios.GoogleText ->
-      llm_wire.run(recorded.client, live_scenarios.text_call(key))
-      |> result.map(summary)
-    live_scenarios.GoogleTool ->
-      llm_wire.run(recorded.client, live_scenarios.tool_call(key))
-      |> result.map(summary)
-    live_scenarios.GoogleNullableNull | live_scenarios.GoogleNullableValue ->
-      llm_wire.run(recorded.client, live_scenarios.nullable_call(scenario, key))
-      |> result.map(summary)
-    live_scenarios.GoogleWideSchema ->
-      llm_wire.run(recorded.client, live_scenarios.wide_call(key))
-      |> result.map(summary)
-    live_scenarios.GoogleThinkingLevel
-    | live_scenarios.GoogleThoughtLimit
-    | live_scenarios.OpenAiThinkingLevel ->
-      llm_wire.run(recorded.client, live_scenarios.thinking_call(scenario, key))
-      |> result.map(summary)
-    live_scenarios.OpenAiFilePdf ->
-      llm_wire.run(recorded.client, live_scenarios.pdf_call(key))
-      |> result.map(summary)
-    live_scenarios.OpenAiOptionalNull | live_scenarios.OpenAiOptionalValue ->
-      llm_wire.run(recorded.client, live_scenarios.optional_call(scenario, key))
-      |> result.map(summary)
-    live_scenarios.OpenAiStoreFalse ->
-      llm_wire.run(recorded.client, live_scenarios.store_call(key))
-      |> result.map(summary)
-    live_scenarios.OpenAiToolRound | live_scenarios.OpenAiToolRoundHigh ->
-      live_scenarios.tool_round(scenario, recorded.client, key)
-      |> result.map(fn(round) {
-        case round {
-          #(first, Some(second)) ->
-            "then " <> summary(first) <> "\n  then " <> summary(second)
-          #(first, None) -> "no tool call, so no follow-up: " <> summary(first)
-        }
-      })
-    _ ->
-      llm_wire.run(
-        recorded.client,
-        live_scenarios.structured_call(scenario, key),
-      )
-      |> result.map(summary)
+  let outcome = case scenario, run_scenario(scenario, recorded.client, key) {
+    // The expected outcome is the provider's status failure; anything else
+    // fails the recording instead of writing a cassette.
+    live_scenarios.GoogleUnknownModel,
+      Error(llm_wire.Failure(error: error.Status(..) as status, ..))
+    -> Ok("Status " <> string.inspect(status))
+    live_scenarios.GoogleUnknownModel, Ok(line) ->
+      Error("unexpected success: " <> line)
+    _, Ok(line) -> Ok(line)
+    _, Error(failure) -> Error(describe(failure))
   }
   let name = live_scenarios.name(scenario)
   let published = case outcome {
@@ -124,15 +92,69 @@ fn record(scenario: Scenario) -> Result(Nil, Nil) {
         io.println_error("  " <> cassette.describe_finish_error(problem))
       })
     }
-    Error(failure) -> {
+    Error(problem) -> {
       let _ = cassette.abort(recorded.recording)
-      io.println_error(name <> " failed: " <> describe(failure))
+      io.println_error(name <> " failed: " <> problem)
       Error(Nil)
     }
   }
   http_gun.stop(recorded.client)
   remove_staging(name)
   published
+}
+
+/// Runs one scenario's call and summarises its outcome.
+fn run_scenario(
+  scenario: Scenario,
+  client: http_gun.Client,
+  key: String,
+) -> Result(String, llm_wire.Failure) {
+  case scenario {
+    live_scenarios.GoogleText ->
+      llm_wire.run(client, live_scenarios.text_call(key))
+      |> result.map(summary)
+    live_scenarios.GoogleTool ->
+      llm_wire.run(client, live_scenarios.tool_call(key))
+      |> result.map(summary)
+    live_scenarios.GoogleNullableNull | live_scenarios.GoogleNullableValue ->
+      llm_wire.run(client, live_scenarios.nullable_call(scenario, key))
+      |> result.map(summary)
+    live_scenarios.GoogleWideSchema ->
+      llm_wire.run(client, live_scenarios.wide_call(key))
+      |> result.map(summary)
+    live_scenarios.GoogleThinkingLevel
+    | live_scenarios.GoogleThoughtLimit
+    | live_scenarios.OpenAiThinkingLevel ->
+      llm_wire.run(client, live_scenarios.thinking_call(scenario, key))
+      |> result.map(summary)
+    live_scenarios.GoogleFilePdf ->
+      llm_wire.run(client, live_scenarios.google_pdf_call(key))
+      |> result.map(summary)
+    live_scenarios.GoogleUnknownModel ->
+      llm_wire.run(client, live_scenarios.unknown_model_call(key))
+      |> result.map(summary)
+    live_scenarios.OpenAiFilePdf ->
+      llm_wire.run(client, live_scenarios.pdf_call(key))
+      |> result.map(summary)
+    live_scenarios.OpenAiOptionalNull | live_scenarios.OpenAiOptionalValue ->
+      llm_wire.run(client, live_scenarios.optional_call(scenario, key))
+      |> result.map(summary)
+    live_scenarios.OpenAiStoreFalse ->
+      llm_wire.run(client, live_scenarios.store_call(key))
+      |> result.map(summary)
+    live_scenarios.OpenAiToolRound | live_scenarios.OpenAiToolRoundHigh ->
+      live_scenarios.tool_round(scenario, client, key)
+      |> result.map(fn(round) {
+        case round {
+          #(first, Some(second)) ->
+            "then " <> summary(first) <> "\n  then " <> summary(second)
+          #(first, None) -> "no tool call, so no follow-up: " <> summary(first)
+        }
+      })
+    _ ->
+      llm_wire.run(client, live_scenarios.structured_call(scenario, key))
+      |> result.map(summary)
+  }
 }
 
 /// An aborted recording leaves its staging directory (`<file>.http-gun-*`)

@@ -184,6 +184,8 @@ pub type Scenario {
   OpenAiStoreFalse
   OpenAiToolRound
   OpenAiToolRoundHigh
+  GoogleFilePdf
+  GoogleUnknownModel
 }
 
 pub fn all() -> List(Scenario) {
@@ -206,6 +208,8 @@ pub fn all() -> List(Scenario) {
     OpenAiStoreFalse,
     OpenAiToolRound,
     OpenAiToolRoundHigh,
+    GoogleFilePdf,
+    GoogleUnknownModel,
   ]
 }
 
@@ -229,6 +233,8 @@ pub fn name(scenario: Scenario) -> String {
     OpenAiStoreFalse -> "openai-store-false"
     OpenAiToolRound -> "openai-tool-round"
     OpenAiToolRoundHigh -> "openai-tool-round-high"
+    GoogleFilePdf -> "google-file-pdf"
+    GoogleUnknownModel -> "google-unknown-model"
   }
 }
 
@@ -250,7 +256,9 @@ pub fn is_google(scenario: Scenario) -> Bool {
     | GoogleNullableValue
     | GoogleWideSchema
     | GoogleThinkingLevel
-    | GoogleThoughtLimit -> True
+    | GoogleThoughtLimit
+    | GoogleFilePdf
+    | GoogleUnknownModel -> True
     OpenAiWritten
     | OpenAiNoSources
     | OpenAiThinkingLevel
@@ -573,4 +581,36 @@ pub fn tool_round(
     }
     _ -> Ok(#(outcome, None))
   }
+}
+
+// --- Gemini file input and a provider error ----------------------------------
+
+/// The invoice PDF of `pdf_call` sent to Gemini as `inline_data`, read into
+/// the same structured answer.
+pub fn google_pdf_call(key: String) -> llm_wire.Prepared(Invoice) {
+  let request =
+    llm_wire.request(gemini_model, [
+      message.UserParts([
+        message.TextPart(
+          "Read the attached invoice. Give its number, the total due as written, without the currency, and the currency code.",
+        ),
+        message.InlineFilePart("application/pdf", "invoice.pdf", invoice_pdf),
+      ]),
+    ])
+    |> llm_wire.with_max_tokens(2048)
+    |> llm_wire.with_output("invoice", invoice_output())
+  let assert Ok(prepared) = llm_wire.prepare(google_config(key), request)
+  prepared
+}
+
+/// A model name Gemini does not serve, so the provider answers with its
+/// error envelope before generating anything.
+pub const unknown_gemini_model = "llm-wire-no-such-model"
+
+pub fn unknown_model_call(key: String) -> llm_wire.Prepared(String) {
+  let request =
+    llm_wire.request(unknown_gemini_model, [llm_wire.user("Say hi.")])
+    |> llm_wire.with_max_tokens(16)
+  let assert Ok(prepared) = llm_wire.prepare(google_config(key), request)
+  prepared
 }
