@@ -13,12 +13,6 @@
     #principle(title: "Separate pure protocol from live operation", lens: "composition")[A wire is fixed for an operation version while fresh live configuration is obtained after approval or restart. Absent measurements stay absent.]
   ])
 
-  #pending-ledger(
-    pending-entry(title: "Check carried-over classification bounds against code", kind: "verify", since: "2026-10-17", adr: [#adr(17)])[
-      The receipt bounds and the admission limits came from retired guides. The classification consumer exercises live admission and durable reconstruction. The numeric bounds and the evidence-failure cases are not yet checked against code.
-    ],
-  )
-
   #section(title: "Classification", lead: "Typed questions use pure protocol adapters and shared evidence validation.", body: [
     #subsection(title: "Question and candidate model")[
       #entity(id: "question-batch", title: "Question batch", description: [The typed classification definition owned by the application.], kind: "value-object", owner: "classification questions", lifecycle: "immutable", domain: "classification")[
@@ -34,7 +28,7 @@
         #attribute(name: "Evidence", type: "requested/resolved model, state, request JSON and response JSON", provenance: "observed")[This material supports pure reconstruction; it contains no live authentication or HTTP process.]
       ]
       #points(
-        [Question instructions/state content is text, object or array validated as JSON within the admitted byte allowance; choice descriptions may explicitly be null. Ids/labels are nonempty, trimmed only for the emptiness check. Batches contain at most 256 unique questions, choices 2 through 255 alternatives, scores 2 through 10 levels.],
+        [Question instructions/state content is text, object or array validated as JSON within the admitted byte allowance; choice descriptions may explicitly be null. Shared preparation and receipt restoration check the state's kind for every wire before it encodes, so a custom wire never receives scalar state. Ids/labels are nonempty, trimmed only for the emptiness check. Batches contain at most 256 unique questions, choices 2 through 255 alternatives, scores 2 through 10 levels.],
         [The candidate sum is Yes(yes), Selected(label, probabilities, confidence) or Rated(position, indexed probabilities, levels, confidence). Exact question ids/kinds and exact distribution keys are checked, including duplicates. Probabilities are finite in 0 through 1 and sum to one within 0.00001.],
         [A selected choice must be a known label and maximal within 0.00001. Returned probabilities are reordered to authored alternative order and retain each application value even when several labels map to the same value. A score's canonical rubric must match; its position is in 0 through levels minus one and matches the weighted distribution within 0.00001 times level count.],
         [Present confidence must be within 0 through 1; absent #term("term-concentration-evidence") remains None. Missing usage is None, and reported counts must be nonnegative. TypeSafe's protocol still requires its mandatory confidence/usage fields; shared optionality does not make malformed mandatory evidence absent.],
@@ -89,7 +83,7 @@
       #points(
         [The array tag llm.classification.receipt.v1 carries requested model, state, request JSON and response JSON. The tag fabric.typesafe.receipt.v1 contains request and response only; model and state are recovered from the bounded request. Both follow the same reconstruction.],
         [Restoration bounds saved request/response, re-encodes expected questions/model/state under fixed wire bounds, parses and canonicalizes object member order, compares saved/expected requests, decodes/admit response and constructs native Outcome. Encoding additionally compares the reconstructed outcome with the supplied outcome.],
-        [Wire identity/projections and receipt bounds are compatibility facts of the embedding operation version. Live endpoint, key and smaller live limits may change without making old receipts unreadable. Raising evidence allowance requires explicitly raising fixed receipt and live allowances; the outer storage record still needs its own bound. #adr(8) records why these policies stay distinct.],
+        [Wire identity/projections and receipt bounds are compatibility facts of the embedding operation version. Live endpoint, key and smaller live limits may change without making old receipts unreadable. Restoration applies the same state check as preparation on every wire: a saved receipt whose state is null, a number or a boolean, holds a duplicate key, or nests deeper than 128 no longer decodes, and admitted state is normalised through the shared JSON parser before the wire re-encodes it. Custom-wire receipts saved before this check with such state are unreadable. Raising evidence allowance requires explicitly raising fixed receipt and live allowances; the outer storage record still needs its own bound. #adr(8) records why these policies stay distinct.],
       )
       #behavior(title: "Receipt decoding is independent of live settings", area: "Receipts", level: "boundary")[
         #given[A saved receipt uses the fixed wire/questions and compatible bounded evidence.]
