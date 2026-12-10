@@ -4,6 +4,7 @@
 import gleam/option.{type Option}
 import json/blueprint/codec
 import json/blueprint/contract
+import llm_wire/cache
 import llm_wire/error.{type ValueFailure}
 import llm_wire/internal/adapter
 import llm_wire/internal/api
@@ -38,6 +39,9 @@ pub opaque type Request(o) {
     settings: generation.Settings,
     tools: List(Tool),
     output: Output(o),
+    /// Positions count `messages`, so they live beside them rather than in
+    /// the reusable settings (ADR 0031).
+    cache_breakpoints: List(cache.CacheBreakpoint),
   )
 }
 
@@ -47,12 +51,29 @@ pub fn request(
   settings: generation.Settings,
   tools: List(Tool),
   output: Output(o),
+  cache_breakpoints: List(cache.CacheBreakpoint),
 ) -> Request(o) {
-  Request(model:, messages:, settings:, tools:, output:)
+  Request(model:, messages:, settings:, tools:, output:, cache_breakpoints:)
 }
 
 pub fn view(request: Request(o)) -> adapter.Request {
-  generation.request_view(request.settings, request.model, request.messages)
+  generation.request_view(
+    request.settings,
+    request.model,
+    request.messages,
+    request.cache_breakpoints,
+  )
+}
+
+pub fn cache_breakpoints(request: Request(o)) -> List(cache.CacheBreakpoint) {
+  request.cache_breakpoints
+}
+
+pub fn with_cache_breakpoints(
+  request: Request(o),
+  cache_breakpoints: List(cache.CacheBreakpoint),
+) -> Request(o) {
+  Request(..request, cache_breakpoints:)
 }
 
 pub fn tools(request: Request(o)) -> List(Tool) {

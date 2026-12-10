@@ -1,3 +1,40 @@
+# Migrating from LLM Wire 0.4 to 0.5
+
+LLM Wire 0.5.0 will be a breaking release. Change the dependency to `llm_wire >= 0.5.0 and < 0.6.0` in `gleam.toml`, run `gleam deps update llm_wire` and commit `manifest.toml`. The ranges of `http_gun`, `sinal` and `json_blueprint` are unchanged.
+
+| Change                                                                                     | Who must act                                                           |
+| ------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------- |
+| [`provider.Request` carries cache breakpoints](#providerrequest-carries-cache-breakpoints) | Custom adapters that build `provider.Request` or match it positionally |
+
+## `provider.Request` carries cache breakpoints
+
+**What changed.** A request can mark where its stable prefix ends with `llm_wire.with_cache_breakpoints`, and the admitted `provider.Request` a custom adapter encodes has one more field, `cache_breakpoints: List(cache.CacheBreakpoint)`. Anthropic sends each breakpoint as a `cache_control` mark; OpenAI and Google leave them out.
+
+**Why.** Anthropic caches a prefix only up to a marked block, so an agent paid full input price for the same tools, system prompt and history every round ([ADR 0031](https://github.com/gleam-dream/llm_wire/blob/main/docs/adr/0031-mark-prompt-cache-breakpoints-on-the-request.md)).
+
+**What to do.** A custom adapter that reads `Request` fields by label needs no change. One that matches the record without `..` adds the field or `..`. An adapter whose provider has its own cache marks can send the breakpoints; one without may leave them out, as they never change the answer. Preparation has already refused an invalid list.
+
+```gleam
+// 0.4
+let provider.Request(model, messages, _, _, _, _, _, _) = request
+
+// 0.5
+let provider.Request(model:, messages:, ..) = request
+```
+
+To use breakpoints, set them on the request. Each `after` counts messages; `after: 0` ends the prefix after the system prompt and tools:
+
+```gleam
+llm_wire.request(model, conversation)
+|> llm_wire.with_tools(tools)
+|> llm_wire.with_cache_breakpoints([
+  cache.CacheBreakpoint(after: 0, ttl: cache.OneHour),
+  cache.CacheBreakpoint(after: list.length(conversation), ttl: cache.FiveMinutes),
+])
+```
+
+Positions must ascend, at most four are accepted, and a `OneHour` breakpoint must come before any `FiveMinutes` one; `prepare` refuses other lists with `error.InvalidCacheBreakpoint` on every provider.
+
 # Migrating from LLM Wire 0.3 to 0.4
 
 LLM Wire 0.4.0 is a breaking release. Change the dependency to `llm_wire >= 0.4.0 and < 0.5.0` in `gleam.toml`, run `gleam deps update llm_wire` and commit `manifest.toml`, then work through the sections below in order. The first ones affect most applications. The ranges of `http_gun`, `sinal` and `json_blueprint` are unchanged.

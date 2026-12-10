@@ -5,6 +5,7 @@ import gleam/json
 import gleam/option.{type Option}
 import gleam/result
 import json/blueprint/codec
+import llm_wire/cache
 import llm_wire/error.{type Error, type PrepareError}
 import llm_wire/internal/limits.{type Limits}
 import llm_wire/internal/sse
@@ -12,7 +13,8 @@ import llm_wire/message.{type Message, type Progress, type ToolCall, type Usage}
 import llm_wire/thinking
 
 /// The admitted request an adapter encodes. Tools and output format are
-/// passed separately, already projected.
+/// passed separately, already projected. `cache_breakpoints` has passed the
+/// shared checks of ADR 0031; an adapter without cache marks leaves it out.
 pub type Request {
   Request(
     model: String,
@@ -23,6 +25,7 @@ pub type Request {
     stop_sequences: List(String),
     prompt_cache: Option(PromptCache),
     thinking_level: Option(thinking.Level),
+    cache_breakpoints: List(cache.CacheBreakpoint),
   )
 }
 

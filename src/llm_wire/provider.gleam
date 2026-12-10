@@ -21,8 +21,8 @@
 ////
 //// `encode` receives the admitted `Request` (read its fields by label:
 //// `model`, `messages`, `max_tokens`, `temperature`, `top_p`,
-//// `stop_sequences`, `prompt_cache`, `thinking_level`), the tools after
-//// schema projection
+//// `stop_sequences`, `prompt_cache`, `thinking_level`,
+//// `cache_breakpoints`), the tools after schema projection
 //// (`name`, `description`, `schema`) and the structured-output format
 //// (`name`, `schema`), and returns `encoded(path, body)`, where `path` is
 //// appended to the endpoint. A reducer turns each server-sent `Event`
@@ -32,7 +32,11 @@
 ////
 //// An adapter refuses from `encode` a control it cannot carry, such as a
 //// `thinking_level`, rather than dropping it:
-//// `Error(error.InvalidRequest(error.ThinkingUnsupported(..)))`.
+//// `Error(error.InvalidRequest(error.ThinkingUnsupported(..)))`. Cache
+//// breakpoints are the exception: they change only what a provider may
+//// cache, so an adapter without cache marks may leave them out, as the
+//// built-in OpenAI and Google adapters do. Preparation has already checked
+//// them (see `llm_wire/cache`).
 ////
 //// Credentials belong in the `with_headers` closure, so they never print
 //// with the adapter or a configuration. `step` and `terminal` drive a

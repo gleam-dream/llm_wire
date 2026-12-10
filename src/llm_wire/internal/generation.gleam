@@ -1,6 +1,7 @@
 //// Canonical generation controls; provider request records are derived views.
 
 import gleam/option.{type Option, None, Some}
+import llm_wire/cache
 import llm_wire/internal/adapter
 import llm_wire/message
 import llm_wire/thinking
@@ -24,6 +25,7 @@ pub fn request_view(
   settings: Settings,
   model: String,
   messages: List(message.Message),
+  cache_breakpoints: List(cache.CacheBreakpoint),
 ) -> adapter.Request {
   adapter.Request(
     model:,
@@ -34,6 +36,7 @@ pub fn request_view(
     stop_sequences: settings.stop_sequences,
     prompt_cache: settings.prompt_cache,
     thinking_level: settings.thinking_level,
+    cache_breakpoints:,
   )
 }
 

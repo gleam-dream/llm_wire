@@ -2,6 +2,27 @@
 
 Release notes begin with the first published version ([ADR 0016](docs/adr/0016-record-unpublished-changes-in-adrs-not-a-changelog.md)). Present behavior lives in the design layer, and the reasons for each change live in the ADRs.
 
+## 0.5.0 (unreleased)
+
+This will be a breaking release. The [migration guide](https://github.com/gleam-dream/llm_wire/blob/main/docs/MIGRATION.md) gives before and after code for each change.
+
+### Breaking
+
+- **`provider.Request` gains `cache_breakpoints: List(cache.CacheBreakpoint)`.** A custom adapter that builds `provider.Request` or matches it without `..` stops compiling; one that reads fields by label is unaffected ([ADR 0031](https://github.com/gleam-dream/llm_wire/blob/main/docs/adr/0031-mark-prompt-cache-breakpoints-on-the-request.md)).
+
+### Added
+
+- **Prompt-cache breakpoints.** `llm_wire.with_cache_breakpoints(request, breakpoints)` sets a list of `cache.CacheBreakpoint(after:, ttl:)`, with `cache.CacheTtl` `FiveMinutes` or `OneHour`, and `llm_wire.cache_breakpoints` reads it. A breakpoint's prefix covers the tools, the system prompt and the first `after` messages; `after: 0` ends it after the system prompt and the tools ([ADR 0031](https://github.com/gleam-dream/llm_wire/blob/main/docs/adr/0031-mark-prompt-cache-breakpoints-on-the-request.md)).
+  - Anthropic marks the last block of each prefix with `"cache_control": {"type": "ephemeral"}`, or `{"type": "ephemeral", "ttl": "1h"}` for `OneHour`. `after: 0` marks the system prompt, sent as a list of one text block while marked, or the last tool when there is no system text. A message sent as a string becomes one marked text block.
+  - OpenAI and Google leave breakpoints out: their request bytes are the same with and without them. Breakpoints are an output-neutral hint, the one exception to refusing what a provider cannot carry.
+  - `llm_wire.prepare` refuses an invalid list on every provider with `error.InvalidRequest(error.InvalidCacheBreakpoint(problem))`: `TooManyBreakpoints` (more than 4), `BreakpointOutOfRange`, `DuplicateBreakpoint` (two that cover the same messages, system messages aside), `BreakpointsNotAscending`, `OneHourAfterFiveMinutes` and `NothingToCache` (an empty prefix). On Anthropic, `UnmarkableBlock` refuses a prefix that ends on an empty text block, a thinking block or a replayed block of an unknown type.
+  - The cache reads and writes a breakpoint produces were already in `message.Usage` (0.4.0).
+
+### Compatibility
+
+- **The dependency ranges are unchanged:** `http_gun >= 0.4.0 and < 0.5.0`, `sinal >= 0.2.0 and < 0.4.0` and `json_blueprint >= 3.0.0 and < 4.0.0`.
+- Fabric's requirement for 0.4 does not admit this release. Fabric widens it to adopt breakpoints.
+
 ## 0.4.0
 
 This is a breaking release. The [migration guide](https://github.com/gleam-dream/llm_wire/blob/main/docs/MIGRATION.md) gives before and after code for each change, ordered by how many applications it affects.

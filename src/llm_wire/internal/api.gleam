@@ -12,6 +12,7 @@ import gleam/order.{Gt, Lt}
 import gleam/result
 import gleam/string
 import json/blueprint/codec
+import llm_wire/cache
 import llm_wire/error.{type PrepareError}
 import llm_wire/internal/adapter.{type Adapter}
 import llm_wire/internal/limits.{type Limits}
@@ -137,6 +138,7 @@ pub fn prepare(
   )
   use Nil <- result.try(validate_options(request))
   use Nil <- result.try(validate_provider_options(identity, request))
+  use Nil <- result.try(validate_cache_breakpoints(request, tools != []))
   use encoded <- result.try(adapter.encode(
     provider_adapter,
     request,
@@ -403,6 +405,91 @@ fn validate_thinking(
       unsupported(error.LevelUnsupported(thinking.Minimal))
     _, Some(_) -> Ok(Nil)
   }
+}
+
+/// The shared breakpoint checks of ADR 0031, in its order. Positions count
+/// the admitted conversation.
+fn validate_cache_breakpoints(
+  request: adapter.Request,
+  has_tools: Bool,
+) -> Result(Nil, PrepareError) {
+  let breakpoints = request.cache_breakpoints
+  let length = list.length(request.messages)
+  use Nil <- result.try(case list.length(breakpoints) > cache.max_breakpoints {
+    True -> refuse(error.TooManyBreakpoints(cache.max_breakpoints))
+    False -> Ok(Nil)
+  })
+  use Nil <- result.try(
+    list.try_each(breakpoints, fn(breakpoint) {
+      case breakpoint.after < 0 || breakpoint.after > length {
+        True -> refuse(error.BreakpointOutOfRange(breakpoint.after, length))
+        False -> Ok(Nil)
+      }
+    }),
+  )
+  let covered = fn(breakpoint: cache.CacheBreakpoint) {
+    covered_messages(request.messages, breakpoint.after)
+  }
+  use _ <- result.try(
+    list.try_fold(breakpoints, [], fn(seen, breakpoint) {
+      let count = covered(breakpoint)
+      case list.contains(seen, count) {
+        True -> refuse(error.DuplicateBreakpoint(breakpoint.after))
+        False -> Ok([count, ..seen])
+      }
+    }),
+  )
+  use Nil <- result.try(
+    list.window_by_2(breakpoints)
+    |> list.try_each(fn(pair) {
+      let #(earlier, later) = pair
+      case later.after < earlier.after {
+        True -> refuse(error.BreakpointsNotAscending(later.after))
+        False -> Ok(Nil)
+      }
+    }),
+  )
+  use _ <- result.try(
+    list.try_fold(breakpoints, False, fn(short_seen, breakpoint) {
+      case breakpoint.ttl, short_seen {
+        cache.OneHour, True ->
+          refuse(error.OneHourAfterFiveMinutes(breakpoint.after))
+        cache.FiveMinutes, _ -> Ok(True)
+        cache.OneHour, False -> Ok(False)
+      }
+    }),
+  )
+  let has_system_text =
+    list.any(request.messages, fn(msg) {
+      case msg {
+        message.System(text) -> text != ""
+        _ -> False
+      }
+    })
+  list.try_each(breakpoints, fn(breakpoint) {
+    case covered(breakpoint) == 0 && !has_system_text && !has_tools {
+      True -> refuse(error.NothingToCache(breakpoint.after))
+      False -> Ok(Nil)
+    }
+  })
+}
+
+fn refuse(problem: error.CacheBreakpointProblem) -> Result(a, PrepareError) {
+  Error(error.InvalidRequest(error.InvalidCacheBreakpoint(problem)))
+}
+
+/// How many of the first `after` messages are not system messages.
+/// Anthropic, whose layout the checks follow on every provider, sends
+/// system messages ahead of the conversation, so two positions with the
+/// same count end the same prefix.
+pub fn covered_messages(messages: List(Message), after: Int) -> Int {
+  list.take(messages, after)
+  |> list.count(fn(msg) {
+    case msg {
+      message.System(_) -> False
+      _ -> True
+    }
+  })
 }
 
 fn in_float_range(value: Float, minimum: Float, maximum: Float) -> Bool {

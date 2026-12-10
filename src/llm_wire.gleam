@@ -59,6 +59,7 @@ import http_gun
 import http_gun/error as http_error
 import json/blueprint/codec
 import json/blueprint/contract
+import llm_wire/cache.{type CacheBreakpoint}
 import llm_wire/error.{type Error, type PrepareError}
 import llm_wire/generation
 import llm_wire/internal/adapter
@@ -322,6 +323,7 @@ pub fn request(model: String, messages: List(Message)) -> Request(String) {
     generation.default(),
     [],
     call.Output(format: None, decode: fn(_, text, _) { Ok(#(text, text)) }),
+    [],
   )
 }
 
@@ -381,6 +383,7 @@ pub fn with_output(
         }
       },
     ),
+    call.cache_breakpoints(request),
   )
 }
 
@@ -473,6 +476,22 @@ pub fn with_google_cached_content(
     request,
     generation.with_google_cached_content(call.settings(request), name),
   )
+}
+
+/// Mark where the stable prefix of the request ends, replacing any earlier
+/// breakpoints; see `llm_wire/cache`. Anthropic caches each prefix it is
+/// told to; OpenAI and Google leave breakpoints out. `prepare` checks the
+/// list on every provider.
+pub fn with_cache_breakpoints(
+  request: Request(o),
+  breakpoints: List(CacheBreakpoint),
+) -> Request(o) {
+  call.with_cache_breakpoints(request, breakpoints)
+}
+
+/// The request's cache breakpoints, in the order given.
+pub fn cache_breakpoints(request: Request(o)) -> List(CacheBreakpoint) {
+  call.cache_breakpoints(request)
 }
 
 /// The request's conversation.
