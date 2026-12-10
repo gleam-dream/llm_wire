@@ -225,6 +225,39 @@ pub fn a_replayed_turn_marks_its_last_text_block_test() {
   |> should.be_true
 }
 
+/// A kept text block with members out of order, a member this version does
+/// not know, a number written `1.50` and nested values (ADR 0031 amends
+/// ADR 0024 for this one appended member).
+const kept_text_block =
+  "{\"text\":\"Hello\", \"type\":\"text\",\"x_annotations\":{\"score\":1.50,\"tags\":[\"a\",null]}}"
+
+pub fn a_marked_replayed_text_keeps_every_member_byte_for_byte_test() {
+  let request =
+    llm_wire.request("model-test", [
+      llm_wire.user("Hi"),
+      replayed([thinking_block, kept_text_block], "Hello"),
+    ])
+  let assert Ok(plain) = body(anthropic_config(), request)
+  let assert Ok(marked) =
+    body(
+      anthropic_config(),
+      request
+        |> llm_wire.with_cache_breakpoints([CacheBreakpoint(2, OneHour)]),
+    )
+  // Without a mark the kept blocks go back exactly as kept.
+  string.contains(plain, thinking_block <> "," <> kept_text_block <> "]")
+  |> should.be_true
+  // With one, the kept text is unchanged up to its closing brace, and the
+  // only addition is the cache_control member.
+  let kept_members = string.drop_end(kept_text_block, 1)
+  string.contains(
+    marked,
+    thinking_block <> "," <> kept_members <> "," <> hour <> "}]",
+  )
+  |> should.be_true
+  string.replace(marked, "," <> hour, "") |> should.equal(plain)
+}
+
 pub fn a_replayed_turn_ending_in_thinking_is_unmarkable_test() {
   let request =
     llm_wire.request("model-test", [

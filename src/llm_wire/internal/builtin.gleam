@@ -767,8 +767,10 @@ fn anthropic_replayed_turn(
         ReplayToolUse(..), [] -> #(remaining, "")
       }
     })
-  // Only a text or tool block may carry the mark: Anthropic refuses it on a
-  // thinking block, and an unknown block goes back unchanged (ADR 0024).
+  // Only a text or tool block may carry the mark, appended as one member
+  // with every kept member unchanged (ADR 0031, amending ADR 0024).
+  // Anthropic refuses it on a thinking block, and an unknown block goes back
+  // unchanged.
   use content <- result.try(case mark, list.last(blocks) {
     None, _ -> Ok(content)
     Some(mark), Ok(ReplayToolUse(..)) -> Ok(mark_last(content, mark))
