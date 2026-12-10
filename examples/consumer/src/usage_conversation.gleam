@@ -1,13 +1,18 @@
 //// Tools and the conversation: declare tools from a codec, a contract or a
-//// JSON Schema, report invalid tool calls, and persist history and turns.
+//// JSON Schema, report invalid tool calls, persist history and turns, and
+//// mark the stable prefix for the provider's prompt cache.
 
 import gleam/dynamic/decode
 import gleam/io
 import gleam/json
 import gleam/list
+import gleam/string
 import json/blueprint/codec
 import json/blueprint/contract
 import llm_wire
+import llm_wire/anthropic
+import llm_wire/cache
+import llm_wire/error
 import llm_wire/message
 import llm_wire/openai
 import llm_wire/testing
@@ -97,6 +102,49 @@ pub fn main() -> Nil {
     llm_wire.run(client, lenient_call)
   }
   io.println("issue: " <> tool.describe_issue(issue))
+
+  cache_breakpoints([declared, from_contract, from_schema])
+}
+
+/// Each round resends the tools, the system prompt and the history. Marking
+/// where that prefix ends lets Anthropic read it from its cache; OpenAI and
+/// Google leave the marks out and send the same request.
+fn cache_breakpoints(tools: List(tool.Tool)) -> Nil {
+  let conversation = [
+    llm_wire.system("Answer in one line."),
+    llm_wire.user("How warm is Paris?"),
+    llm_wire.assistant("21 degrees."),
+    llm_wire.user("And Lyon?"),
+  ]
+  let request =
+    llm_wire.request("claude-sonnet-4-5", conversation)
+    |> llm_wire.with_tools(tools)
+    |> llm_wire.with_cache_breakpoints([
+      // The tools and the system prompt change rarely: keep them an hour.
+      cache.CacheBreakpoint(after: 0, ttl: cache.OneHour),
+      // The history so far, for the next round.
+      cache.CacheBreakpoint(
+        after: list.length(conversation),
+        ttl: cache.FiveMinutes,
+      ),
+    ])
+  let config = anthropic.new("sk-ant-example") |> anthropic.config
+  let body = llm_wire.request_json(prepared(config, request))
+  let assert True = string.contains(body, "\"ttl\":\"1h\"")
+
+  // Positions must ascend, and a one-hour mark cannot follow a five-minute
+  // one; preparation refuses such a list on every provider.
+  let reversed =
+    request
+    |> llm_wire.with_cache_breakpoints(
+      list.reverse(llm_wire.cache_breakpoints(request)),
+    )
+  let assert Error(error.InvalidRequest(error.InvalidCacheBreakpoint(problem))) =
+    llm_wire.prepare(config, reversed)
+  let assert error.BreakpointsNotAscending(after: 0) = problem
+  io.println(
+    "cached prefix ends after message " <> int_string(list.length(conversation)),
+  )
 }
 
 fn int_string(value: Int) -> String {

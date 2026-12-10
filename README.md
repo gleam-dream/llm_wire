@@ -17,7 +17,7 @@ Typed, bounded LLM calls for Gleam on Erlang/OTP, with typed results and applica
 ## What it provides
 
 - Built-in generation adapters for OpenAI Responses, Anthropic Messages, and Google GenerateContent, plus a custom adapter interface.
-- Reusable generation settings for output-token limits, temperature, top-p, stop sequences, and provider-specific cache references.
+- Reusable generation settings for output-token limits, temperature, top-p, stop sequences, and provider-specific cache references, and prompt-cache breakpoints on a request.
 - Codec-backed structured answers decoded into Gleam values, with unsupported provider schema profiles rejected during preparation.
 - Typed tool declarations and admitted tool calls. The caller decides whether to authorize and execute each call.
 - Semantic streaming progress or a collected outcome, including text, tool arguments, refusal, reasoning, and usage updates.
@@ -106,6 +106,7 @@ pub fn ask(
 
 - `llm_wire.advise` reports whether another attempt may help; it never schedules a retry. A `MaybeSent` failure may already have cost tokens. Cap a provider delay against the caller's remaining budget before sleeping.
 - A stop reason that this version does not know, such as one a provider added after the release, ends the call with `UnrecognizedStop`. It carries the provider's reason and what arrived before it; the application decides whether that text is an answer.
+- `llm_wire.with_cache_breakpoints` marks where a request's stable prefix ends, so Anthropic reads it from its cache; OpenAI and Google leave the marks out and send the same request. Preparation refuses more than four breakpoints, positions that do not ascend or repeat, and a one-hour mark after a five-minute one. A cache write costs more than uncached input, so mark only a prefix the next call reuses.
 - Closing a stream ends local work. It does not prove that the provider rolled back or stopped processing the request.
 - Request JSON and prompts can contain sensitive data; transcription request JSON contains the encoded audio. Do not log them by default.
 - Structured-output codecs must fit the selected provider's admitted schema profile. Preparation reports unsupported schemas before execution. On OpenAI and Anthropic an optional field is sent as required and nullable. A `null` for an optional field whose own codec does not accept `null` is removed from the answer before decoding; a codec that accepts `null` keeps it.

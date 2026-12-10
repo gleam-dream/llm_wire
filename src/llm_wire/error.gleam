@@ -199,6 +199,34 @@ pub type RequestProblem {
   InvalidProviderData(reason: String)
   /// The request's thinking level cannot be sent to this provider.
   ThinkingUnsupported(problem: ThinkingProblem)
+  /// The request's cache breakpoints cannot be sent; see `llm_wire/cache`.
+  InvalidCacheBreakpoint(problem: CacheBreakpointProblem)
+}
+
+/// Why a request's cache breakpoints were refused. `after` names the
+/// position of the refused breakpoint.
+pub type CacheBreakpointProblem {
+  /// More breakpoints than `maximum`, Anthropic's limit of 4.
+  TooManyBreakpoints(maximum: Int)
+  /// `after` is below 0 or above `messages`, the conversation's length.
+  BreakpointOutOfRange(after: Int, messages: Int)
+  /// The breakpoint covers the same messages as an earlier one. System
+  /// messages do not count: Anthropic, whose layout these checks follow on
+  /// every provider, sends them ahead of the conversation.
+  DuplicateBreakpoint(after: Int)
+  /// `after` is below the position of the breakpoint before it. Positions
+  /// must ascend.
+  BreakpointsNotAscending(after: Int)
+  /// A `OneHour` breakpoint follows a `FiveMinutes` one; Anthropic requires
+  /// longer lifetimes first.
+  OneHourAfterFiveMinutes(after: Int)
+  /// The breakpoint covers no message other than system messages, and the
+  /// request has no system text and no tool, so there is nothing to cache.
+  NothingToCache(after: Int)
+  /// Anthropic: the last block of the covered prefix cannot carry a cache
+  /// mark. It is an empty text block, a thinking block or a replayed block
+  /// of a type this version does not know, or the message has no block.
+  UnmarkableBlock(after: Int)
 }
 
 /// Why a thinking level cannot be sent.
@@ -402,5 +430,30 @@ fn describe_problem(problem: RequestProblem) -> String {
     InvalidProviderData(reason) -> "invalid provider data: " <> reason
     ThinkingUnsupported(LevelUnsupported(level)) ->
       "thinking level " <> thinking.name(level) <> " is not supported"
+    InvalidCacheBreakpoint(problem) ->
+      "invalid cache breakpoint: " <> describe_cache_breakpoint(problem)
+  }
+}
+
+fn describe_cache_breakpoint(problem: CacheBreakpointProblem) -> String {
+  let at = fn(after) { "the breakpoint after " <> int.to_string(after) }
+  case problem {
+    TooManyBreakpoints(maximum) ->
+      "at most " <> int.to_string(maximum) <> " breakpoints are accepted"
+    BreakpointOutOfRange(after, messages) ->
+      at(after)
+      <> " is outside a conversation of "
+      <> int.to_string(messages)
+      <> " messages"
+    DuplicateBreakpoint(after) ->
+      at(after) <> " covers the same messages as an earlier one"
+    BreakpointsNotAscending(after) ->
+      at(after) <> " comes before the one ahead of it"
+    OneHourAfterFiveMinutes(after) ->
+      at(after) <> " has a one-hour lifetime after a five-minute one"
+    NothingToCache(after) ->
+      at(after) <> " covers no message, system text or tool"
+    UnmarkableBlock(after) ->
+      at(after) <> " ends on a block that cannot carry a cache mark"
   }
 }

@@ -22,9 +22,6 @@
     pending-entry(title: "Specify advanced interaction lifecycles", kind: "ruling", since: "2026-10-06", adr: [#adr(6)])[
       Richer audio and video, embeddings, realtime and WebSockets, provider batch and background work, interrupted-stream resumption and optional remote cancellation acknowledgement need distinct protocol, state, ownership and compatibility contracts. They are not generation guarantees.
     ],
-    pending-entry(title: "Cache breakpoints are accepted and unbuilt", kind: "build", since: "2026-12-10", adr: [#adr(31)])[
-      A request cannot carry cache breakpoints, preparation has no breakpoint checks and the Anthropic encoder sends no cache_control mark.
-    ],
     pending-entry(title: "Decide the OpenAI store default", kind: "ruling", since: "2026-11-19", adr: [#adr(21)])[
       openai.with_store sends store explicitly; without it the field is left out and OpenAI stores the response. LLM Wire never reads a stored response, so false could become the default. Flipping it silently changes existing callers' stored data, so it waits for a deliberate breaking change.
     ],

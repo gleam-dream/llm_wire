@@ -6,9 +6,11 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import json/blueprint/value
+import llm_wire/cache
 import llm_wire/error
 import llm_wire/internal/adapter
 import llm_wire/internal/anthropic
+import llm_wire/internal/api
 import llm_wire/internal/google
 import llm_wire/internal/limits
 import llm_wire/internal/openai
@@ -57,7 +59,7 @@ fn encode_openai_request(
 
 fn encode_anthropic_request(
   request: adapter.Request,
-  tools: List(json.Json),
+  tools: List(adapter.ProjectedTool),
   structured_format: Option(adapter.OutputFormat),
 ) -> Result(String, error.PrepareError) {
   let system =
@@ -68,14 +70,27 @@ fn encode_anthropic_request(
       }
     })
     |> string.join("\n")
+  use marks <- result.try(anthropic_cache_marks(
+    request.messages,
+    request.cache_breakpoints,
+    // System text, as the shared checks count it.
+    list.any(request.messages, fn(msg) {
+      msg != message.System("") && is_system(msg)
+    }),
+    tools != [],
+  ))
+  let tools = anthropic_tools_json(tools, marks.tool)
   let empty: Result(List(String), error.PrepareError) = Ok([])
   use messages <- result.try(
-    list.fold(request.messages, empty, fn(acc, msg) {
+    list.index_fold(request.messages, empty, fn(acc, msg, index) {
       use encoded <- result.try(acc)
       case msg {
         message.System(_) -> Ok(encoded)
         _ -> {
-          use message_json <- result.try(anthropic_message_json(msg))
+          use message_json <- result.try(anthropic_message_json(
+            msg,
+            list.key_find(marks.messages, index) |> option.from_result,
+          ))
           Ok(list.append(encoded, [message_json]))
         }
       }
@@ -91,9 +106,21 @@ fn encode_anthropic_request(
     #("messages", "[" <> string.join(messages, ",") <> "]"),
     #("stream", "true"),
   ]
-  let system_field = case system {
-    "" -> []
-    value -> [#("system", json.to_string(json.string(value)))]
+  let system_field = case system, marks.system {
+    "", _ -> []
+    value, None -> [#("system", json.to_string(json.string(value)))]
+    value, Some(mark) -> [
+      #(
+        "system",
+        json.to_string(
+          json.preprocessed_array([
+            json.object(
+              list.append(text_block_fields(value), [cache_control_field(mark)]),
+            ),
+          ]),
+        ),
+      ),
+    ]
   }
   let tool_fields = case tools {
     [] -> []
@@ -431,25 +458,159 @@ fn find_tool_call_provider_id(
   }
 }
 
+/// Where the Anthropic encoder puts each breakpoint's `cache_control` mark
+/// (ADR 0031). `messages` maps a message's index in the request to the
+/// mark on its last block.
+type CacheMarks {
+  CacheMarks(
+    system: Option(CacheMark),
+    tool: Option(CacheMark),
+    messages: List(#(Int, CacheMark)),
+  )
+}
+
+type CacheMark {
+  CacheMark(after: Int, ttl: cache.CacheTtl)
+}
+
+/// A breakpoint that covers a non-system message marks the last such
+/// message it covers. One that covers none marks the system prompt, or the
+/// last tool when there is no system text. Preparation has already refused
+/// a list the shared checks reject, so no two marks share a place.
+fn anthropic_cache_marks(
+  messages: List(message.Message),
+  breakpoints: List(cache.CacheBreakpoint),
+  has_system: Bool,
+  has_tools: Bool,
+) -> Result(CacheMarks, error.PrepareError) {
+  // The request index of each non-system message, in order.
+  let conversation =
+    list.index_map(messages, fn(msg, index) { #(msg, index) })
+    |> list.filter_map(fn(entry) {
+      case entry.0 {
+        message.System(_) -> Error(Nil)
+        _ -> Ok(entry.1)
+      }
+    })
+  list.try_fold(breakpoints, CacheMarks(None, None, []), fn(marks, breakpoint) {
+    let mark = CacheMark(breakpoint.after, breakpoint.ttl)
+    let covered = api.covered_messages(messages, breakpoint.after)
+    case covered, has_system, has_tools {
+      0, True, _ -> Ok(CacheMarks(..marks, system: Some(mark)))
+      0, False, True -> Ok(CacheMarks(..marks, tool: Some(mark)))
+      0, False, False -> Error(unmarkable(mark))
+      _, _, _ ->
+        case list.drop(conversation, covered - 1) {
+          [index, ..] ->
+            Ok(
+              CacheMarks(..marks, messages: [#(index, mark), ..marks.messages]),
+            )
+          [] -> Error(unmarkable(mark))
+        }
+    }
+  })
+}
+
+fn is_system(msg: message.Message) -> Bool {
+  case msg {
+    message.System(_) -> True
+    _ -> False
+  }
+}
+
+fn unmarkable(mark: CacheMark) -> error.PrepareError {
+  error.InvalidRequest(
+    error.InvalidCacheBreakpoint(error.UnmarkableBlock(mark.after)),
+  )
+}
+
+/// Anthropic's documented forms: `{"type": "ephemeral"}` for five minutes
+/// and `{"type": "ephemeral", "ttl": "1h"}` for an hour.
+fn cache_control_field(mark: CacheMark) -> #(String, json.Json) {
+  let ttl = case mark.ttl {
+    cache.FiveMinutes -> []
+    cache.OneHour -> [#("ttl", json.string("1h"))]
+  }
+  #("cache_control", json.object([#("type", json.string("ephemeral")), ..ttl]))
+}
+
+/// Appends the mark to an encoded JSON object's members.
+fn mark_object_text(object: String, mark: CacheMark) -> String {
+  let #(name, value) = cache_control_field(mark)
+  let object = string.trim(object)
+  string.drop_end(object, 1)
+  <> ","
+  <> json.to_string(json.string(name))
+  <> ":"
+  <> json.to_string(value)
+  <> "}"
+}
+
+fn text_block_fields(text: String) -> List(#(String, json.Json)) {
+  [#("type", json.string("text")), #("text", json.string(text))]
+}
+
+/// A message's string content, sent as one marked text block when marked.
+/// Anthropic takes no mark on an empty text block.
+fn anthropic_text_content(
+  text: String,
+  mark: Option(CacheMark),
+) -> Result(json.Json, error.PrepareError) {
+  case mark, text {
+    None, _ -> Ok(json.string(text))
+    Some(mark), "" -> Error(unmarkable(mark))
+    Some(mark), _ ->
+      Ok(
+        json.preprocessed_array([
+          json.object(
+            list.append(text_block_fields(text), [cache_control_field(mark)]),
+          ),
+        ]),
+      )
+  }
+}
+
+fn anthropic_tools_json(
+  tools: List(adapter.ProjectedTool),
+  mark: Option(CacheMark),
+) -> List(json.Json) {
+  let last = list.length(tools) - 1
+  list.index_map(tools, fn(tool, index) {
+    let fields = [
+      #("name", json.string(tool.name)),
+      #("description", json.string(tool.description)),
+      #("input_schema", tool.schema),
+    ]
+    case mark, index == last {
+      Some(mark), True ->
+        json.object(list.append(fields, [cache_control_field(mark)]))
+      _, _ -> json.object(fields)
+    }
+  })
+}
+
 fn anthropic_message_json(
   msg: message.Message,
+  mark: Option(CacheMark),
 ) -> Result(String, error.PrepareError) {
   case msg {
     // System messages are lifted into the top-level system field by the
     // request encoder, but keeping this function total avoids a partial wire
     // conversion if the fold changes later.
     message.System(_) -> Ok("{}")
-    message.User(content) ->
+    message.User(content) -> {
+      use content <- result.try(anthropic_text_content(content, mark))
       Ok(
         json.to_string(
           json.object([
             #("role", json.string("user")),
-            #("content", json.string(content)),
+            #("content", content),
           ]),
         ),
       )
+    }
     message.UserParts(parts) -> {
-      use content <- result.try(anthropic_content_json(parts))
+      use content <- result.try(anthropic_content_json(parts, mark))
       Ok(
         json.to_string(
           json.object([
@@ -461,23 +622,25 @@ fn anthropic_message_json(
     }
     message.Assistant(
       message.AssistantTurn(provider_data: Some(data), ..) as turn,
-    ) -> anthropic_replayed_turn(turn, data)
+    ) -> anthropic_replayed_turn(turn, data, mark)
     message.Assistant(turn) -> {
       case turn.calls {
-        [] ->
+        [] -> {
+          use content <- result.try(anthropic_text_content(turn.text, mark))
           Ok(
             json.to_string(
               json.object([
                 #("role", json.string("assistant")),
-                #("content", json.string(turn.text)),
+                #("content", content),
               ]),
             ),
           )
-        calls -> Ok(anthropic_tool_message(turn.text, calls))
+        }
+        calls -> Ok(anthropic_tool_message(turn.text, calls, mark))
       }
     }
     message.AssistantParts(parts) -> {
-      use content <- result.try(anthropic_content_json(parts))
+      use content <- result.try(anthropic_content_json(parts, mark))
       Ok(
         json.to_string(
           json.object([
@@ -487,35 +650,42 @@ fn anthropic_message_json(
         ),
       )
     }
-    message.ToolResult(call_id, content) ->
+    message.ToolResult(call_id, content) -> {
+      let block = [
+        #("type", json.string("tool_result")),
+        #("tool_use_id", json.string(call_id)),
+        #("content", json.string(content)),
+      ]
+      let block = case mark {
+        Some(mark) -> list.append(block, [cache_control_field(mark)])
+        None -> block
+      }
       Ok(
         json.to_string(
           json.object([
             #("role", json.string("user")),
-            #(
-              "content",
-              json.array(
-                [
-                  json.object([
-                    #("type", json.string("tool_result")),
-                    #("tool_use_id", json.string(call_id)),
-                    #("content", json.string(content)),
-                  ]),
-                ],
-                fn(value) { value },
-              ),
-            ),
+            #("content", json.array([json.object(block)], fn(value) { value })),
           ]),
         ),
       )
+    }
   }
 }
 
 fn anthropic_tool_message(
   text: String,
   calls: List(message.ToolCall),
+  mark: Option(CacheMark),
 ) -> String {
-  let blocks = list.map(calls, anthropic_tool_use_block)
+  let last = list.length(calls) - 1
+  let blocks =
+    list.index_map(calls, fn(call, index) {
+      case mark, index == last {
+        Some(mark), True ->
+          mark_object_text(anthropic_tool_use_block(call), mark)
+        _, _ -> anthropic_tool_use_block(call)
+      }
+    })
   let text_blocks = case text {
     "" -> []
     _ -> [
@@ -553,6 +723,7 @@ type ReplayBlock {
 fn anthropic_replayed_turn(
   turn: message.AssistantTurn,
   data: String,
+  mark: Option(CacheMark),
 ) -> Result(String, error.PrepareError) {
   use raw_blocks <- result.try(
     replay_strings(data)
@@ -596,9 +767,27 @@ fn anthropic_replayed_turn(
         ReplayToolUse(..), [] -> #(remaining, "")
       }
     })
+  // Only a text or tool block may carry the mark, appended as one member
+  // with every kept member unchanged (ADR 0031, amending ADR 0024).
+  // Anthropic refuses it on a thinking block, and an unknown block goes back
+  // unchanged.
+  use content <- result.try(case mark, list.last(blocks) {
+    None, _ -> Ok(content)
+    Some(mark), Ok(ReplayToolUse(..)) -> Ok(mark_last(content, mark))
+    Some(mark), Ok(ReplayText(_, text)) if text != "" ->
+      Ok(mark_last(content, mark))
+    Some(mark), _ -> Error(unmarkable(mark))
+  })
   Ok(
     "{\"role\":\"assistant\",\"content\":[" <> string.join(content, ",") <> "]}",
   )
+}
+
+fn mark_last(objects: List(String), mark: CacheMark) -> List(String) {
+  case list.reverse(objects) {
+    [last, ..rest] -> list.reverse([mark_object_text(last, mark), ..rest])
+    [] -> []
+  }
 }
 
 fn anthropic_replay_block(
@@ -631,64 +820,67 @@ fn anthropic_replay_block(
 
 fn anthropic_content_json(
   parts: List(message.Content),
+  mark: Option(CacheMark),
 ) -> Result(json.Json, error.PrepareError) {
-  let empty: Result(List(json.Json), error.PrepareError) = Ok([])
-  use encoded <- result.try(
-    list.fold(parts, empty, fn(acc, part) {
-      use prior <- result.try(acc)
-      case part {
-        message.TextPart(text) ->
-          Ok(
-            list.append(prior, [
-              json.object([
-                #("type", json.string("text")),
-                #("text", json.string(text)),
-              ]),
-            ]),
-          )
-        message.InlineImagePart(mime_type, base64_data) ->
-          Ok(
-            list.append(prior, [
-              json.object([
-                #("type", json.string("image")),
-                #(
-                  "source",
-                  json.object([
-                    #("type", json.string("base64")),
-                    // Anthropic takes only literal media types such as
-                    // `image/jpeg`, so case and parameters are dropped.
-                    #("media_type", json.string(media_essence(mime_type))),
-                    #("data", json.string(base64_data)),
-                  ]),
-                ),
-              ]),
-            ]),
-          )
-        message.InlineFilePart(mime_type, file_name, base64_data) ->
-          Ok(
-            list.append(prior, [
-              json.object([
-                #("type", json.string("document")),
-                #(
-                  "source",
-                  json.object([
-                    #("type", json.string("base64")),
-                    // Anthropic takes only literal media types such as
-                    // `image/jpeg`, so case and parameters are dropped.
-                    #("media_type", json.string(media_essence(mime_type))),
-                    #("data", json.string(base64_data)),
-                  ]),
-                ),
-                #("title", json.string(file_name)),
-              ]),
-            ]),
-          )
-        message.ImageUrlPart(_) ->
-          Error(error.InvalidRequest(error.ImageUrlUnsupported))
-      }
-    }),
+  // The mark goes on the last part; Anthropic refuses it on an empty text.
+  use Nil <- result.try(case mark, list.last(parts) {
+    None, _ -> Ok(Nil)
+    Some(mark), Ok(message.TextPart("")) | Some(mark), Error(Nil) ->
+      Error(unmarkable(mark))
+    Some(_), Ok(_) -> Ok(Nil)
+  })
+  use encoded <- result.try(list.try_map(parts, anthropic_part_fields))
+  let last = list.length(encoded) - 1
+  Ok(
+    json.preprocessed_array(
+      list.index_map(encoded, fn(fields, index) {
+        case mark, index == last {
+          Some(mark), True ->
+            json.object(list.append(fields, [cache_control_field(mark)]))
+          _, _ -> json.object(fields)
+        }
+      }),
+    ),
   )
-  Ok(json.array(encoded, fn(value) { value }))
+}
+
+fn anthropic_part_fields(
+  part: message.Content,
+) -> Result(List(#(String, json.Json)), error.PrepareError) {
+  case part {
+    message.TextPart(text) -> Ok(text_block_fields(text))
+    message.InlineImagePart(mime_type, base64_data) ->
+      Ok([
+        #("type", json.string("image")),
+        #(
+          "source",
+          json.object([
+            #("type", json.string("base64")),
+            // Anthropic takes only literal media types such as
+            // `image/jpeg`, so case and parameters are dropped.
+            #("media_type", json.string(media_essence(mime_type))),
+            #("data", json.string(base64_data)),
+          ]),
+        ),
+      ])
+    message.InlineFilePart(mime_type, file_name, base64_data) ->
+      Ok([
+        #("type", json.string("document")),
+        #(
+          "source",
+          json.object([
+            #("type", json.string("base64")),
+            // Anthropic takes only literal media types such as
+            // `image/jpeg`, so case and parameters are dropped.
+            #("media_type", json.string(media_essence(mime_type))),
+            #("data", json.string(base64_data)),
+          ]),
+        ),
+        #("title", json.string(file_name)),
+      ])
+    message.ImageUrlPart(_) ->
+      Error(error.InvalidRequest(error.ImageUrlUnsupported))
+  }
 }
 
 /// Anthropic `input` and Google `args` must be JSON objects, while a call's
@@ -1077,11 +1269,7 @@ pub fn anthropic_adapter(
       let request =
         adapter.Request(..request, messages: images_as_images(request.messages))
       use Nil <- result.try(admit_files(request.messages, pdf_only))
-      use body <- result.try(encode_anthropic_request(
-        request,
-        projected_tool_json(message.Anthropic, tools),
-        format,
-      ))
+      use body <- result.try(encode_anthropic_request(request, tools, format))
       Ok(adapter.Encoded("/messages", body))
     },
     project_tool_schema: schema.provider_schema,
