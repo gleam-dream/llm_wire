@@ -2,6 +2,8 @@
 
 <a id="adr-0024"></a>
 
+> Amended by [ADR 0031](0031-mark-prompt-cache-breakpoints-on-the-request.md) for cache marks on replayed text: a replayed text block may carry one appended `cache_control` member, with every kept member unchanged. Thinking, redacted thinking and unknown blocks are still sent exactly as kept.
+
 ## Decision and alternatives
 
 - Anthropic requires every thinking and redacted thinking block of a tool-requesting assistant turn to come back unchanged, signatures included, with the tool results; a modified block is a 400. The reducer read thinking as reasoning progress and dropped the signatures and redacted data, and the assistant turn had no place for them. ADR 0020 therefore refused a thinking level on Anthropic while a tool round continued, and left a pending ruling on how replay data would carry the blocks. A model that thinks by default sent its turn back without them.

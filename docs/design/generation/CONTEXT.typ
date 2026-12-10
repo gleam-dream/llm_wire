@@ -3,6 +3,7 @@
 #let terms = (
   (slug: "term-prepared-generation", title: [Prepared generation], body: [One admitted and encoded generation request with its provider, settings and output decoder. It is a reusable value rather than an executing operation.]),
   (slug: "term-generation-settings", title: [Generation settings], body: [An immutable value holding optional maximum output tokens, temperature, top-p, thinking level, stop sequences and one provider cache reference. It holds no model, messages, tools, credentials or output codec.]),
+  (slug: "term-cache-breakpoint", title: [Cache breakpoint], body: [A request's mark that the prefix of tools, system prompt and the first given number of messages is stable, with a five-minute or one-hour lifetime. It asks a provider to cache that prefix and never changes what the provider reads or answers.]),
   (slug: "term-thinking-level", title: [Thinking level], body: [A caller's bound on how much a model thinks before answering, written in each provider's own form. It steers thinking within the output limit and reserves no visible output.]),
   (slug: "term-thought-tokens", title: [Thought tokens], body: [The part of a response's generated tokens the provider reports as the model's thinking. Output tokens include them.]),
   (slug: "term-inline-file", title: [Inline file], body: [A message content part holding a document's media type, file name and base64 data, which the provider reads as a file. An inline file whose media type is an image is sent as the provider's image.]),
