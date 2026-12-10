@@ -1,11 +1,10 @@
 # LLM Wire
 
-> **LLM Wire 0.4.0 is a breaking release.** Read the [migration guide](https://github.com/gleam-dream/llm_wire/blob/main/docs/MIGRATION.md) before you upgrade from 0.3.
+> **LLM Wire 0.5.0 is a breaking release.** Read the [migration guide](https://github.com/gleam-dream/llm_wire/blob/main/docs/MIGRATION.md) before you upgrade from 0.4.
 >
-> - `message.Usage` gains `cache_read_tokens` and `cache_write_tokens`, and `input_tokens` counts cached input on every provider, so Anthropic input grows with prompt caching.
-> - `llm_wire.advise` answers `WillNotHelpUnchanged` for an exhausted per-day Google quota; other Google quota overruns carry their `RetryInfo` delay as `ProviderDelay`, so cap snoozes.
-> - A failure the provider reports after one of its hosted tools started is `MaybeSent`.
-> - Classification refuses null, number and boolean state on every wire, and such custom-wire receipts no longer decode.
+> - A request can carry prompt-cache breakpoints (`llm_wire.with_cache_breakpoints`), each a five-minute or one-hour `cache.CacheBreakpoint`. Anthropic marks them with `cache_control`; OpenAI and Google leave them out, and their requests are unchanged.
+> - `provider.Request` gains `cache_breakpoints`, so a custom adapter that builds or fully matches it must add the field.
+> - `error.RequestProblem` gains `InvalidCacheBreakpoint`, which preparation returns for an invalid list on every provider.
 > - The `http_gun >= 0.4.0 and < 0.5.0`, `sinal >= 0.2.0 and < 0.4.0` and `json_blueprint >= 3.0.0 and < 4.0.0` ranges are unchanged.
 
 [![CI](https://github.com/gleam-dream/llm_wire/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/gleam-dream/llm_wire/actions/workflows/ci.yml)
