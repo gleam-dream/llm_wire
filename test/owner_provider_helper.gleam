@@ -54,7 +54,7 @@ fn start_with(
   owner.start(
     owner.Setup(
       context: context(),
-      reducer: adapter.new_reducer(provider_adapter, limits),
+      reducer: adapter.new_reducer(provider_adapter, limits, None),
       limits:,
       timeouts:,
       tools:,

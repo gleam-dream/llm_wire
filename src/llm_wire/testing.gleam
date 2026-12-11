@@ -738,7 +738,7 @@ fn encode_request(
         }),
       ),
     ])
-  Ok(adapter.Encoded("/scripted", json.to_string(body)))
+  Ok(adapter.Encoded("/scripted", json.to_string(body), None))
 }
 
 fn encode_message(msg: message.Message) -> json.Json {

@@ -35,6 +35,7 @@ pub opaque type PreparedCall {
     // A closure, so the credential header never prints with the call.
     headers: fn() -> List(#(String, String)),
     body: String,
+    binding: Option(String),
   )
 }
 
@@ -60,6 +61,11 @@ pub fn path(prepared: PreparedCall) -> String {
 
 pub fn scheme(prepared: PreparedCall) -> http.Scheme {
   prepared.scheme
+}
+
+/// The `Encoded.binding` the reducer of this call's response records.
+pub fn binding(prepared: PreparedCall) -> Option(String) {
+  prepared.binding
 }
 
 pub fn request_json(prepared: PreparedCall) -> String {
@@ -168,6 +174,7 @@ pub fn prepare(
         scheme:,
         headers: fn() { headers },
         body: encoded.body,
+        binding: encoded.binding,
       ))
   }
 }

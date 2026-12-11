@@ -108,7 +108,7 @@ pub fn new(
     encode:,
     project_tool_schema: blueprint_schema,
     project_output_schema: blueprint_schema,
-    new_reducer: fn(_) { reducer() },
+    new_reducer: fn(_, _) { reducer() },
   )
 }
 
@@ -160,7 +160,7 @@ pub fn reducer(
 }
 
 pub fn encoded(path: String, body: String) -> Encoded {
-  adapter.Encoded(path:, body:)
+  adapter.Encoded(path:, body:, binding: None)
 }
 
 /// A server-sent event with this event name and data, for tests.

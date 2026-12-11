@@ -3,6 +3,7 @@ import gleam/dynamic/decode
 import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/pair
 import gleam/result
 import gleam/string
 import json/blueprint/value
@@ -57,11 +58,13 @@ fn encode_openai_request(
   )
 }
 
+/// The encoded body and the digest of its system prompt and messages, which
+/// the turn answering it records as its prefix.
 fn encode_anthropic_request(
   request: adapter.Request,
   tools: List(adapter.ProjectedTool),
   structured_format: Option(adapter.OutputFormat),
-) -> Result(String, error.PrepareError) {
+) -> Result(#(String, String), error.PrepareError) {
   let system =
     list.filter_map(request.messages, fn(msg) {
       case msg {
@@ -80,18 +83,30 @@ fn encode_anthropic_request(
     tools != [],
   ))
   let tools = anthropic_tools_json(tools, marks.tool)
-  let empty: Result(List(String), error.PrepareError) = Ok([])
-  use messages <- result.try(
-    list.index_fold(request.messages, empty, fn(acc, msg, index) {
-      use encoded <- result.try(acc)
+  let start: Result(#(List(String), Prefix), error.PrepareError) =
+    Ok(#([], prefix_start(system)))
+  use #(messages, prefix) <- result.try(
+    list.index_fold(request.messages, start, fn(acc, msg, index) {
+      use #(encoded, prefix) <- result.try(acc)
       case msg {
-        message.System(_) -> Ok(encoded)
+        message.System(_) -> Ok(#(encoded, prefix))
         _ -> {
+          let mark = list.key_find(marks.messages, index) |> option.from_result
           use message_json <- result.try(anthropic_message_json(
             msg,
-            list.key_find(marks.messages, index) |> option.from_result,
+            mark,
+            prefix,
           ))
-          Ok(list.append(encoded, [message_json]))
+          // The prefix is the content as sent, without cache marks, which
+          // move from one request to the next.
+          use unmarked <- result.try(case mark {
+            None -> Ok(message_json)
+            Some(_) -> anthropic_message_json(msg, None, prefix)
+          })
+          Ok(#(
+            list.append(encoded, [message_json]),
+            prefix_add(prefix, unmarked),
+          ))
         }
       }
     }),
@@ -134,7 +149,7 @@ fn encode_anthropic_request(
     list.map(anthropic_output_config(structured_format, request), fn(field) {
       #(field.0, json.to_string(field.1))
     })
-  Ok(
+  Ok(#(
     encode_object_text(list.append(
       base,
       list.append(
@@ -142,7 +157,38 @@ fn encode_anthropic_request(
         list.append(options, list.append(tool_fields, format_fields)),
       ),
     )),
-  )
+    prefix_digest(prefix),
+  ))
+}
+
+/// The running SHA-256 of a request's prefix: the system text, then each
+/// message as sent without cache marks, each after a newline. A message's
+/// JSON holds no raw newline, so the parts cannot run together.
+type Prefix
+
+type HashAlgorithm {
+  Sha256
+}
+
+@external(erlang, "crypto", "hash_init")
+fn hash_init(algorithm: HashAlgorithm) -> Prefix
+
+@external(erlang, "crypto", "hash_update")
+fn hash_update(prefix: Prefix, data: String) -> Prefix
+
+@external(erlang, "crypto", "hash_final")
+fn hash_final(prefix: Prefix) -> BitArray
+
+fn prefix_start(system: String) -> Prefix {
+  hash_update(hash_init(Sha256), json.to_string(json.string(system)))
+}
+
+fn prefix_add(prefix: Prefix, message_json: String) -> Prefix {
+  hash_update(prefix, "\n" <> message_json)
+}
+
+fn prefix_digest(prefix: Prefix) -> String {
+  "sha256:" <> string.lowercase(bit_array.base16_encode(hash_final(prefix)))
 }
 
 fn encode_object_text(fields: List(#(String, String))) -> String {
@@ -589,9 +635,12 @@ fn anthropic_tools_json(
   })
 }
 
+/// `prefix` is the content before `msg`, which a replayed turn's thinking
+/// must have been answered after.
 fn anthropic_message_json(
   msg: message.Message,
   mark: Option(CacheMark),
+  prefix: Prefix,
 ) -> Result(String, error.PrepareError) {
   case msg {
     // System messages are lifted into the top-level system field by the
@@ -622,7 +671,7 @@ fn anthropic_message_json(
     }
     message.Assistant(
       message.AssistantTurn(provider_data: Some(data), ..) as turn,
-    ) -> anthropic_replayed_turn(turn, data, mark)
+    ) -> anthropic_replayed_turn(turn, data, mark, prefix_digest(prefix))
     message.Assistant(turn) -> {
       case turn.calls {
         [] -> {
@@ -709,8 +758,11 @@ fn anthropic_tool_use_block(call: message.ToolCall) -> String {
 
 /// One block of an Anthropic turn's replay data.
 type ReplayBlock {
-  /// A block sent back exactly as received and never interpreted: thinking,
-  /// redacted thinking, or a type this version does not know.
+  /// A thinking or redacted thinking block, sent back exactly as received
+  /// while the content before its turn is unchanged.
+  ReplayThinking(raw: String)
+  /// A block of a type this version does not know, sent back exactly as
+  /// received and never interpreted.
   Verbatim(raw: String)
   ReplayText(raw: String, text: String)
   /// A tool call, by id and name; its input is the turn's call arguments.
@@ -719,19 +771,34 @@ type ReplayBlock {
 
 /// An Anthropic turn with replay data sends back its content blocks in the
 /// order the provider sent them, thinking blocks unchanged, after checking
-/// that the data's text and tool calls are exactly the turn's.
+/// that the data's text and tool calls are exactly the turn's. Anthropic
+/// binds a thinking block's signature to the content before it, so when the
+/// data records a prefix other than `prefix`, the digest of the content
+/// before the turn in this request, the thinking and redacted thinking
+/// blocks are left out. Data stored without a prefix sends them as before.
 fn anthropic_replayed_turn(
   turn: message.AssistantTurn,
   data: String,
   mark: Option(CacheMark),
+  prefix: String,
 ) -> Result(String, error.PrepareError) {
-  use raw_blocks <- result.try(
-    replay_strings(data)
+  use #(recorded, raw_blocks) <- result.try(
+    anthropic_replay_data(data)
     |> result.replace_error(invalid_data(
-      "Anthropic data is not a list of content blocks nested at most 64 deep",
+      "Anthropic data is not a list of content blocks, alone or with its prefix, nested at most 64 deep",
     )),
   )
   use blocks <- result.try(list.try_map(raw_blocks, anthropic_replay_block))
+  let blocks = case recorded {
+    Some(recorded) if recorded != prefix ->
+      list.filter(blocks, fn(block) {
+        case block {
+          ReplayThinking(_) -> False
+          _ -> True
+        }
+      })
+    _ -> blocks
+  }
   let text =
     list.filter_map(blocks, fn(block) {
       case block {
@@ -762,7 +829,10 @@ fn anthropic_replayed_turn(
           rest,
           anthropic_tool_use_block(call),
         )
-        Verbatim(raw), _ | ReplayText(raw, _), _ -> #(remaining, raw)
+        ReplayThinking(raw), _ | Verbatim(raw), _ | ReplayText(raw, _), _ -> #(
+          remaining,
+          raw,
+        )
         // The check above matched every tool block to a call.
         ReplayToolUse(..), [] -> #(remaining, "")
       }
@@ -809,6 +879,7 @@ fn anthropic_replay_block(
       }
       // Thinking, redacted thinking and any type this version does not know
       // go back unchanged; only text and calls are checked against the turn.
+      "thinking" | "redacted_thinking" -> Ok(ReplayThinking(raw))
       _ -> Ok(Verbatim(raw))
     }
   }
@@ -1244,7 +1315,7 @@ pub fn openai_adapter(
         format,
         store,
       ))
-      Ok(adapter.Encoded("/responses", json.to_string(body)))
+      Ok(adapter.Encoded("/responses", json.to_string(body), None))
     },
     project_tool_schema: schema.provider_schema,
     project_output_schema: schema.strict_output_schema,
@@ -1269,8 +1340,12 @@ pub fn anthropic_adapter(
       let request =
         adapter.Request(..request, messages: images_as_images(request.messages))
       use Nil <- result.try(admit_files(request.messages, pdf_only))
-      use body <- result.try(encode_anthropic_request(request, tools, format))
-      Ok(adapter.Encoded("/messages", body))
+      use #(body, prefix) <- result.try(encode_anthropic_request(
+        request,
+        tools,
+        format,
+      ))
+      Ok(adapter.Encoded("/messages", body, Some(prefix)))
     },
     project_tool_schema: schema.provider_schema,
     project_output_schema: schema.strict_output_schema,
@@ -1300,7 +1375,7 @@ pub fn google_adapter(
         projected_tool_json(message.Google, tools),
         format,
       ))
-      Ok(adapter.Encoded(google_path(request), body))
+      Ok(adapter.Encoded(google_path(request), body, None))
     },
     project_tool_schema: schema.google_function_parameters_schema,
     project_output_schema: schema.google_strict_output_schema,
@@ -1390,19 +1465,42 @@ fn projected_tool_json(
   })
 }
 
-fn openai_reducer(limits: limits.Limits) -> adapter.Reducer {
+fn openai_reducer(limits: limits.Limits, _: Option(String)) -> adapter.Reducer {
   adapter.reducer(openai.new(limits), openai.step, fn(current) {
     map_builtin_terminal(openai.terminal(current))
   })
 }
 
-fn anthropic_reducer(limits: limits.Limits) -> adapter.Reducer {
+/// The replay data of a turn records `prefix`, the digest of the content
+/// before it, beside its blocks: `{"prefix": digest, "blocks": [...]}`.
+fn anthropic_reducer(
+  limits: limits.Limits,
+  prefix: Option(String),
+) -> adapter.Reducer {
   adapter.reducer(anthropic.new(limits), anthropic.step, fn(current) {
-    map_builtin_terminal(anthropic.terminal(current))
+    case map_builtin_terminal(anthropic.terminal(current)), prefix {
+      Some(adapter.ToolCalls(text, calls, response_id, Some(blocks), usage)),
+        Some(prefix)
+      ->
+        Some(adapter.ToolCalls(
+          text,
+          calls,
+          response_id,
+          Some(
+            "{\"prefix\":"
+            <> json.to_string(json.string(prefix))
+            <> ",\"blocks\":"
+            <> blocks
+            <> "}",
+          ),
+          usage,
+        ))
+      terminal, _ -> terminal
+    }
   })
 }
 
-fn google_reducer(limits: limits.Limits) -> adapter.Reducer {
+fn google_reducer(limits: limits.Limits, _: Option(String)) -> adapter.Reducer {
   adapter.reducer(google.new(limits), google.step, fn(current) {
     map_builtin_terminal(google.terminal(current))
   })
@@ -1460,6 +1558,29 @@ fn require_canonical_data(
 /// parses; its size is already bounded by the provider metadata limit.
 fn replay_limits() -> value.Limits {
   value.unlimited() |> value.with_max_depth(64)
+}
+
+/// Anthropic replay data: the list of block strings, or an object with the
+/// recorded `prefix` digest and that list as `blocks`.
+fn anthropic_replay_data(
+  text: String,
+) -> Result(#(Option(String), List(String)), Nil) {
+  case value.parse(text, replay_limits()) {
+    Ok(value.Array(_)) -> replay_strings(text) |> result.map(pair.new(None, _))
+    Ok(value.Object(members)) ->
+      case list.key_find(members, "prefix"), list.key_find(members, "blocks") {
+        Ok(value.String(prefix)), Ok(value.Array(items)) ->
+          list.try_map(items, fn(item) {
+            case item {
+              value.String(text) -> Ok(text)
+              _ -> Error(Nil)
+            }
+          })
+          |> result.map(pair.new(Some(prefix), _))
+        _, _ -> Error(Nil)
+      }
+    _ -> Error(Nil)
+  }
 }
 
 /// A JSON array of strings.

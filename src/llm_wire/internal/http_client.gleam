@@ -62,7 +62,12 @@ pub fn open(
     client
     |> http_gun.with_idle_timeout(http_config.Infinity)
     |> plaintext_rule(api.scheme(prepared))
-  let reducer = adapter.new_reducer(api.adapter(prepared), setup.limits)
+  let reducer =
+    adapter.new_reducer(
+      api.adapter(prepared),
+      setup.limits,
+      api.binding(prepared),
+    )
   owner.start(owner.Setup(..setup, reducer:), remaining_ms(budget), fn(stream) {
     start(client, prepared, budget, stream, setup)
   })
