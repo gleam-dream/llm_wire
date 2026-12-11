@@ -2,7 +2,9 @@
 
 Release notes begin with the first published version ([ADR 0016](docs/adr/0016-record-unpublished-changes-in-adrs-not-a-changelog.md)). Present behavior lives in the design layer, and the reasons for each change live in the ADRs.
 
-## Unreleased
+## 0.5.1
+
+This release fixes Anthropic tool rounds after earlier content changed. It has no breaking changes.
 
 ### Fixed
 

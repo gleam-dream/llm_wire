@@ -1,6 +1,8 @@
 # LLM Wire
 
-> **LLM Wire 0.5.0 is a breaking release.** Read the [migration guide](https://github.com/gleam-dream/llm_wire/blob/main/docs/MIGRATION.md) before you upgrade from 0.4.
+> **LLM Wire 0.5.1 fixes Anthropic tool rounds after earlier content changed.** A tool turn's thinking is left out when the content before it changed, which Anthropic otherwise refuses with 400. It has no breaking changes; see the [changelog](https://github.com/gleam-dream/llm_wire/blob/main/CHANGELOG.md).
+>
+> **0.5.0 was a breaking release.** Read the [migration guide](https://github.com/gleam-dream/llm_wire/blob/main/docs/MIGRATION.md) before you upgrade from 0.4.
 >
 > - A request can carry prompt-cache breakpoints (`llm_wire.with_cache_breakpoints`), each a five-minute or one-hour `cache.CacheBreakpoint`. Anthropic marks them with `cache_control`; OpenAI and Google leave them out, and their requests are unchanged.
 > - `provider.Request` gains `cache_breakpoints`, so a custom adapter that builds or fully matches it must add the field.
