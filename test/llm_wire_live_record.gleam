@@ -157,21 +157,27 @@ fn run_scenario(
       })
     live_scenarios.AnthropicThinkingPrefixChanged ->
       live_scenarios.thinking_prefix_round(client, key)
-      |> result.map(fn(round) {
-        let outcome = fn(result) {
-          case result {
-            Ok(outcome) -> summary(outcome)
-            Error(failure) -> describe(failure)
-          }
-        }
-        "then "
-        <> summary(round.paris)
-        <> "\n  then "
-        <> summary(round.rome)
-        <> "\n  without the stale thinking: "
-        <> outcome(round.answer)
-        <> "\n  with it: "
-        <> outcome(round.refusal)
+      |> result.try(fn(round) {
+        // The fixed request must succeed. The stale one is expected to be
+        // refused with a 400; any other failure (a 429, a transport error)
+        // aborts the recording rather than keeping it as evidence.
+        use answer <- result.try(round.answer)
+        use refusal <- result.try(case round.refusal {
+          Ok(outcome) -> Ok(summary(outcome))
+          Error(llm_wire.Failure(error: error.Status(400, ..), ..) as failure) ->
+            Ok(describe(failure))
+          Error(failure) -> Error(failure)
+        })
+        Ok(
+          "then "
+          <> summary(round.paris)
+          <> "\n  then "
+          <> summary(round.rome)
+          <> "\n  without the stale thinking: "
+          <> summary(answer)
+          <> "\n  with it: "
+          <> refusal,
+        )
       })
     _ ->
       llm_wire.run(client, live_scenarios.structured_call(scenario, key))
