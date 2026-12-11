@@ -4,6 +4,8 @@
 //// the request the tests prepare. Replay uses a placeholder key: credential
 //// headers are never stored and never compared.
 
+import gleam/dynamic/decode
+import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -14,6 +16,7 @@ import json/blueprint/codec
 import json/blueprint/number
 import json/blueprint/value.{type Value}
 import llm_wire
+import llm_wire/anthropic
 import llm_wire/google
 import llm_wire/message
 import llm_wire/openai
@@ -186,6 +189,7 @@ pub type Scenario {
   OpenAiToolRoundHigh
   GoogleFilePdf
   GoogleUnknownModel
+  AnthropicThinkingPrefixChanged
 }
 
 pub fn all() -> List(Scenario) {
@@ -210,6 +214,7 @@ pub fn all() -> List(Scenario) {
     OpenAiToolRoundHigh,
     GoogleFilePdf,
     GoogleUnknownModel,
+    AnthropicThinkingPrefixChanged,
   ]
 }
 
@@ -235,6 +240,7 @@ pub fn name(scenario: Scenario) -> String {
     OpenAiToolRoundHigh -> "openai-tool-round-high"
     GoogleFilePdf -> "google-file-pdf"
     GoogleUnknownModel -> "google-unknown-model"
+    AnthropicThinkingPrefixChanged -> "anthropic-thinking-prefix-changed"
   }
 }
 
@@ -267,8 +273,13 @@ pub fn is_google(scenario: Scenario) -> Bool {
     | OpenAiOptionalValue
     | OpenAiStoreFalse
     | OpenAiToolRound
-    | OpenAiToolRoundHigh -> False
+    | OpenAiToolRoundHigh
+    | AnthropicThinkingPrefixChanged -> False
   }
+}
+
+pub fn is_anthropic(scenario: Scenario) -> Bool {
+  scenario == AnthropicThinkingPrefixChanged
 }
 
 pub fn google_config(key: String) -> llm_wire.Config {
@@ -613,4 +624,94 @@ pub fn unknown_model_call(key: String) -> llm_wire.Prepared(String) {
     |> llm_wire.with_max_tokens(16)
   let assert Ok(prepared) = llm_wire.prepare(google_config(key), request)
   prepared
+}
+
+// --- Anthropic thinking after an earlier change ------------------------------
+
+pub const anthropic_model = "claude-sonnet-5-5"
+
+fn anthropic_request() -> llm_wire.Request(String) {
+  llm_wire.request(anthropic_model, [
+    message.User(
+      "Call get_weather for Paris. Then decide which city to check next: if Paris is sunny, the capital of the country whose capital is an anagram of MORE; otherwise the capital of Spain. Call get_weather for that city, one call per message, then answer in one sentence.",
+    ),
+  ])
+  |> llm_wire.with_tools([weather_tool()])
+  |> llm_wire.with_thinking_level(thinking.High)
+  |> llm_wire.with_max_tokens(8192)
+}
+
+/// The stub that replaces Paris's result before Rome's turn is sent back,
+/// as an application that shortens what the model has read.
+pub const elided = "[elided]"
+
+/// The four exchanges of `thinking_prefix_round`.
+pub type PrefixRound {
+  PrefixRound(
+    paris: llm_wire.Outcome(String),
+    rome: llm_wire.Outcome(String),
+    fixed: llm_wire.Prepared(String),
+    answer: Result(llm_wire.Outcome(String), llm_wire.Failure),
+    stale: llm_wire.Prepared(String),
+    refusal: Result(llm_wire.Outcome(String), llm_wire.Failure),
+  )
+}
+
+/// A two-call round on Anthropic, then two requests that replace Paris's
+/// result by `elided`. Rome's turn thought after that result. The first
+/// sends it as this version does, without that thinking; the second as
+/// 0.5.0 did, with its replay data stripped of the prefix digest, so its
+/// thinking goes back unchanged. The second call depends on the first
+/// call's result and a puzzle, so the model thinks before it: with a plain
+/// "Paris, then Rome" it did not, at its default or at a medium level.
+/// Fails only
+/// when the round itself does not ask for Paris and then for Rome.
+pub fn thinking_prefix_round(
+  client: http_gun.Client,
+  key: String,
+) -> Result(PrefixRound, llm_wire.Failure) {
+  let config = anthropic.new(key) |> anthropic.config
+  let assert Ok(first) = llm_wire.prepare(config, anthropic_request())
+  use paris <- result.try(llm_wire.run(client, first))
+  let assert llm_wire.NeedsTools(turn: paris_turn, ..) = paris
+  let assert [paris_call] = paris_turn.calls
+  let assert Ok(second) =
+    llm_wire.prepare(
+      config,
+      llm_wire.append(anthropic_request(), [
+        message.Assistant(paris_turn),
+        llm_wire.tool_result(paris_call, forecast),
+      ]),
+    )
+  use rome <- result.try(llm_wire.run(client, second))
+  let assert llm_wire.NeedsTools(turn: rome_turn, ..) = rome
+  let assert [rome_call] = rome_turn.calls
+  let after = fn(turn) {
+    llm_wire.append(anthropic_request(), [
+      message.Assistant(paris_turn),
+      llm_wire.tool_result(paris_call, elided),
+      message.Assistant(turn),
+      llm_wire.tool_result(rome_call, "{\"forecast\":\"rain, 14 C\"}"),
+    ])
+  }
+  let assert Ok(fixed) = llm_wire.prepare(config, after(rome_turn))
+  let answer = llm_wire.run(client, fixed)
+  let assert Ok(stale) =
+    llm_wire.prepare(config, after(without_prefix(rome_turn)))
+  let refusal = llm_wire.run(client, stale)
+  Ok(PrefixRound(paris:, rome:, fixed:, answer:, stale:, refusal:))
+}
+
+/// The turn as 0.5.0 stored it: replay data that is only its blocks.
+fn without_prefix(turn: message.AssistantTurn) -> message.AssistantTurn {
+  let blocks = case turn.provider_data {
+    Some(data) ->
+      json.parse(data, decode.at(["blocks"], decode.list(decode.string)))
+      |> result.map(fn(blocks) {
+        json.to_string(json.array(blocks, json.string))
+      })
+      |> option.from_result
+    None -> None
+  }
+  message.AssistantTurn(..turn, provider_data: blocks)
 }
