@@ -25,6 +25,11 @@ Callers that own their history change earlier content on purpose. Fabric's view 
   - Leaving the stub to the caller. The caller cannot see or edit the blocks (ADR 0024), so it would have to throw away the whole turn's replay data.
   - Storing the prefix's text instead of its digest. It would make every turn's replay data as large as the conversation before it.
 
+## Evidence
+
+- `test/llm_wire_anthropic_thinking_binding_test.gleam` prepares, offline, a two-call weather round whose first result is replaced by a stub, and the shape of Fabric's refused ledger request. Before the change the later turn kept its thinking block; the tests were committed first and failed for that reason. The same file checks that an unchanged prefix keeps thinking while cache marks move, and that replay data without a digest replays as before.
+- `test/cassettes/live/anthropic-thinking-prefix-changed.json`, recorded on 2026-12-11 (UTC) on `claude-sonnet-5-5` and replayed offline by `llm_wire_live_replay_test`, holds four exchanges: the call for Paris, the call for Rome after a thinking block, the request with Paris's result replaced by a stub and Rome's thinking left out (200), and the same request with that thinking sent back as 0.5.0 sent it (400, "first at `messages.2.content.0`", the changed result). A plain "Paris, then Rome" prompt did not think before the second call, at the default or at a medium level; the recorded request sets a high level and makes the second city depend on the first result.
+
 ## Consequences
 
 - Breaking change: none. Old replay data decodes and replays unchanged. The internal adapter seam passes an encoding's binding to the reducer; `provider.new` keeps its signature and custom adapters are unaffected.

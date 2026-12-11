@@ -13,11 +13,15 @@
 //// file part, an optional field answered null and answered, and tool
 //// rounds of two exchanges at medium and high effort (ADR 0021). On
 //// 2026-12-09 (UTC) two Gemini scenarios added a PDF file part read into a
-//// structured answer and the error envelope of an unknown model.
+//// structured answer and the error envelope of an unknown model. On
+//// 2026-12-11 (UTC) the first Anthropic scenario recorded a turn's thinking
+//// left out after an earlier tool result changed (ADR 0032).
 
+import gleam/dynamic/decode
 import gleam/json
 import gleam/list
 import gleam/option.{None, Some}
+import gleam/result
 import gleam/string
 import gleeunit/should
 import http_gun
@@ -257,13 +261,17 @@ pub fn every_live_cassette_ends_finished_test() {
           http_testing.Reject(_) -> "rejected"
         }
       })
-    let two_exchanges =
-      path == live_scenarios.path(live_scenarios.OpenAiToolRound)
-      || path == live_scenarios.path(live_scenarios.OpenAiToolRoundHigh)
-    let expected = case two_exchanges {
-      True -> ["finished", "finished"]
-      False -> ["finished"]
-    }
+    // The tool rounds record each request of the round.
+    let rounds = [
+      #(live_scenarios.OpenAiToolRound, 2),
+      #(live_scenarios.OpenAiToolRoundHigh, 2),
+      #(live_scenarios.AnthropicThinkingPrefixChanged, 4),
+    ]
+    let exchanges =
+      list.find(rounds, fn(round) { live_scenarios.path(round.0) == path })
+      |> result.map(fn(round) { round.1 })
+      |> result.unwrap(1)
+    let expected = list.repeat("finished", exchanges)
     #(path, endings) |> should.equal(#(path, expected))
   })
 }
@@ -506,4 +514,59 @@ pub fn gemini_unknown_model_is_a_typed_status_failure_test() {
   let assert Some(message) = message
   string.contains(message, live_scenarios.unknown_gemini_model)
   |> should.be_true
+}
+
+// --- Anthropic thinking after an earlier change ------------------------------
+// Recorded on 2026-12-11 (UTC) on claude-sonnet-5-5.
+
+/// The block types of message `index` of an encoded request.
+fn block_types(
+  prepared: llm_wire.Prepared(String),
+  index: Int,
+) -> List(String) {
+  let assert Ok(messages) =
+    json.parse(
+      llm_wire.request_json(prepared),
+      decode.at(
+        ["messages"],
+        decode.list(decode.at(
+          ["content"],
+          decode.one_of(decode.list(decode.at(["type"], decode.string)), [
+            decode.success([]),
+          ]),
+        )),
+      ),
+    )
+  let assert Ok(types) = list.drop(messages, index) |> list.first
+  types
+}
+
+/// Rome's turn thought after Paris's result. With that result replaced by
+/// a stub, Anthropic accepts the turn sent without its thinking, and
+/// refuses it with the thinking sent back unchanged, as 0.5.0 sent it,
+/// naming the changed result as the first difference.
+pub fn anthropic_accepts_a_turn_without_thinking_whose_prefix_changed_test() {
+  use client <- with_tape(live_scenarios.AnthropicThinkingPrefixChanged)
+  let assert Ok(live_scenarios.PrefixRound(
+    paris: llm_wire.NeedsTools(..),
+    rome: llm_wire.NeedsTools(turn: rome, ..),
+    fixed:,
+    answer:,
+    stale:,
+    refusal:,
+  )) = live_scenarios.thinking_prefix_round(client, key)
+  let assert [message.ToolCall(name: "get_weather", ..)] = rome.calls
+  let assert Some(_) = rome.provider_data
+  assert block_types(fixed, 3) == ["tool_use"]
+  assert block_types(stale, 3) == ["thinking", "tool_use"]
+  let assert Ok(llm_wire.NeedsTools(..)) = answer
+  let assert Error(llm_wire.Failure(
+    error: error.Status(status: 400, message: Some(message), ..),
+    ..,
+  )) = refusal
+  assert string.contains(
+    message,
+    "Invalid `signature` in `thinking` block. The block is bound to a different conversation.",
+  )
+  assert string.contains(message, "first at `messages.2.content.0`")
 }

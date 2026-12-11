@@ -50,9 +50,13 @@ pub fn main() -> Nil {
 }
 
 fn key(scenario: Scenario) -> Result(String, Nil) {
-  let variable = case live_scenarios.is_google(scenario) {
-    True -> "GEMINI_API_KEY"
-    False -> "OPENAI_API_KEY"
+  let variable = case
+    live_scenarios.is_google(scenario),
+    live_scenarios.is_anthropic(scenario)
+  {
+    True, _ -> "GEMINI_API_KEY"
+    _, True -> "ANTHROPIC_API_KEY"
+    False, False -> "OPENAI_API_KEY"
   }
   getenv(variable)
   |> result.map_error(fn(_) {
@@ -150,6 +154,24 @@ fn run_scenario(
             "then " <> summary(first) <> "\n  then " <> summary(second)
           #(first, None) -> "no tool call, so no follow-up: " <> summary(first)
         }
+      })
+    live_scenarios.AnthropicThinkingPrefixChanged ->
+      live_scenarios.thinking_prefix_round(client, key)
+      |> result.map(fn(round) {
+        let outcome = fn(result) {
+          case result {
+            Ok(outcome) -> summary(outcome)
+            Error(failure) -> describe(failure)
+          }
+        }
+        "then "
+        <> summary(round.paris)
+        <> "\n  then "
+        <> summary(round.rome)
+        <> "\n  without the stale thinking: "
+        <> outcome(round.answer)
+        <> "\n  with it: "
+        <> outcome(round.refusal)
       })
     _ ->
       llm_wire.run(client, live_scenarios.structured_call(scenario, key))
