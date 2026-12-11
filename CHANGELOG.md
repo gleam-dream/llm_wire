@@ -2,6 +2,13 @@
 
 Release notes begin with the first published version ([ADR 0016](docs/adr/0016-record-unpublished-changes-in-adrs-not-a-changelog.md)). Present behavior lives in the design layer, and the reasons for each change live in the ADRs.
 
+## Unreleased
+
+### Fixed
+
+- **An Anthropic tool turn no longer sends thinking that Anthropic refuses after earlier content changed.** Anthropic binds a thinking block's signature to the content before it, and answered a request whose earlier content had changed, such as a tool result the application shortened after the turn, with 400 "Invalid `signature` in `thinking` block. The block is bound to a different conversation." A turn's replay data now records the digest of the system text and messages it answered, cache marks left out. When the content before the turn differs in a later request, the turn is sent without its thinking and redacted thinking blocks and keeps its text and calls ([ADR 0032](https://github.com/gleam-dream/llm_wire/blob/main/docs/adr/0032-leave-out-anthropic-thinking-whose-prefix-changed.md)).
+  - Replay data stored by 0.5.0 and earlier has no digest and sends its blocks as before. The turn codec is unchanged.
+
 ## 0.5.0
 
 This is a breaking release. The [migration guide](https://github.com/gleam-dream/llm_wire/blob/main/docs/MIGRATION.md) gives before and after code for each change.

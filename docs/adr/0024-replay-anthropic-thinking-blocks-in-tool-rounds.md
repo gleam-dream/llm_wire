@@ -3,6 +3,8 @@
 <a id="adr-0024"></a>
 
 > Amended by [ADR 0031](0031-mark-prompt-cache-breakpoints-on-the-request.md) for cache marks on replayed text: a replayed text block may carry one appended `cache_control` member, with every kept member unchanged. Thinking, redacted thinking and unknown blocks are still sent exactly as kept.
+>
+> Amended by [ADR 0032](0032-leave-out-anthropic-thinking-whose-prefix-changed.md): the replay data records the digest of the prefix the turn answered, and thinking and redacted thinking blocks are left out when the content before the turn changed.
 
 ## Decision and alternatives
 

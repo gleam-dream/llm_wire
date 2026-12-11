@@ -43,8 +43,11 @@ pub type OutputFormat {
   OutputFormat(name: String, schema: json.Json)
 }
 
+/// An encoded request. `binding` is what the adapter's reducer records in
+/// the replay data of the turn that answers this request: on Anthropic, the
+/// digest of the content a thinking block's signature is bound to.
 pub type Encoded {
-  Encoded(path: String, body: String)
+  Encoded(path: String, body: String, binding: Option(String))
 }
 
 pub type Event =
@@ -96,7 +99,7 @@ pub opaque type Adapter {
       Result(Encoded, PrepareError),
     project_tool_schema: fn(codec.Schema) -> Result(json.Json, String),
     project_output_schema: fn(codec.Schema) -> Result(json.Json, String),
-    new_reducer: fn(Limits) -> Reducer,
+    new_reducer: fn(Limits, Option(String)) -> Reducer,
   )
 }
 
@@ -125,7 +128,7 @@ pub fn new(
     Result(json.Json, String),
   project_output_schema project_output_schema: fn(codec.Schema) ->
     Result(json.Json, String),
-  new_reducer new_reducer: fn(Limits) -> Reducer,
+  new_reducer new_reducer: fn(Limits, Option(String)) -> Reducer,
 ) -> Adapter {
   Adapter(
     provider:,
@@ -178,8 +181,14 @@ pub fn project_output_schema(
   adapter.project_output_schema(schema)
 }
 
-pub fn new_reducer(adapter: Adapter, limits: Limits) -> Reducer {
-  adapter.new_reducer(limits)
+/// A reducer for one response. `binding` is the `Encoded.binding` of the
+/// request it answers.
+pub fn new_reducer(
+  adapter: Adapter,
+  limits: Limits,
+  binding: Option(String),
+) -> Reducer {
+  adapter.new_reducer(limits, binding)
 }
 
 pub fn with_endpoint(adapter: Adapter, endpoint: String) -> Adapter {

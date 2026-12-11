@@ -218,7 +218,8 @@ pub fn a_replay_block_nested_too_deep_is_refused_test() {
     <> "}"
   let turn = tool_turn()
   let assert Some(data) = turn.provider_data
-  let assert Ok(blocks) = json.parse(data, decode.list(decode.string))
+  let assert Ok(blocks) =
+    json.parse(data, decode.at(["blocks"], decode.list(decode.string)))
   let data = json.array([block, ..blocks], json.string) |> json.to_string
   let turn = message.AssistantTurn(..turn, provider_data: Some(data))
   let assert Error(error.InvalidRequest(error.InvalidProviderData(reason))) =
