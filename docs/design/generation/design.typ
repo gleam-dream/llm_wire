@@ -423,6 +423,14 @@
       [RetryDelay is #term("term-provider-delay") when Retry-After is readable, or, for a Google RESOURCE_EXHAUSTED status that may help, a RetryInfo retryDelay in the error body; otherwise it is Backoff. An exhausted Google quota is always Backoff, even with a readable Retry-After or RetryInfo delay, since waiting does not clear it. Delay seconds and HTTP dates are supported; a past date yields zero. Prospect says neither replay-safe nor successful: the caller weighs sent/progress, hosted effects, remaining deadline, budgets and its chosen retry owner. #adr(3) records this distinction.],
       [LLM Wire performs no automatic retry. Scheduling a provider delay as a snooze may preserve a queue attempt, while ordinary queue retry consumes one under Grind's own contract. A scheduler that snoozes without spending an attempt caps its snoozes: Google names a delay on quota overruns that waiting may never clear. The application translates that distinction without a shared retry runtime.],
     )
+    #points([A durable runtime, or any caller that records attempts at an outside effect, reads each call result as done, performed with a result; failed, certainly not performed, so trying again cannot duplicate an effect; or uncertain, not known whether it was performed. LLM Wire has no type for these three; generation, classification and transcription results map to them as follows. Whether another attempt is worthwhile is the separate prospect that advise reports.])
+    #md-table(3, (
+      [*Call result*], [*Effect outcome*], [*Why*],
+      [Ok with any Outcome, classification outcome or transcript], [done], [Every Outcome variant is an answer the provider finished, NeedsTools and OutputLimited included],
+      [Failure with sent NotSent], [failed], [Nothing reached the network],
+      [Failure with sent Completed], [failed], [The provider finished with an error and no provider-hosted tool started, so nothing happened beyond spent tokens; application tool calls run only after a successful call],
+      [Failure with sent MaybeSent], [uncertain], [The provider may have received the request, or a provider-hosted tool started and may have had its effect],
+    ))
     #behavior(title: "A provider failure after a hosted effect may have had effects", area: "Send evidence", level: "interface")[
       #given[A provider-hosted tool started in the stream.]
       #when[The provider then reports a failure that ends the call.]

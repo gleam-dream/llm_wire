@@ -103,6 +103,19 @@ pub fn ask(
 
 `prepare` validates and encodes without I/O. `run` performs one call and returns a typed outcome or failure. For generation, the default whole-call timeout is 600 seconds, first semantic progress is 180 seconds, and the idle gap is 60 seconds. See [all generation bounds](src/llm_wire/limit.gleam) and [generation settings](src/llm_wire/generation.gleam).
 
+## Outcomes as done, failed or uncertain
+
+A durable runtime, or any caller that records attempts at an outside effect, needs to know whether each call's effect is done (performed, with a result), failed (certainly not performed, so trying again cannot duplicate it) or uncertain (not known whether it was performed). LLM Wire keeps its own types; `run`, `collect`, classification and transcription results map to these three:
+
+| Call result                           | Effect outcome | Why                                                                                                     |
+| ------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------- |
+| `Ok(_)`                               | done           | Every `Outcome` variant, `NeedsTools` and `OutputLimited` included, is an answer the provider finished. |
+| `Error(Failure(sent: NotSent, ..))`   | failed         | Nothing reached the network.                                                                            |
+| `Error(Failure(sent: Completed, ..))` | failed         | The provider finished with an error and no provider-hosted tool started; only tokens were spent.        |
+| `Error(Failure(sent: MaybeSent, ..))` | uncertain      | The provider may have received the request, or a provider-hosted tool started.                          |
+
+Whether to try again is a separate question: `llm_wire.advise` answers it.
+
 ## Operational notes
 
 - `llm_wire.advise` reports whether another attempt may help; it never schedules a retry. A `MaybeSent` failure may already have cost tokens. Cap a provider delay against the caller's remaining budget before sleeping.
