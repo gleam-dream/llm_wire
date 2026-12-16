@@ -1,3 +1,4 @@
+import gleam/bit_array
 import gleam/erlang/process
 import gleam/http
 import gleam/json
@@ -184,7 +185,7 @@ fn final_text_config() -> llm_wire.Config {
 
 pub fn structured_parser_uses_admitted_text_bound_test() {
   let raw = "{\"answer\":7}"
-  let raw_bytes = string.byte_size(raw)
+  let raw_bytes = bit_array.byte_size(bit_array.from_string(raw))
   let reply = testing.events(["event: final\ndata: " <> raw <> "\n\n"])
   let request =
     llm_wire.request("gpt-test", [llm_wire.user("answer")])

@@ -150,7 +150,8 @@ pub fn step(
         Some("error") -> handle_error_event(with_bytes, event.data)
 
         Some(other_event) -> {
-          let event_bytes = string.byte_size(other_event)
+          let event_bytes =
+            bit_array.byte_size(bit_array.from_string(other_event))
           case event_bytes > with_bytes.limits.extension_bytes_limit {
             True ->
               Error(error.LimitExceeded(
@@ -549,7 +550,7 @@ fn extension(
   reducer: Reducer,
   name: String,
 ) -> Result(List(message.Progress), error.Error) {
-  let bytes = string.byte_size(name)
+  let bytes = bit_array.byte_size(bit_array.from_string(name))
   case bytes > reducer.limits.extension_bytes_limit {
     True ->
       Error(error.LimitExceeded(
@@ -669,8 +670,11 @@ fn handle_content_block_delta(
                   case payload.delta_type {
                     "text_delta" -> {
                       let fragment = option.unwrap(payload.text, "")
-                      let frag_bytes = string.byte_size(fragment)
-                      let block_bytes = string.byte_size(existing) + frag_bytes
+                      let frag_bytes =
+                        bit_array.byte_size(bit_array.from_string(fragment))
+                      let block_bytes =
+                        bit_array.byte_size(bit_array.from_string(existing))
+                        + frag_bytes
                       let total_bytes = reducer.total_text_bytes + frag_bytes
 
                       case
@@ -762,9 +766,11 @@ fn handle_content_block_delta(
                         Some(pj) -> pj
                         None -> ""
                       }
-                      let frag_bytes = string.byte_size(fragment)
+                      let frag_bytes =
+                        bit_array.byte_size(bit_array.from_string(fragment))
                       let tool_bytes =
-                        string.byte_size(existing_args) + frag_bytes
+                        bit_array.byte_size(bit_array.from_string(existing_args))
+                        + frag_bytes
                       let total_bytes =
                         reducer.total_argument_bytes + frag_bytes
 
@@ -881,7 +887,7 @@ fn thinking_delta(
       )
     False, "thinking_delta" -> {
       let fragment = option.unwrap(payload.thinking, "")
-      let fragment_bytes = string.byte_size(fragment)
+      let fragment_bytes = bit_array.byte_size(bit_array.from_string(fragment))
       let block_bytes = bytes + fragment_bytes
       let total_bytes = reducer.total_text_bytes + fragment_bytes
       case

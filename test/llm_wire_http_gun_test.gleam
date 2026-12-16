@@ -39,7 +39,7 @@ pub fn reducer_exception_releases_http_and_preserves_shared_client_test() {
           socket,
           bit_array.from_string(
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n"
-            <> int.to_base16(string.byte_size(prefix))
+            <> int.to_base16(bit_array.byte_size(bit_array.from_string(prefix)))
             <> "\r\n"
             <> prefix
             <> "\r\n",
@@ -295,7 +295,7 @@ pub fn consumer_read_timeout_preserves_http_and_terminal_precedes_eof_test() {
         tcp.send(
           socket,
           bit_array.from_string(
-            int.to_base16(string.byte_size(events))
+            int.to_base16(bit_array.byte_size(bit_array.from_string(events)))
             <> "\r\n"
             <> events
             <> "\r\n",

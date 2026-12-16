@@ -109,7 +109,7 @@ pub fn send_http_error(
     <> " "
     <> status_text
     <> "\r\nContent-Type: application/json\r\nContent-Length: "
-    <> string.inspect(string.byte_size(body))
+    <> string.inspect(bit_array.byte_size(bit_array.from_string(body)))
     <> "\r\nRetry-After: 3\r\nConnection: close\r\n\r\n"
     <> body
   let res = tcp.send(socket, bit_array.from_string(header))
@@ -133,7 +133,7 @@ pub fn send_chunked_sse_keepalive(
   let header =
     "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n"
   let chunk =
-    int.to_base16(string.byte_size(payload))
+    int.to_base16(bit_array.byte_size(bit_array.from_string(payload)))
     <> "\r\n"
     <> payload
     <> "\r\n0\r\n\r\n"

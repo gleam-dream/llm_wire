@@ -1664,7 +1664,7 @@ fn google_signed_turn(
     <> "]}}]}"
   // Request admission already checked caller limits. This pass verifies wire
   // meaning using the same reducer, with bounds derived from the bounded data.
-  let bytes = string.byte_size(payload) + 1
+  let bytes = bit_array.byte_size(bit_array.from_string(payload)) + 1
   let bounds =
     limits.Limits(
       ..limits.default(),

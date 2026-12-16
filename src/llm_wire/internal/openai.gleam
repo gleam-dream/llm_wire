@@ -1,3 +1,4 @@
+import gleam/bit_array
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode
 import gleam/int
@@ -156,7 +157,8 @@ pub fn step(
         Some("error") -> handle_error_event(with_bytes, event.data)
 
         Some(other_event) -> {
-          let event_bytes = string.byte_size(other_event)
+          let event_bytes =
+            bit_array.byte_size(bit_array.from_string(other_event))
           case event_bytes > with_bytes.limits.extension_bytes_limit {
             True ->
               Error(error.LimitExceeded(
@@ -391,7 +393,8 @@ fn handle_output_item_added(
                     }
                     unknown -> {
                       let name = "response.output_item.added:" <> unknown
-                      let bytes = string.byte_size(name)
+                      let bytes =
+                        bit_array.byte_size(bit_array.from_string(name))
                       case bytes > reducer.limits.extension_bytes_limit {
                         True ->
                           Error(error.LimitExceeded(
@@ -489,8 +492,9 @@ fn handle_text_delta(
   case dict.get(reducer.text_buffers, item_id) {
     Error(Nil) -> Error(error.Protocol("Unknown text block id: " <> item_id))
     Ok(existing) -> {
-      let delta_bytes = string.byte_size(delta)
-      let block_bytes = string.byte_size(existing) + delta_bytes
+      let delta_bytes = bit_array.byte_size(bit_array.from_string(delta))
+      let block_bytes =
+        bit_array.byte_size(bit_array.from_string(existing)) + delta_bytes
       let total_bytes = reducer.total_text_bytes + delta_bytes
 
       case block_bytes > reducer.limits.text_bytes_per_block_limit {
@@ -556,10 +560,11 @@ fn handle_refusal_delta(
                     Ok(text) -> text
                     Error(Nil) -> ""
                   }
-                  let delta_bytes = string.byte_size(payload.delta)
+                  let delta_bytes =
+                    bit_array.byte_size(bit_array.from_string(payload.delta))
                   let block_bytes =
-                    string.byte_size(text_so_far)
-                    + string.byte_size(refusal_so_far)
+                    bit_array.byte_size(bit_array.from_string(text_so_far))
+                    + bit_array.byte_size(bit_array.from_string(refusal_so_far))
                     + delta_bytes
                   let total_bytes = reducer.total_text_bytes + delta_bytes
                   case block_bytes > reducer.limits.text_bytes_per_block_limit {
@@ -642,8 +647,11 @@ fn handle_reasoning_delta(
                     "Reasoning delta received after block completion",
                   ))
                 _ -> {
-                  let delta_bytes = string.byte_size(payload.delta)
-                  let block_bytes = string.byte_size(existing) + delta_bytes
+                  let delta_bytes =
+                    bit_array.byte_size(bit_array.from_string(payload.delta))
+                  let block_bytes =
+                    bit_array.byte_size(bit_array.from_string(existing))
+                    + delta_bytes
                   let total_bytes = reducer.total_text_bytes + delta_bytes
                   case block_bytes > reducer.limits.text_bytes_per_block_limit {
                     True ->
@@ -755,8 +763,9 @@ fn add_arguments(
   tool: ToolBuffer,
   delta: String,
 ) -> Result(#(Reducer, List(message.Progress)), error.Error) {
-  let delta_bytes = string.byte_size(delta)
-  let tool_bytes = string.byte_size(tool.arguments) + delta_bytes
+  let delta_bytes = bit_array.byte_size(bit_array.from_string(delta))
+  let tool_bytes =
+    bit_array.byte_size(bit_array.from_string(tool.arguments)) + delta_bytes
   let total_bytes = reducer.total_argument_bytes + delta_bytes
   case tool_bytes > reducer.limits.argument_bytes_per_call_limit {
     True ->

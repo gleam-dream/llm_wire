@@ -11,7 +11,6 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/otp/actor
 import gleam/result
-import gleam/string
 import llm_wire/error
 import llm_wire/internal/adapter
 import llm_wire/internal/call_admission
@@ -685,7 +684,9 @@ fn validate_progress(
     message.ToolArgumentsDelta(..) -> Ok(state)
     message.UsageUpdate(_) -> Ok(state)
     message.UnrecognizedEvent(provider_name, name) -> {
-      let bytes = string.byte_size(provider_name) + string.byte_size(name)
+      let bytes =
+        bit_array.byte_size(bit_array.from_string(provider_name))
+        + bit_array.byte_size(bit_array.from_string(name))
       case bytes > state.limits.extension_bytes_limit {
         True ->
           Error(error.LimitExceeded(
@@ -704,7 +705,7 @@ fn add_progress_text(
   block_key: String,
   text: String,
 ) -> Result(State, error.Error) {
-  let delta_bytes = string.byte_size(text)
+  let delta_bytes = bit_array.byte_size(bit_array.from_string(text))
   let prior = case list.key_find(state.progress_blocks, block_key) {
     Ok(bytes) -> bytes
     Error(Nil) -> 0
@@ -1183,7 +1184,7 @@ fn validate_partial_calls(
     False -> Ok(Nil)
   })
   list.try_fold(calls, 0, fn(prior, call) {
-    let bytes = string.byte_size(call.arguments_json)
+    let bytes = bit_array.byte_size(bit_array.from_string(call.arguments_json))
     use Nil <- result.try(case bytes > limits.argument_bytes_per_call_limit {
       True ->
         Error(error.LimitExceeded(
@@ -1229,9 +1230,13 @@ fn size_of_progress(progress: message.Progress) -> Int {
     | message.RefusalDelta(id, t)
     | message.ReasoningDelta(id, t)
     | message.ToolArgumentsDelta(id, t) ->
-      string.byte_size(id) + string.byte_size(t) + 32
+      bit_array.byte_size(bit_array.from_string(id))
+      + bit_array.byte_size(bit_array.from_string(t))
+      + 32
     message.UsageUpdate(_) -> 24
     message.UnrecognizedEvent(provider_name, e) ->
-      string.byte_size(provider_name) + string.byte_size(e) + 16
+      bit_array.byte_size(bit_array.from_string(provider_name))
+      + bit_array.byte_size(bit_array.from_string(e))
+      + 16
   }
 }

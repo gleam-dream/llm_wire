@@ -1,3 +1,4 @@
+import gleam/bit_array
 import gleam/list
 import gleam/string
 import json/blueprint/codec
@@ -53,8 +54,9 @@ pub fn check_name(raw: String) -> Result(Nil, NameCheck) {
       case list.find(string.to_graphemes(raw), fn(c) { !is_name_char(c) }) {
         Ok(character) -> Error(NameCharacter(character))
         Error(Nil) ->
-          case string.byte_size(raw) > 64 {
-            True -> Error(NameLength(string.byte_size(raw)))
+          case bit_array.byte_size(bit_array.from_string(raw)) > 64 {
+            True ->
+              Error(NameLength(bit_array.byte_size(bit_array.from_string(raw))))
             False -> Ok(Nil)
           }
       }

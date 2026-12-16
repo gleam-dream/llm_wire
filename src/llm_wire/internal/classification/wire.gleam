@@ -1,3 +1,4 @@
+import gleam/bit_array
 import gleam/float
 import gleam/list
 import gleam/order
@@ -36,7 +37,8 @@ pub fn parse(raw: String) -> Result(Value, Error) {
   // no value-count or token-size policy.
   value.parse(
     raw,
-    value.default_limits() |> value.with_max_bytes(string.byte_size(raw)),
+    value.default_limits()
+      |> value.with_max_bytes(bit_array.byte_size(bit_array.from_string(raw))),
   )
   |> result.map_error(InvalidJson)
 }

@@ -90,7 +90,8 @@ pub fn default_line_limit_equals_event_limit_test() {
 pub fn openai_reply_over_20_kb_succeeds_with_default_limits_test() {
   let assert Ok(raw) = simplifile.read(openai_fixture)
   let assert Ok(expected) = simplifile.read(openai_text)
-  { string.byte_size(expected) > 20_480 } |> should.be_true
+  { bit_array.byte_size(bit_array.from_string(expected)) > 20_480 }
+  |> should.be_true
   run_raw(openai_options.new(key()) |> openai_options.config, [], raw)
   |> should.equal(
     Ok(llm_wire.Answer(

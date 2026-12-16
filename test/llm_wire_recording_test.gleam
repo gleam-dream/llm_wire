@@ -4,7 +4,6 @@ import gleam/erlang/process
 import gleam/int
 import gleam/list
 import gleam/option.{None}
-import gleam/string
 import gleam/time/duration
 import gleeunit/should
 import http_gun
@@ -277,7 +276,7 @@ pub fn finish_wait_never_drains_and_early_cancel_replays_partial_evidence_test()
       let prefix = "event: text\ndata: {\"text\":\"partial\"}\n\n"
       let bytes =
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n"
-        <> int.to_base16(string.byte_size(prefix))
+        <> int.to_base16(bit_array.byte_size(bit_array.from_string(prefix)))
         <> "\r\n"
         <> prefix
         <> "\r\n"

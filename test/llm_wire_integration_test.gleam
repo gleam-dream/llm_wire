@@ -483,7 +483,7 @@ pub fn gun_decodes_chunked_transfer_before_sse_framing_test() {
   serve_raw(
     server,
     "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
-      <> int.to_base16(string.byte_size(payload))
+      <> int.to_base16(bit_array.byte_size(bit_array.from_string(payload)))
       <> "\r\n"
       <> payload
       <> "\r\n0\r\n\r\n",

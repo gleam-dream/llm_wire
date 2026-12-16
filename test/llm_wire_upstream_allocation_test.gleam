@@ -201,7 +201,8 @@ pub fn h2_header_count_is_refused_while_decoding_test() {
 }
 
 fn filled(unit: String, open: String, close: String, bytes: Int) -> String {
-  let count = { bytes - 2 } / { string.byte_size(unit) + 1 }
+  let count =
+    { bytes - 2 } / { bit_array.byte_size(bit_array.from_string(unit)) + 1 }
   open <> string.join(list.repeat(unit, count), ",") <> close
 }
 
@@ -241,7 +242,7 @@ fn shapes(mebibyte: Int) -> List(#(String, String)) {
 pub fn native_json_decoding_stays_within_16_words_per_byte_test() {
   list.each(shapes(mebibyte), fn(shape) {
     let #(name, text) = shape
-    let budget = 16 * string.byte_size(text)
+    let budget = 16 * bit_array.byte_size(bit_array.from_string(text))
     let assert True =
       within_heap(fn() { json.parse(text, decode.dynamic) }, budget)
       as name
@@ -254,7 +255,7 @@ pub fn native_json_decoding_stays_within_16_words_per_byte_test() {
 pub fn exact_json_parsing_stays_within_32_words_per_byte_test() {
   list.each(shapes(mebibyte), fn(shape) {
     let #(name, text) = shape
-    let bytes = string.byte_size(text)
+    let bytes = bit_array.byte_size(bit_array.from_string(text))
     let limits = value.default_limits() |> value.with_max_bytes(bytes)
     let assert True =
       within_heap(fn() { value.parse(text, limits) }, 32 * bytes)
