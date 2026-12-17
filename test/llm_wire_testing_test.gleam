@@ -399,7 +399,8 @@ pub fn events_for_status_still_fails_with_the_status_test() {
 /// default line limit is 1 MiB.
 pub fn events_for_long_openai_text_succeeds_test() {
   let long = string.repeat("lorem ipsum ", 2000)
-  { string.byte_size(long) > 16_384 } |> should.be_true
+  { bit_array.byte_size(bit_array.from_string(long)) > 16_384 }
+  |> should.be_true
   let assert Ok(llm_wire.Answer(text:, ..)) =
     run_lowered(
       openai.new("k") |> openai.config,

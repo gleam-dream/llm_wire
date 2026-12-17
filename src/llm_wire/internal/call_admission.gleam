@@ -1,7 +1,7 @@
+import gleam/bit_array
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
-import gleam/string
 import llm_wire/error
 import llm_wire/internal/limits
 import llm_wire/internal/tool_def
@@ -43,7 +43,8 @@ pub fn admit(
         False -> Ok(Nil)
       })
       let max_bytes = limits.argument_bytes_per_call_limit
-      let call_bytes = string.byte_size(call.arguments_json)
+      let call_bytes =
+        bit_array.byte_size(bit_array.from_string(call.arguments_json))
       use Nil <- result.try(case call_bytes > max_bytes {
         True ->
           Error(error.LimitExceeded(
@@ -53,7 +54,8 @@ pub fn admit(
           ))
         False -> Ok(Nil)
       })
-      let total = bytes + string.byte_size(call.arguments_json)
+      let total =
+        bytes + bit_array.byte_size(bit_array.from_string(call.arguments_json))
       use Nil <- result.try(case total > limits.total_argument_bytes_limit {
         True ->
           Error(error.LimitExceeded(
@@ -98,7 +100,7 @@ pub fn validate_text(
   limits: limits.Limits,
   text: String,
 ) -> Result(Nil, error.Error) {
-  let size = string.byte_size(text)
+  let size = bit_array.byte_size(bit_array.from_string(text))
   case size > limits.total_text_bytes_limit {
     True ->
       Error(error.LimitExceeded(
@@ -117,7 +119,7 @@ pub fn validate_metadata(
   provider_data: Option(String),
 ) -> Result(Nil, error.Error) {
   let response_bytes = case response_id {
-    Some(id) -> string.byte_size(id)
+    Some(id) -> bit_array.byte_size(bit_array.from_string(id))
     None -> 0
   }
   let bytes =
@@ -126,8 +128,8 @@ pub fn validate_metadata(
       response_bytes + option_string_bytes(provider_data),
       fn(total, call) {
         total
-        + string.byte_size(call.id)
-        + string.byte_size(call.name)
+        + bit_array.byte_size(bit_array.from_string(call.id))
+        + bit_array.byte_size(bit_array.from_string(call.name))
         + option_string_bytes(call.provider_id)
         + option_string_bytes(call.provider_state)
       },
@@ -145,7 +147,7 @@ pub fn validate_metadata(
 
 fn option_string_bytes(value: Option(String)) -> Int {
   case value {
-    Some(text) -> string.byte_size(text)
+    Some(text) -> bit_array.byte_size(bit_array.from_string(text))
     None -> 0
   }
 }

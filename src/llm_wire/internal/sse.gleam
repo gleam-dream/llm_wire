@@ -281,7 +281,8 @@ fn process_line(
       let #(field, value) = parse_field(line)
       case field {
         "data" -> {
-          let added_bytes = string.byte_size(value) + 1
+          let added_bytes =
+            bit_array.byte_size(bit_array.from_string(value)) + 1
           let new_total = framer.accumulated_event_bytes + added_bytes
           case new_total > framer.limits.event_bytes_limit {
             True ->

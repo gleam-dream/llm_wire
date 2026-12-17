@@ -2,6 +2,7 @@
 //// included, and replays it in a fresh request.
 
 import conversation_fixture
+import gleam/bit_array
 import gleam/dynamic/decode
 import gleam/json
 import gleam/list
@@ -394,7 +395,7 @@ pub fn provider_data_and_normalized_metadata_share_one_byte_budget_test() {
     llm_wire.with_limit(
       settings,
       limit.ProviderMetadataBytes,
-      string.byte_size(data),
+      bit_array.byte_size(bit_array.from_string(data)),
     )
   let assert Ok(second) = llm_wire.prepare(bounded, source)
   let assert Error(failure) =

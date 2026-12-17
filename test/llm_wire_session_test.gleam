@@ -136,7 +136,8 @@ pub fn outgoing_request_limit_is_independent_of_incoming_event_limit_test() {
     |> llm_wire.with_limit(limit.EventBytes, 16)
     |> llm_wire.with_limit(limit.RequestBytes, 4096)
   let assert Ok(prepared) = llm_wire.prepare(base, request())
-  let request_size = string.byte_size(llm_wire.request_json(prepared))
+  let request_size =
+    bit_array.byte_size(bit_array.from_string(llm_wire.request_json(prepared)))
   { request_size > 16 } |> should.be_true
   let constrained =
     llm_wire.with_limit(base, limit.RequestBytes, request_size - 1)
@@ -166,7 +167,8 @@ pub fn caller_owned_buffered_round_applies_configured_limits_test() {
   })
   let base = local_config(server.port)
   let assert Ok(unbounded) = llm_wire.prepare(base, request())
-  let initial_bytes = string.byte_size(llm_wire.request_json(unbounded))
+  let initial_bytes =
+    bit_array.byte_size(bit_array.from_string(llm_wire.request_json(unbounded)))
   let settings =
     llm_wire.with_limit(base, limit.RequestBytes, initial_bytes + 1)
   let assert Ok(prepared) = llm_wire.prepare(settings, request())

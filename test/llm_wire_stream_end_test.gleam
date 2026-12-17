@@ -76,7 +76,10 @@ fn prepared(
 /// One chunked HTTP/1.1 chunk holding `data`.
 fn chunk(data: String) -> BitArray {
   bit_array.from_string(
-    int.to_base16(string.byte_size(data)) <> "\r\n" <> data <> "\r\n",
+    int.to_base16(bit_array.byte_size(bit_array.from_string(data)))
+    <> "\r\n"
+    <> data
+    <> "\r\n",
   )
 }
 
@@ -105,7 +108,7 @@ fn read_request(socket: tcp.Socket) -> Nil {
         _ -> Error(Nil)
       }
     })
-  read_body(socket, length - string.byte_size(body))
+  read_body(socket, length - bit_array.byte_size(bit_array.from_string(body)))
 }
 
 fn read_body(socket: tcp.Socket, left: Int) -> Nil {

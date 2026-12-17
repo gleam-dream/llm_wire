@@ -152,15 +152,19 @@ pub fn prepare(
     },
   )
   let body = encode(Settings(..settings, model:), input) |> json.to_string
-  use Nil <- result.try(case string.byte_size(body) > config.request_bytes {
-    True ->
-      Error(error.RequestTooLarge(
-        limit.RequestBytes,
-        config.request_bytes,
-        string.byte_size(body),
-      ))
-    False -> Ok(Nil)
-  })
+  use Nil <- result.try(
+    case
+      bit_array.byte_size(bit_array.from_string(body)) > config.request_bytes
+    {
+      True ->
+        Error(error.RequestTooLarge(
+          limit.RequestBytes,
+          config.request_bytes,
+          bit_array.byte_size(bit_array.from_string(body)),
+        ))
+      False -> Ok(Nil)
+    },
+  )
   // Only this closure can construct a request containing the credential header.
   Ok(
     Prepared(body, fn() {

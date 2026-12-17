@@ -155,7 +155,7 @@ pub fn prepare(
   use Nil <- result.try(validate_headers(provider_headers))
   use Nil <- result.try(validate_path(base_path <> encoded.path))
   let headers = list.append(provider_headers, common_headers())
-  let body_bytes = string.byte_size(encoded.body)
+  let body_bytes = bit_array.byte_size(bit_array.from_string(encoded.body))
   case body_bytes > limits.request_bytes_limit {
     True ->
       Error(error.RequestTooLarge(
@@ -652,7 +652,7 @@ fn admit_turn(
       Error(error.InvalidRequest(error.TurnFromOtherProvider))
     _ -> Ok(Nil)
   })
-  let text_bytes = string.byte_size(turn.text)
+  let text_bytes = bit_array.byte_size(bit_array.from_string(turn.text))
   use Nil <- result.try(case text_bytes > limits.total_text_bytes_limit {
     True -> too_large(limits, limit.TotalTextBytes, text_bytes)
     False -> Ok(Nil)
@@ -663,8 +663,8 @@ fn admit_turn(
       option_bytes(turn.response_id) + option_bytes(turn.provider_data),
       fn(total, call) {
         total
-        + string.byte_size(call.id)
-        + string.byte_size(call.name)
+        + bit_array.byte_size(bit_array.from_string(call.id))
+        + bit_array.byte_size(bit_array.from_string(call.name))
         + option_bytes(call.provider_id)
         + option_bytes(call.provider_state)
       },
@@ -681,7 +681,8 @@ fn admit_turn(
   use _ <- result.try(
     list.try_fold(turn.calls, #([], 0), fn(acc, call) {
       let #(seen, total) = acc
-      let bytes = string.byte_size(call.arguments_json)
+      let bytes =
+        bit_array.byte_size(bit_array.from_string(call.arguments_json))
       use Nil <- result.try(
         case string.trim(call.id) == "" || list.contains(seen, call.id) {
           True -> Error(error.InvalidRequest(error.InvalidCallId(call.id)))
@@ -716,7 +717,7 @@ fn too_large(
 
 fn option_bytes(value: Option(String)) -> Int {
   case value {
-    Some(text) -> string.byte_size(text)
+    Some(text) -> bit_array.byte_size(bit_array.from_string(text))
     None -> 0
   }
 }

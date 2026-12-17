@@ -1,3 +1,4 @@
+import gleam/bit_array
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
@@ -359,7 +360,7 @@ fn process_part_without_thought_signature(
         Ok(t) -> Ok(t)
         Error(Nil) -> Error(error.Protocol("text part must be a string"))
       })
-      let delta_bytes = string.byte_size(text)
+      let delta_bytes = bit_array.byte_size(bit_array.from_string(text))
       case delta_bytes > reducer.limits.text_bytes_per_block_limit {
         True ->
           Error(error.LimitExceeded(
@@ -418,7 +419,7 @@ fn process_function_call(
     Error(Nil) -> "{}"
   }
 
-  let arg_bytes = string.byte_size(args_json)
+  let arg_bytes = bit_array.byte_size(bit_array.from_string(args_json))
   case arg_bytes > reducer.limits.argument_bytes_per_call_limit {
     True ->
       Error(error.LimitExceeded(

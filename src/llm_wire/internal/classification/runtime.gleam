@@ -212,24 +212,24 @@ fn check_request_size(
   body: String,
   bytes: Int,
 ) -> Result(Nil, error.PrepareError) {
-  case string.byte_size(body) > bytes {
+  case bit_array.byte_size(bit_array.from_string(body)) > bytes {
     True ->
       Error(error.RequestTooLarge(
         limit.RequestBytes,
         bytes,
-        string.byte_size(body),
+        bit_array.byte_size(bit_array.from_string(body)),
       ))
     False -> Ok(Nil)
   }
 }
 
 fn check_response_size(body: String, bytes: Int) -> Result(Nil, error.Error) {
-  case string.byte_size(body) > bytes {
+  case bit_array.byte_size(bit_array.from_string(body)) > bytes {
     True ->
       Error(error.LimitExceeded(
         limit.ResponseBodyBytes,
         bytes,
-        string.byte_size(body),
+        bit_array.byte_size(bit_array.from_string(body)),
       ))
     False -> Ok(Nil)
   }

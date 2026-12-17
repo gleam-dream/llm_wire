@@ -116,7 +116,7 @@ pub fn malformed_and_incompatible_cassettes_fail_explicitly_test() {
 
 pub fn byte_bounds_apply_to_parse_and_disk_load_test() {
   let raw = encoded()
-  let bytes = string.byte_size(raw)
+  let bytes = bit_array.byte_size(bit_array.from_string(raw))
   cassette.parse(raw, bytes) |> should.be_ok
   cassette.parse(raw, bytes - 1)
   |> should.equal(Error(cassette.TooLarge(bytes - 1, bytes)))

@@ -1,4 +1,5 @@
 import classification_live_scenario
+import gleam/bit_array
 import gleam/erlang/process
 import gleam/list
 import gleam/option.{None, Some}
@@ -264,7 +265,7 @@ pub fn configured_response_limit_is_enforced_before_classification_decode_test()
     http_error.reason(transport)
   kind |> should.equal(http_error.ResponseBodyBytes)
   cap |> should.equal(1_048_576)
-  observed |> should.equal(string.byte_size(response))
+  observed |> should.equal(bit_array.byte_size(bit_array.from_string(response)))
   failed.sent |> should.equal(llm_wire.MaybeSent)
 }
 

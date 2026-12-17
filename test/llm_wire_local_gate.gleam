@@ -1,5 +1,6 @@
 //// Independent nghttpd consumer; only public LLM Wire and HTTP Gun imports.
 
+import gleam/bit_array
 import gleam/erlang/process
 import gleam/int
 import gleam/io
@@ -333,7 +334,7 @@ pub fn main() -> Nil {
   let assert Ok(llm_wire.Progress(_)) = llm_wire.next(sibling)
   let assert llm_wire.Closed = llm_wire.close(slow)
   let assert Ok(llm_wire.Answer(text:, ..)) = llm_wire.collect(sibling)
-  let assert 2_097_152 = string.byte_size(text)
+  let assert 2_097_152 = bit_array.byte_size(bit_array.from_string(text))
   io.println(
     "{\"scenario\":\"h2_cancel_sibling\",\"healthy_text_bytes\":2097152,\"cancelled\":true}",
   )
