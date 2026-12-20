@@ -1,11 +1,13 @@
 //// Tools and the conversation: declare tools from a codec, a contract or a
-//// JSON Schema, report invalid tool calls, persist history and turns, and
-//// mark the stable prefix for the provider's prompt cache.
+//// JSON Schema, report invalid tool calls, answer a call with an image,
+//// persist history and turns, and mark the stable prefix for the provider's
+//// prompt cache.
 
 import gleam/dynamic/decode
 import gleam/io
 import gleam/json
 import gleam/list
+import gleam/option.{None}
 import gleam/string
 import json/blueprint/codec
 import json/blueprint/contract
@@ -13,6 +15,7 @@ import llm_wire
 import llm_wire/anthropic
 import llm_wire/cache
 import llm_wire/error
+import llm_wire/limit
 import llm_wire/message
 import llm_wire/openai
 import llm_wire/testing
@@ -103,7 +106,52 @@ pub fn main() -> Nil {
   }
   io.println("issue: " <> tool.describe_issue(issue))
 
+  image_tool_result()
   cache_breakpoints([declared, from_contract, from_schema])
+}
+
+/// A tool can answer with content parts, such as a screenshot. The model
+/// sees the image inside the result of the call that took it: OpenAI as a
+/// `function_call_output` item, Anthropic as a `tool_result` block, Google as
+/// a `functionResponse` part. Screenshots make large bodies: raise the
+/// request bound.
+fn image_tool_result() -> Nil {
+  let screenshot = message.tool_call("call_9", "screenshot", "{}")
+  let history = [
+    llm_wire.user("What is on the screen?"),
+    message.Assistant(message.AssistantTurn(
+      provider: None,
+      text: "",
+      calls: [screenshot],
+      response_id: None,
+      provider_data: None,
+    )),
+    llm_wire.tool_result_parts(screenshot, [
+      message.TextPart("1024x768"),
+      message.InlineImagePart("image/png", "iVBORw0K"),
+    ]),
+  ]
+  let config =
+    anthropic.new("sk-example")
+    |> anthropic.config
+    |> llm_wire.with_limit(limit.RequestBytes, 20_000_000)
+  let body =
+    llm_wire.request_json(prepared(
+      config,
+      llm_wire.request("claude-sonnet-4-5", history),
+    ))
+  let assert True =
+    string.contains(
+      body,
+      "\"type\":\"tool_result\",\"tool_use_id\":\"call_9\",\"content\":[",
+    )
+  let assert True = string.contains(body, "\"type\":\"image\"")
+
+  // A result with parts persists like any other message.
+  let stored = json.to_string(json.array(history, message.to_json))
+  let assert Ok(restored) = json.parse(stored, decode.list(message.decoder()))
+  let assert True = restored == history
+  io.println("a screenshot went back inside its tool result")
 }
 
 /// Each round resends the tools, the system prompt and the history. Marking

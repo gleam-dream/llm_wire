@@ -76,8 +76,8 @@ import llm_wire/internal/stream_types
 import llm_wire/internal/tool_def
 import llm_wire/limit.{type Limit}
 import llm_wire/message.{
-  type AssistantTurn, type Message, type Progress, type Provider, type ToolCall,
-  type Usage,
+  type AssistantTurn, type Content, type Message, type Progress, type Provider,
+  type ToolCall, type Usage,
 }
 import llm_wire/telemetry
 import llm_wire/thinking
@@ -536,6 +536,12 @@ pub fn assistant(text: String) -> Message {
 /// The result of `call`, for the request after a `NeedsTools` outcome.
 pub fn tool_result(call: ToolCall, content: String) -> Message {
   message.ToolResult(call.id, content)
+}
+
+/// The result of `call` made of content parts, such as text and an inline
+/// image the model should see as an image.
+pub fn tool_result_parts(call: ToolCall, parts: List(Content)) -> Message {
+  message.ToolResultParts(call.id, parts)
 }
 
 // --- execution ---------------------------------------------------------------

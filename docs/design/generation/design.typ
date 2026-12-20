@@ -30,7 +30,7 @@
   #section(title: "Generation admission", lead: "A reusable prepared value binds one encoded request to its output decoder.", body: [
     #subsection(title: "Values and refinements")[
       #entity(id: "generation-request", title: "Generation request", description: [The caller's explicit request and desired native output.], kind: "value-object", owner: "caller", lifecycle: "immutable", domain: "generation")[
-        #attribute(name: "Input", type: "model string and ordered List(Message)", provenance: "authored")[Messages hold system/user text, user content parts, assistant turns, assistant content parts or tool results. Content parts are text, remote image URL, inline MIME/base64 image or inline file with MIME type, file name and base64 data.]
+        #attribute(name: "Input", type: "model string and ordered List(Message)", provenance: "authored")[Messages hold system/user text, user content parts, assistant turns, assistant content parts or tool results. A tool result is text or content parts. Content parts are text, remote image URL, inline MIME/base64 image or inline file with MIME type, file name and base64 data.]
         #attribute(name: "Options", type: "optional maximum tokens, temperature, top-p, thinking level and cache reference; stop list", provenance: "authored")[Maximum tokens is positive; temperature is within 0 through 2; top-p within 0 through 1. Model/output name is trimmed and nonempty. Cache references are nonempty and provider-specific.]
         #attribute(name: "Cache breakpoints", type: "List(CacheBreakpoint(after, ttl)), at most four", provenance: "authored")[Each ends a #term("term-cache-breakpoint") prefix after the first after messages, with a FiveMinutes or OneHour TTL. Positions ascend, cover distinct non-system messages and put OneHour before FiveMinutes.]
         #attribute(name: "Output", type: "String or Blueprint Codec(o)", provenance: "authored")[Plain text returns String. with_output changes only the output type and retains the remaining request settings.]
@@ -155,12 +155,13 @@
       #attribute(name: "Identity", type: "id and name strings", provenance: "observed")[The call id differs from provider decoder routing keys. Ids may repeat in different assistant turns; names are constrained by the common tool-name grammar.]
       #attribute(name: "Payload", type: "arguments JSON and optional provider id/state", provenance: "observed")[Provider id/state is replay metadata. Argument text remains exact response evidence until native decoding.]
     ]
-    #answers(title: "Conversation validation", responsibility: [Validate each historical assistant batch and following results.], interface: [append retains a request's options and output codec; message codecs store response data; prepare validates the resulting transcript.], interactions: [The caller executes tools and appends Assistant(turn) plus one ToolResult per call. The provider encoder interprets message-local replay data.], invariants: [Every call has exactly one immediately following result; result order is normalized to call order. Historical calls need not belong to the current catalog.], failure: [Missing, duplicate, unknown or unassociated result ids fail before transport; turns from another provider and inconsistent replay data are refused.])
+    #answers(title: "Conversation validation", responsibility: [Validate each historical assistant batch and following results.], interface: [append retains a request's options and output codec; message codecs store response data; prepare validates the resulting transcript.], interactions: [The caller executes tools and appends Assistant(turn) plus one ToolResult or ToolResultParts per call. The provider encoder interprets message-local replay data.], invariants: [Every call has exactly one immediately following result; result order is normalized to call order. Historical calls need not belong to the current catalog.], failure: [Missing, duplicate, unknown or unassociated result ids fail before transport; turns from another provider and inconsistent replay data are refused.])
     #points(
       [A tool-request terminal must contain a nonempty batch with unique ids, finite metadata/arguments and complete provider blocks. Unknown tools and invalid arguments fail by default; ReportInvalidToolCalls retains all calls with #term("term-tool-call-issue") values. Duplicate identities and capacity violations always fail.],
       [A returned call does not grant application registry membership, authorization or execution permission. Reporting a bad call makes it answerable as a tool error message; it does not make it executable. The caller owns round limits, approvals and retry policy.],
       [Google signed parts are retained in each turn's #term("term-replay-data"). Encoding checks that raw parts agree with normalized text/calls and preserves signed content/order; unsigned parts use canonical argument repair. Custom interpretation belongs to the configured adapter.],
       [message.to_json/decoder uses llm_wire.message.v1; turn_to_json/turn_decoder uses llm_wire.turn.v1. A missing format tag is read as version 1; a different tag is rejected. turn_replay_to_json stores provider/id/data alone; its decoder takes separately stored text/calls and ignores an obsolete issues member in Fabric records.],
+      [A #term("term-tool-result-parts") reaches each provider inside the result of its call, in that provider's own tool-result form: OpenAI function_call_output items, Anthropic tool_result blocks, and Google functionResponse parts beside a response built from the text parts. Parts follow the rules of a user message's parts: an image file is sent as an image, and a part a provider cannot carry is refused before transport. No provider receives the parts as a separate user message. A model that cannot read them answers with its own status; the library keeps no model table. #adr(33)],
       [Message decoders restore data shape rather than admission or trust. The storage reader bounds its enclosing record; preparing a restored conversation revalidates it. Neither saved turns nor prepared values provide one-time consumption. #adr(1) records the replacement of wire-owned continuation.],
     )
     #behavior(title: "A follow-up requires exact local result coverage", area: "Conversation", level: "boundary")[
@@ -168,6 +169,12 @@
       #when[The follow-up is prepared.]
       #then[Missing, duplicate or unknown result ids are refused before transport.]
       #then[An admitted request places results in that assistant turn's call order.]
+    ]
+    #behavior(title: "An image in a tool result stays in that result", area: "Conversation", level: "interface")[
+      #given[A tool result made of text and an inline image answers a call.]
+      #when[The follow-up is prepared for a built-in provider.]
+      #then[The encoded body carries the image inside that call's tool result, in the provider's image form.]
+      #then[No other message is added for it.]
     ]
     #behavior(title: "Reporting policy retains invalid calls", area: "Tool admission", level: "interface")[
       #given[A complete bounded tool batch contains an undeclared tool or arguments rejected by its declaration, and reporting is selected.]

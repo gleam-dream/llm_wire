@@ -758,6 +758,12 @@ fn encode_message(msg: message.Message) -> json.Json {
         #("call_id", json.string(call_id)),
         #("content", json.string(content)),
       ])
+    message.ToolResultParts(call_id, parts) ->
+      json.object([
+        #("role", json.string("tool")),
+        #("call_id", json.string(call_id)),
+        #("parts", parts_json(parts)),
+      ])
   }
 }
 
@@ -766,30 +772,28 @@ fn role_text(role: String, content: String) -> json.Json {
 }
 
 fn role_parts(role: String, parts: List(message.Content)) -> json.Json {
-  json.object([
-    #("role", json.string(role)),
-    #(
-      "parts",
-      json.array(parts, fn(part) {
-        case part {
-          message.TextPart(text) -> json.object([#("text", json.string(text))])
-          message.ImageUrlPart(url) ->
-            json.object([#("image_url", json.string(url))])
-          message.InlineImagePart(mime_type, data) ->
-            json.object([
-              #("mime_type", json.string(mime_type)),
-              #("data", json.string(data)),
-            ])
-          message.InlineFilePart(mime_type, file_name, data) ->
-            json.object([
-              #("mime_type", json.string(mime_type)),
-              #("file_name", json.string(file_name)),
-              #("data", json.string(data)),
-            ])
-        }
-      }),
-    ),
-  ])
+  json.object([#("role", json.string(role)), #("parts", parts_json(parts))])
+}
+
+fn parts_json(parts: List(message.Content)) -> json.Json {
+  json.array(parts, fn(part) {
+    case part {
+      message.TextPart(text) -> json.object([#("text", json.string(text))])
+      message.ImageUrlPart(url) ->
+        json.object([#("image_url", json.string(url))])
+      message.InlineImagePart(mime_type, data) ->
+        json.object([
+          #("mime_type", json.string(mime_type)),
+          #("data", json.string(data)),
+        ])
+      message.InlineFilePart(mime_type, file_name, data) ->
+        json.object([
+          #("mime_type", json.string(mime_type)),
+          #("file_name", json.string(file_name)),
+          #("data", json.string(data)),
+        ])
+    }
+  })
 }
 
 fn assistant_calls(text: String, calls: List(message.ToolCall)) -> json.Json {

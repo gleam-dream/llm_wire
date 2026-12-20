@@ -614,7 +614,8 @@ fn admit_messages(
 ) -> Result(List(Message), PrepareError) {
   case messages {
     [] -> Ok([])
-    [message.ToolResult(call_id, _), ..] ->
+    [message.ToolResult(call_id, _), ..]
+    | [message.ToolResultParts(call_id, _), ..] ->
       Error(error.ToolResultMismatch(call_id, error.NoPrecedingCalls))
     [message.Assistant(turn) as msg, ..rest] -> {
       use Nil <- result.try(admit_turn(turn, identity, limits))
@@ -724,11 +725,12 @@ fn option_bytes(value: Option(String)) -> Int {
 
 fn consecutive_results(
   messages: List(Message),
-  acc: List(#(String, String)),
-) -> #(List(#(String, String)), List(Message)) {
+  acc: List(#(String, Message)),
+) -> #(List(#(String, Message)), List(Message)) {
   case messages {
-    [message.ToolResult(call_id, content), ..rest] ->
-      consecutive_results(rest, [#(call_id, content), ..acc])
+    [message.ToolResult(call_id, _) as found, ..rest]
+    | [message.ToolResultParts(call_id, _) as found, ..rest] ->
+      consecutive_results(rest, [#(call_id, found), ..acc])
     _ -> #(list.reverse(acc), messages)
   }
 }
@@ -736,7 +738,7 @@ fn consecutive_results(
 /// One result per call, returned in call order.
 fn match_results(
   calls: List(message.ToolCall),
-  results: List(#(String, String)),
+  results: List(#(String, Message)),
 ) -> Result(List(Message), PrepareError) {
   let ids = list.map(calls, fn(call) { call.id })
   use _ <- result.try(
@@ -751,7 +753,7 @@ fn match_results(
   )
   list.try_map(ids, fn(id) {
     case list.key_find(results, id) {
-      Ok(content) -> Ok(message.ToolResult(id, content))
+      Ok(found) -> Ok(found)
       Error(Nil) -> Error(error.ToolResultMismatch(id, error.MissingResult))
     }
   })

@@ -98,6 +98,13 @@ pub type Message {
   /// The result of the call with `call_id`. Results follow the assistant
   /// turn that made the calls, one per call.
   ToolResult(call_id: String, content: String)
+  /// The result of the call with `call_id` made of content parts, such as
+  /// text and a screenshot. Each provider reads the parts inside the call's
+  /// result: OpenAI as `function_call_output` items, Anthropic as
+  /// `tool_result` blocks, Google as `functionResponse` parts beside a
+  /// response built from the text parts. It pairs with its call exactly as
+  /// `ToolResult` does.
+  ToolResultParts(call_id: String, parts: List(Content))
 }
 
 /// Token counts a provider reported. `output_tokens` counts every generated
@@ -187,6 +194,11 @@ pub fn to_json(message: Message) -> json.Json {
       #("call_id", json.string(call_id)),
       #("content", json.string(content)),
     ]
+    ToolResultParts(call_id, parts) -> [
+      #("role", json.string("tool")),
+      #("call_id", json.string(call_id)),
+      #("parts", json.array(parts, content_to_json)),
+    ]
   }
   json.object([#("format", json.string(message_format)), ..fields])
 }
@@ -201,8 +213,18 @@ pub fn decoder() -> decode.Decoder(Message) {
       decode.field("text", decode.string, fn(t) { decode.success(System(t)) })
     "tool" -> {
       use call_id <- decode.field("call_id", decode.string)
-      use content <- decode.field("content", decode.string)
-      decode.success(ToolResult(call_id, content))
+      use content <- decode.optional_field(
+        "content",
+        None,
+        decode.optional(decode.string),
+      )
+      case content {
+        Some(content) -> decode.success(ToolResult(call_id, content))
+        None ->
+          decode.field("parts", decode.list(content_decoder()), fn(parts) {
+            decode.success(ToolResultParts(call_id, parts))
+          })
+      }
     }
     "user" -> {
       use text <- decode.optional_field(
