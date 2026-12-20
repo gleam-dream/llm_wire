@@ -564,7 +564,11 @@ pub fn tool_result(call: ToolCall, content: String) -> Message {
 ///   files as its inline data parts, which Gemini 3 and later read; an image
 ///   URL is refused, and the provider refuses a media type it does not take.
 ///
-/// A result with no parts is sent as `tool_result(call, "")`.
+/// The parts are built in `llm_wire/message`: `TextPart`, and
+/// `message.inline_image` and `message.inline_file` from bytes. A result of
+/// text alone is `tool_result`; the same text as one `TextPart` here is a
+/// different message, sent as an array where OpenAI takes a string. A
+/// result with no parts is sent as `tool_result(call, "")`.
 pub fn tool_result_parts(call: ToolCall, parts: List(Content)) -> Message {
   message.ToolResultParts(call.id, parts)
 }
