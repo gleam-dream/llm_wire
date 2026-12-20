@@ -250,3 +250,47 @@ pub fn the_helper_uses_the_call_id_test() {
     llm_wire.tool_result_parts(call("abc"), [message.TextPart("x")])
   id |> should.equal("abc")
 }
+
+pub fn the_byte_helpers_encode_base64_test() {
+  message.inline_image(mime_type: "image/png", bytes: <<"abc">>)
+  |> should.equal(message.InlineImagePart("image/png", "YWJj"))
+  message.inline_file(mime_type: "application/pdf", file_name: "a.pdf", bytes: <<
+    "abc",
+  >>)
+  |> should.equal(message.InlineFilePart("application/pdf", "a.pdf", "YWJj"))
+}
+
+pub fn a_result_with_no_parts_is_an_empty_text_result_test() {
+  let empty = llm_wire.tool_result_parts(call("call_1"), [])
+  let text = llm_wire.tool_result(call("call_1"), "")
+  list.each([openai_config(), anthropic_config(), google_config()], fn(config) {
+    body(config, conversation([empty]))
+    |> should.equal(body(config, conversation([text])))
+  })
+}
+
+pub fn openai_sends_a_file_inside_the_result_test() {
+  let report =
+    llm_wire.tool_result_parts(call("call_1"), [
+      message.inline_file(
+        mime_type: "application/pdf",
+        file_name: "q3.pdf",
+        bytes: <<"abc">>,
+      ),
+    ])
+  body(openai_config(), conversation([report]))
+  |> string.contains(
+    "\"output\":[{\"type\":\"input_file\",\"filename\":\"q3.pdf\",\"file_data\":\"data:application/pdf;base64,YWJj\"}]",
+  )
+  |> should.be_true
+}
+
+pub fn google_sends_media_without_text_as_an_empty_output_test() {
+  let shot =
+    llm_wire.tool_result_parts(call("call_1"), [
+      message.InlineImagePart("image/png", png),
+    ])
+  body(google_config(), conversation([shot]))
+  |> string.contains("\"response\":{\"output\":\"\"}")
+  |> should.be_true
+}

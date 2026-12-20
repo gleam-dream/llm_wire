@@ -30,6 +30,7 @@
 //// `Message`, `Content` and `Progress` may gain variants in a minor release,
 //// so match them with a `_` arm.
 
+import gleam/bit_array
 import gleam/dynamic/decode
 import gleam/json
 import gleam/option.{type Option, None, Some}
@@ -55,6 +56,29 @@ pub type Content {
   /// media type is sent as the provider's image, as `InlineImagePart` is;
   /// no provider has a field for an image's name.
   InlineFilePart(mime_type: String, file_name: String, base64_data: String)
+}
+
+/// An inline image from its bytes, such as a PNG a tool produced:
+/// `InlineImagePart` with the bytes base64-encoded.
+pub fn inline_image(
+  mime_type mime_type: String,
+  bytes bytes: BitArray,
+) -> Content {
+  InlineImagePart(mime_type:, base64_data: bit_array.base64_encode(bytes, True))
+}
+
+/// An inline file from its bytes, such as a PDF a tool rendered:
+/// `InlineFilePart` with the bytes base64-encoded.
+pub fn inline_file(
+  mime_type mime_type: String,
+  file_name file_name: String,
+  bytes bytes: BitArray,
+) -> Content {
+  InlineFilePart(
+    mime_type:,
+    file_name:,
+    base64_data: bit_array.base64_encode(bytes, True),
+  )
 }
 
 /// A tool call the model made. `arguments_json` is the argument text exactly

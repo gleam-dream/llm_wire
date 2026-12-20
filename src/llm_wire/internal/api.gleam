@@ -728,6 +728,13 @@ fn consecutive_results(
   acc: List(#(String, Message)),
 ) -> #(List(#(String, Message)), List(Message)) {
   case messages {
+    // A result with no parts is sent as an empty text result, which every
+    // provider takes.
+    [message.ToolResultParts(call_id, []), ..rest] ->
+      consecutive_results(rest, [
+        #(call_id, message.ToolResult(call_id, "")),
+        ..acc
+      ])
     [message.ToolResult(call_id, _) as found, ..rest]
     | [message.ToolResultParts(call_id, _) as found, ..rest] ->
       consecutive_results(rest, [#(call_id, found), ..acc])

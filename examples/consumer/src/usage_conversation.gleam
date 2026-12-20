@@ -110,25 +110,38 @@ pub fn main() -> Nil {
   cache_breakpoints([declared, from_contract, from_schema])
 }
 
-/// A tool can answer with content parts, such as a screenshot. The model
-/// sees the image inside the result of the call that took it: OpenAI as a
-/// `function_call_output` item, Anthropic as a `tool_result` block, Google as
-/// a `functionResponse` part. Screenshots make large bodies: raise the
-/// request bound.
+/// A tool can answer with media: a screenshot tool with the image the model
+/// should see, a report tool with a PDF. Its result is built from the same
+/// content parts a user message uses, and the media stay inside the result
+/// of the call that produced them: OpenAI `function_call_output` items,
+/// Anthropic `tool_result` blocks, Google `functionResponse` parts. A
+/// text-only tool keeps `llm_wire.tool_result`. Media ride every later
+/// request, so raise the request bound for them.
 fn image_tool_result() -> Nil {
   let screenshot = message.tool_call("call_9", "screenshot", "{}")
+  let report = message.tool_call("call_10", "report", "{\"quarter\":3}")
+  // The bytes the tools produced, such as a PNG from a VNC client.
+  let png = <<137, 80, 78, 71, 13, 10, 26, 10>>
+  let pdf = <<"%PDF-1.7":utf8>>
   let history = [
-    llm_wire.user("What is on the screen?"),
+    llm_wire.user("What is on the screen, and how did Q3 go?"),
     message.Assistant(message.AssistantTurn(
       provider: None,
       text: "",
-      calls: [screenshot],
+      calls: [screenshot, report],
       response_id: None,
       provider_data: None,
     )),
     llm_wire.tool_result_parts(screenshot, [
       message.TextPart("1024x768"),
-      message.InlineImagePart("image/png", "iVBORw0K"),
+      message.inline_image(mime_type: "image/png", bytes: png),
+    ]),
+    llm_wire.tool_result_parts(report, [
+      message.inline_file(
+        mime_type: "application/pdf",
+        file_name: "q3.pdf",
+        bytes: pdf,
+      ),
     ]),
   ]
   let config =
@@ -146,12 +159,13 @@ fn image_tool_result() -> Nil {
       "\"type\":\"tool_result\",\"tool_use_id\":\"call_9\",\"content\":[",
     )
   let assert True = string.contains(body, "\"type\":\"image\"")
+  let assert True = string.contains(body, "\"type\":\"document\"")
 
   // A result with parts persists like any other message.
   let stored = json.to_string(json.array(history, message.to_json))
   let assert Ok(restored) = json.parse(stored, decode.list(message.decoder()))
   let assert True = restored == history
-  io.println("a screenshot went back inside its tool result")
+  io.println("a screenshot and a report went back inside their tool results")
 }
 
 /// Each round resends the tools, the system prompt and the history. Marking
