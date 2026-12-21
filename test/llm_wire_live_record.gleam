@@ -155,6 +155,16 @@ fn run_scenario(
           #(first, None) -> "no tool call, so no follow-up: " <> summary(first)
         }
       })
+    live_scenarios.OpenAiToolResultMedia
+    | live_scenarios.GoogleToolResultMedia ->
+      live_scenarios.tool_result_media_round(scenario, client, key)
+      |> result.map(fn(round) {
+        case round {
+          #(first, Some(second)) ->
+            "then " <> summary(first) <> "\n  then " <> summary(second)
+          #(first, None) -> "no tool call, so no follow-up: " <> summary(first)
+        }
+      })
     live_scenarios.AnthropicThinkingPrefixChanged ->
       live_scenarios.thinking_prefix_round(client, key)
       |> result.try(fn(round) {

@@ -58,7 +58,7 @@ Outside the claim by policy: parity beyond the named cases, models other than th
 - ReqLLM model discovery, Finch-specific policy, metadata wrappers, automatic retry counts, provider-native tool execution, image generation and unselected message and context formats are excluded.
 - HTTP Gun now owns binary fixtures, significant-header matching, recording and strict playback. Its current behavior supersedes donor-cassette text that claimed headers were excluded or binary and live recording were absent.
 - A newer model or extension needs its own named wire and ownership evidence.
-- Media in a tool result (ADR 0033) have no donor case and no live recording: their wire forms follow each provider's reference documentation and are pinned by encoding tests only.
+- Media in a tool result (ADR 0033) have no donor case. Live recordings on OpenAI (`openai-tool-result-media`, on `gpt-6.2-sol`) and Gemini (`google-tool-result-media`, on `gemini-3.8-flash`) send a result of text, a PNG and a PDF, and replay checks that the answer names what both show. Anthropic's form has no recording and is pinned by encoding tests only.
 - A ReqLLM FFI backend remains a possible extension only if clean Gleam packaging, Elixir startup, exception translation and common ownership tests justify it.
 
 ## Preserved inputs

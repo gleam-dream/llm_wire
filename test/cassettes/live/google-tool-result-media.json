@@ -1,0 +1,106 @@
+{
+  "http_gun": 3,
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "scheme": "https",
+        "host": "generativelanguage.googleapis.com",
+        "port": 443,
+        "path": "/v1beta/models/gemini-3.8-flash:streamGenerateContent",
+        "query": "alt=sse",
+        "headers": [
+          ["content-type", "application/json"],
+          ["accept", "text/event-stream"],
+          ["accept-encoding", "identity"]
+        ],
+        "body": {"text": "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"Call open_report for report A-17. Then answer in one sentence: what single colour fills the screenshot, and what total does the invoice show?\"}]}],\"tools\":[{\"functionDeclarations\":[{\"name\":\"open_report\",\"description\":\"Opens a report: returns a screenshot of its screen and its invoice\",\"parametersJsonSchema\":{\"type\":\"object\",\"properties\":{\"report\":{\"type\":\"string\"}},\"required\":[\"report\"],\"additionalProperties\":false}}]}],\"generationConfig\":{\"maxOutputTokens\":2048}}"}
+      },
+      "reply": {
+        "kind": "response",
+        "status": 200,
+        "headers": [
+          ["content-type", "text/event-stream"],
+          ["content-disposition", "attachment"],
+          ["vary", "Origin"],
+          ["vary", "X-Origin"],
+          ["vary", "Referer"],
+          ["transfer-encoding", "chunked"],
+          ["date", "Mon, 21 Dec 2026 16:03:00 GMT"],
+          ["server", "scaffolding on HTTPServer2"],
+          ["x-xss-protection", "0"],
+          ["x-frame-options", "SAMEORIGIN"],
+          ["x-content-type-options", "nosniff"],
+          ["server-timing", "gfet4t7; dur=2085"],
+          ["alt-svc", "h3=\":443\"; ma=2592000,h3-29=\":443\"; ma=2592000"]
+        ],
+        "chunks": [
+          {"lines": [
+            "data: {\"candidates\": [{\"content\": {\"parts\": [{\"functionCall\": {\"name\": \"open_report\",\"args\": {\"report\": \"A-17\"},\"id\": \"call_17034239847493917248\"},\"thoughtSignature\": \"EqwDCqkDAVjVB3seeb3Iod963VcAc0nA7hhnrxnlINzigy6gANhthD8z10Lbrlr9OXHU6QdLXnEKUeZbI/RyMWiG2+4Ealvsh6jVetBpgiWNbusaCjVnofWCcOCQSmVrvoqtXP3vfe4hkG34w8xkiEPqVv9ipRyK/WMoKaFZ0PUXdPkovrhH/VJyaN3Wt7Y1vCDVLxc99+rGxH6XlFgv/fISHEaaNGniLPJKguqEBWG0dUHiHzz1NnacfIm9WPd5KYMWDAcerN4fWxgOJwRuE9n0sXspvz0xh79lW2RKrCqz800lbtbQPnFfgYx6kebd+yYeEZLdsbTqV3OWrMM+2plkV28dyEO73iXziKa28qPO01lGM9x3JabRSmRv2Z+5TSaEcA/ei0d1vfYQMKZU5gFX8j1llqoLQYJ3MBldcjDgYSP9EKwWaIA0lYZgDQU7x+POSRXeaFlyXYaHNz1tml/JoPKtlGdkaVrXZQvm/vaS+uSToq0ICDzZqf3Zy8BdD0RoLclpZ5D3okR8tIOqFiyRacrr93n+N4wtByoGeHfacYrBiZXBMzxeeoZPk3I=\"}],\"role\": \"model\"},\"index\": 0}],\"usageMetadata\": {\"promptTokenCount\": 83,\"candidatesTokenCount\": 19,\"totalTokenCount\": 163,\"promptTokensDetails\": [{\"modality\": \"TEXT\",\"tokenCount\": 83}],\"thoughtsTokenCount\": 61,\"serviceTier\": \"standard\"},\"modelVersion\": \"gemini-3.8-flash\",\"responseId\": \"s00pa9i1A6CeuMYP8IaDgAM\"}\r",
+            "\r",
+            ""
+          ]},
+          {"lines": [
+            "data: {\"candidates\": [{\"content\": {\"parts\": [{\"text\": \"\"}],\"role\": \"model\"},\"finishReason\": \"STOP\",\"index\": 0}],\"usageMetadata\": {\"promptTokenCount\": 83,\"candidatesTokenCount\": 19,\"totalTokenCount\": 163,\"promptTokensDetails\": [{\"modality\": \"TEXT\",\"tokenCount\": 83}],\"thoughtsTokenCount\": 61,\"serviceTier\": \"standard\"},\"modelVersion\": \"gemini-3.8-flash\",\"responseId\": \"s00pa9i1A6CeuMYP8IaDgAM\"}\r",
+            "\r",
+            ""
+          ]}
+        ],
+        "ending": {"kind": "finished", "trailers": []}
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "scheme": "https",
+        "host": "generativelanguage.googleapis.com",
+        "port": 443,
+        "path": "/v1beta/models/gemini-3.8-flash:streamGenerateContent",
+        "query": "alt=sse",
+        "headers": [
+          ["content-type", "application/json"],
+          ["accept", "text/event-stream"],
+          ["accept-encoding", "identity"]
+        ],
+        "body": {"text": "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"Call open_report for report A-17. Then answer in one sentence: what single colour fills the screenshot, and what total does the invoice show?\"}]},{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"args\":{\"report\":\"A-17\"},\"id\":\"call_17034239847493917248\",\"name\":\"open_report\"},\"thoughtSignature\":\"EqwDCqkDAVjVB3seeb3Iod963VcAc0nA7hhnrxnlINzigy6gANhthD8z10Lbrlr9OXHU6QdLXnEKUeZbI/RyMWiG2+4Ealvsh6jVetBpgiWNbusaCjVnofWCcOCQSmVrvoqtXP3vfe4hkG34w8xkiEPqVv9ipRyK/WMoKaFZ0PUXdPkovrhH/VJyaN3Wt7Y1vCDVLxc99+rGxH6XlFgv/fISHEaaNGniLPJKguqEBWG0dUHiHzz1NnacfIm9WPd5KYMWDAcerN4fWxgOJwRuE9n0sXspvz0xh79lW2RKrCqz800lbtbQPnFfgYx6kebd+yYeEZLdsbTqV3OWrMM+2plkV28dyEO73iXziKa28qPO01lGM9x3JabRSmRv2Z+5TSaEcA/ei0d1vfYQMKZU5gFX8j1llqoLQYJ3MBldcjDgYSP9EKwWaIA0lYZgDQU7x+POSRXeaFlyXYaHNz1tml/JoPKtlGdkaVrXZQvm/vaS+uSToq0ICDzZqf3Zy8BdD0RoLclpZ5D3okR8tIOqFiyRacrr93n+N4wtByoGeHfacYrBiZXBMzxeeoZPk3I=\"},{\"text\":\"\"}]},{\"role\":\"user\",\"parts\":[{\"functionResponse\":{\"name\":\"open_report\",\"response\":{\"output\":\"Report A-17 opened. The screenshot and invoice follow.\"},\"id\":\"call_17034239847493917248\",\"parts\":[{\"inlineData\":{\"mimeType\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKklEQVR42mO4ICBAU8QwasGoBaMWjFowasGoBaMWjFowasGoBaMWDBULAGFgwC4HDqGmAAAAAElFTkSuQmCC\"}},{\"inlineData\":{\"mimeType\":\"application/pdf\",\"data\":\"JVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9LaWRzIFszIDAgUl0gL0NvdW50IDEgPj4KZW5kb2JqCjMgMCBvYmoKPDwgL1R5cGUgL1BhZ2UgL1BhcmVudCAyIDAgUiAvTWVkaWFCb3ggWzAgMCA2MTIgNzkyXSAvUmVzb3VyY2VzIDw8IC9Gb250IDw8IC9GMSA1IDAgUiA+PiA+PiAvQ29udGVudHMgNCAwIFIgPj4KZW5kb2JqCjQgMCBvYmoKPDwgL0xlbmd0aCA3OCA+PgpzdHJlYW0KQlQgL0YxIDE4IFRmIDcyIDcyMCBUZCAoSW52b2ljZSBBLTE3KSBUaiAwIC0yOCBUZCAoVG90YWwgZHVlOiA0Mi41MCBFVVIpIFRqIEVUCmVuZHN0cmVhbQplbmRvYmoKNSAwIG9iago8PCAvVHlwZSAvRm9udCAvU3VidHlwZSAvVHlwZTEgL0Jhc2VGb250IC9IZWx2ZXRpY2EgPj4KZW5kb2JqCnhyZWYKMCA2CjAwMDAwMDAwMDAgNjU1MzUgZiAKMDAwMDAwMDAwOSAwMDAwMCBuIAowMDAwMDAwMDU4IDAwMDAwIG4gCjAwMDAwMDAxMTUgMDAwMDAgbiAKMDAwMDAwMDI0MSAwMDAwMCBuIAowMDAwMDAwMzY5IDAwMDAwIG4gCnRyYWlsZXIKPDwgL1NpemUgNiAvUm9vdCAxIDAgUiA+PgpzdGFydHhyZWYKNDM5CiUlRU9GCg==\"}}]}}]}],\"tools\":[{\"functionDeclarations\":[{\"name\":\"open_report\",\"description\":\"Opens a report: returns a screenshot of its screen and its invoice\",\"parametersJsonSchema\":{\"type\":\"object\",\"properties\":{\"report\":{\"type\":\"string\"}},\"required\":[\"report\"],\"additionalProperties\":false}}]}],\"generationConfig\":{\"maxOutputTokens\":2048}}"}
+      },
+      "reply": {
+        "kind": "response",
+        "status": 200,
+        "headers": [
+          ["content-type", "text/event-stream"],
+          ["content-disposition", "attachment"],
+          ["vary", "Origin"],
+          ["vary", "X-Origin"],
+          ["vary", "Referer"],
+          ["transfer-encoding", "chunked"],
+          ["date", "Mon, 21 Dec 2026 16:03:03 GMT"],
+          ["server", "scaffolding on HTTPServer2"],
+          ["x-xss-protection", "0"],
+          ["x-frame-options", "SAMEORIGIN"],
+          ["x-content-type-options", "nosniff"],
+          ["server-timing", "gfet4t7; dur=2313"],
+          ["alt-svc", "h3=\":443\"; ma=2592000,h3-29=\":443\"; ma=2592000"]
+        ],
+        "chunks": [
+          {"lines": [
+            "data: {\"candidates\": [{\"content\": {\"parts\": [{\"text\": \"The screenshot is filled with red, and the invoice shows a total of 42.\"}],\"role\": \"model\"},\"index\": 0}],\"usageMetadata\": {\"promptTokenCount\": 1737,\"candidatesTokenCount\": 18,\"totalTokenCount\": 1834,\"promptTokensDetails\": [{\"modality\": \"IMAGE\",\"tokenCount\": 1609},{\"modality\": \"TEXT\",\"tokenCount\": 128}],\"thoughtsTokenCount\": 79,\"serviceTier\": \"standard\"},\"modelVersion\": \"gemini-3.8-flash\",\"responseId\": \"tU0pa6fXCpzLytMP_N778Ao\"}\r",
+            "\r",
+            ""
+          ]},
+          {"lines": [
+            "data: {\"candidates\": [{\"content\": {\"parts\": [{\"text\": \"50 EUR.\"}],\"role\": \"model\"},\"index\": 0}],\"usageMetadata\": {\"promptTokenCount\": 1737,\"candidatesTokenCount\": 22,\"totalTokenCount\": 1838,\"promptTokensDetails\": [{\"modality\": \"TEXT\",\"tokenCount\": 128},{\"modality\": \"IMAGE\",\"tokenCount\": 1609}],\"thoughtsTokenCount\": 79,\"serviceTier\": \"standard\"},\"modelVersion\": \"gemini-3.8-flash\",\"responseId\": \"tU0pa6fXCpzLytMP_N778Ao\"}\r",
+            "\r",
+            ""
+          ]},
+          {"lines": [
+            "data: {\"candidates\": [{\"content\": {\"parts\": [{\"text\": \"\",\"thoughtSignature\": \"EqYECqMEAVjVB3vyyaTeD2jxRCWJdfhu2PbPBVCAuYbUd8rN7+CSeXTfsnnFbZRc4KDZ4hMT384AYaqEmIUPO6KscXLCVTZKMCdAVogA6v507xCx5SgasXpWkYnJJSCzNkeBuprneKvnJ54zLOKQ+2JVfFjJ0MwJmMyWjV1K15aNLcSNjicOHSFG6+TWbR32okTLgw+E1Da/I8s9X16naidVXu+eh2C/ETTII5ebQ4iiAIBYmllPOZERWXhzp+6KXCnPyh4+nvZKxa4h6Z4sZuA93Sk5FpDTJ0JMclJy9yB8b0DpxIDEbYILAeVNUv+fPI5OSpdvzUyO3eUT+YdCXXevJngowaFyCIGaOlJe7RutW/BfHTViKs8psSu0mZuD2l0GQdMjpzwHoE8MogNphMFCNeX3mspoewbvTq6y6gkpeGduHRr9KYSCSMAEt3frd2PNsDLqlppP0cGIDeBUJjPYpA/Kd3mbqzpvYqKEI+Lfu/foST6ecKmIRj4GD7DmA/e9C/t/KjoOWs3by88LJzt5Kt9cYU3H1ZoeRvvZ7tXm0ZdN32uzvKFanR2tvJ8B8s5EnZSCJIocB19nYBVSkjLnANFkwkxbWwASevJbrzM5Vd4vvZjg8RxPTLmFiDx+o9/9xIyluo+Y7JCIOl0aatB0Z1xKWtsHzWzeokOZEfK10GO1bv8rVDZ/PXm4jjiTn+HbcHoC2zTH1qRHc0gQMnTpLxpIK5Jw0w==\"}],\"role\": \"model\"},\"finishReason\": \"STOP\",\"index\": 0}],\"usageMetadata\": {\"promptTokenCount\": 1798,\"candidatesTokenCount\": 22,\"totalTokenCount\": 1899,\"promptTokensDetails\": [{\"modality\": \"IMAGE\",\"tokenCount\": 1609},{\"modality\": \"TEXT\",\"tokenCount\": 189}],\"thoughtsTokenCount\": 79,\"serviceTier\": \"standard\"},\"modelVersion\": \"gemini-3.8-flash\",\"responseId\": \"tU0pa6fXCpzLytMP_N778Ao\"}\r",
+            "\r",
+            ""
+          ]}
+        ],
+        "ending": {"kind": "finished", "trailers": []}
+      }
+    }
+  ]
+}

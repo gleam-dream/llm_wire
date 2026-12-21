@@ -4,6 +4,7 @@
 //// the request the tests prepare. Replay uses a placeholder key: credential
 //// headers are never stored and never compared.
 
+import gleam/bit_array
 import gleam/dynamic/decode
 import gleam/json
 import gleam/list
@@ -190,6 +191,8 @@ pub type Scenario {
   GoogleFilePdf
   GoogleUnknownModel
   AnthropicThinkingPrefixChanged
+  OpenAiToolResultMedia
+  GoogleToolResultMedia
 }
 
 pub fn all() -> List(Scenario) {
@@ -215,6 +218,8 @@ pub fn all() -> List(Scenario) {
     GoogleFilePdf,
     GoogleUnknownModel,
     AnthropicThinkingPrefixChanged,
+    OpenAiToolResultMedia,
+    GoogleToolResultMedia,
   ]
 }
 
@@ -241,6 +246,8 @@ pub fn name(scenario: Scenario) -> String {
     GoogleFilePdf -> "google-file-pdf"
     GoogleUnknownModel -> "google-unknown-model"
     AnthropicThinkingPrefixChanged -> "anthropic-thinking-prefix-changed"
+    OpenAiToolResultMedia -> "openai-tool-result-media"
+    GoogleToolResultMedia -> "google-tool-result-media"
   }
 }
 
@@ -264,7 +271,8 @@ pub fn is_google(scenario: Scenario) -> Bool {
     | GoogleThinkingLevel
     | GoogleThoughtLimit
     | GoogleFilePdf
-    | GoogleUnknownModel -> True
+    | GoogleUnknownModel
+    | GoogleToolResultMedia -> True
     OpenAiWritten
     | OpenAiNoSources
     | OpenAiThinkingLevel
@@ -274,7 +282,8 @@ pub fn is_google(scenario: Scenario) -> Bool {
     | OpenAiStoreFalse
     | OpenAiToolRound
     | OpenAiToolRoundHigh
-    | AnthropicThinkingPrefixChanged -> False
+    | AnthropicThinkingPrefixChanged
+    | OpenAiToolResultMedia -> False
   }
 }
 
@@ -714,4 +723,90 @@ fn without_prefix(turn: message.AssistantTurn) -> message.AssistantTurn {
     None -> None
   }
   message.AssistantTurn(..turn, provider_data: blocks)
+}
+
+// --- Media in a tool result (ADR 0033) ---------------------------------------
+
+/// A 32 by 32 PNG of 99 bytes, solid red, written by hand: the screenshot
+/// the `open_report` tool returns.
+pub const red_png =
+  "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKklEQVR42mO4ICBAU8QwasGoBaMWjFowasGoBaMWjFowasGoBaMWDBULAGFgwC4HDqGmAAAAAElFTkSuQmCC"
+
+/// The tool of the media scenarios: `{"report": String}`.
+pub fn report_tool() -> tool.Tool {
+  let input = {
+    use report <- codec.field("report", codec.string(), get: fn(r) { r })
+    codec.success(report)
+  }
+  tool.new(
+    "open_report",
+    "Opens a report: returns a screenshot of its screen and its invoice",
+    input,
+  )
+}
+
+/// The result `open_report` answers with: text, the red screenshot and the
+/// invoice PDF, in that order, built with the public part builders.
+pub fn report_result(call: message.ToolCall) -> message.Message {
+  let assert Ok(png) = bit_array.base64_decode(red_png)
+  let assert Ok(pdf) = bit_array.base64_decode(invoice_pdf)
+  llm_wire.tool_result_parts(call, [
+    message.TextPart("Report A-17 opened. The screenshot and invoice follow."),
+    message.inline_image(mime_type: "image/png", bytes: png),
+    message.inline_file(
+      mime_type: "application/pdf",
+      file_name: "invoice.pdf",
+      bytes: pdf,
+    ),
+  ])
+}
+
+const media_prompt =
+  "Call open_report for report A-17. Then answer in one sentence: what single colour fills the screenshot, and what total does the invoice show?"
+
+fn media_request(scenario: Scenario) -> llm_wire.Request(String) {
+  case scenario {
+    OpenAiToolResultMedia -> sol_request([message.TextPart(media_prompt)])
+    GoogleToolResultMedia ->
+      llm_wire.request(gemini_model, [llm_wire.user(media_prompt)])
+      |> llm_wire.with_max_tokens(2048)
+    _ -> panic as "not a tool-result media scenario"
+  }
+  |> llm_wire.with_tools([report_tool()])
+}
+
+fn media_config(scenario: Scenario, key: String) -> llm_wire.Config {
+  case scenario {
+    OpenAiToolResultMedia -> sol_config(key)
+    _ -> google_config(key)
+  }
+}
+
+/// The two exchanges of a media round: the model calls `open_report`, then
+/// reads its result of text, an image and a PDF and answers. The second
+/// outcome is `None` when the first did not ask for a tool.
+pub fn tool_result_media_round(
+  scenario: Scenario,
+  client: http_gun.Client,
+  key: String,
+) -> Result(
+  #(llm_wire.Outcome(String), Option(llm_wire.Outcome(String))),
+  llm_wire.Failure,
+) {
+  let config = media_config(scenario, key)
+  let assert Ok(first) = llm_wire.prepare(config, media_request(scenario))
+  use outcome <- result.try(llm_wire.run(client, first))
+  case outcome {
+    llm_wire.NeedsTools(turn:, ..) -> {
+      let follow_up =
+        llm_wire.append(media_request(scenario), [
+          message.Assistant(turn),
+          ..list.map(turn.calls, report_result)
+        ])
+      let assert Ok(second) = llm_wire.prepare(config, follow_up)
+      llm_wire.run(client, second)
+      |> result.map(fn(answer) { #(outcome, Some(answer)) })
+    }
+    _ -> Ok(#(outcome, None))
+  }
 }

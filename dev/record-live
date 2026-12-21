@@ -1,7 +1,8 @@
 #!/bin/sh
 # Opt-in: re-record the live-provider cassettes under test/cassettes/live/.
 # Not part of the gate. Calls the live Gemini, OpenAI and Anthropic APIs,
-# one request per named scenario (two for each openai-tool-round, four for
+# one request per named scenario (two for each openai-tool-round and
+# tool-result-media scenario, four for
 # anthropic-thinking-prefix-changed; every scenario of
 # test/live_scenarios.gleam by default), and spends a few tokens.
 # Keys come from the git-ignored .env.local (GEMINI_API_KEY, OPENAI_API_KEY,
@@ -14,6 +15,8 @@
 # google-unknown-model (a 404 that generates no tokens).
 # The Anthropic scenario added on 2026-12-11 (UTC) on claude-sonnet-5-5:
 # anthropic-thinking-prefix-changed (three 200s and a 400).
+# The tool-result media scenarios added on 2026-12-21 (UTC), two requests
+# each: openai-tool-result-media and google-tool-result-media.
 set -eu
 cd "$(dirname "$0")/.."
 if [ -f .env.local ]; then
