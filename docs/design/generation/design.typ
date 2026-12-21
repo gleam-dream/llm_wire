@@ -23,7 +23,7 @@
       Richer audio and video, embeddings, realtime and WebSockets, provider batch and background work, interrupted-stream resumption and optional remote cancellation acknowledgement need distinct protocol, state, ownership and compatibility contracts. They are not generation guarantees.
     ],
     pending-entry(title: "Record media in a tool result live", kind: "build", since: "2026-12-20", adr: [#adr(33)])[
-      The wire forms of a tool result's media follow each provider's reference documentation; no live scenario records them yet. A recording spends provider tokens and needs its own authorization.
+      Live scenarios record a tool result's media on OpenAI and Gemini. Anthropic's form follows its reference documentation and has no recording yet; one spends provider tokens and needs its own authorization.
     ],
     pending-entry(title: "Decide the OpenAI store default", kind: "ruling", since: "2026-11-19", adr: [#adr(21)])[
       openai.with_store sends store explicitly; without it the field is left out and OpenAI stores the response. LLM Wire never reads a stored response, so false could become the default. Flipping it silently changes existing callers' stored data, so it waits for a deliberate breaking change.
