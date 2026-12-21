@@ -548,8 +548,10 @@ pub fn tool_result(call: ToolCall, content: String) -> Message {
 /// ])
 /// ```
 ///
-/// The parts are sent inside the call's result, in order, never as a
-/// separate message. A result admits the parts the provider admits in a
+/// The parts are sent inside the call's result, never as a separate
+/// message. OpenAI and Anthropic keep their order; Google keeps the order
+/// of the text and the order of the media, but sends the two apart. A
+/// result admits the parts the provider admits in a
 /// user message and refuses the same ones during preparation:
 ///
 /// - OpenAI sends text as `input_text`, images as `input_image` (inline or
