@@ -16,7 +16,7 @@
 //// structured answer and the error envelope of an unknown model. On
 //// 2026-12-11 (UTC) the first Anthropic scenario recorded a turn's thinking
 //// left out after an earlier tool result changed (ADR 0032). On 2026-12-21
-//// (UTC) a tool round on OpenAI and on Gemini sent a tool result of text, a
+//// (UTC) a tool round on OpenAI, Gemini and Anthropic sent a tool result of text, a
 //// PNG and a PDF, and each model named what both showed (ADR 0033).
 
 import gleam/dynamic/decode
@@ -270,6 +270,7 @@ pub fn every_live_cassette_ends_finished_test() {
       #(live_scenarios.AnthropicThinkingPrefixChanged, 4),
       #(live_scenarios.OpenAiToolResultMedia, 2),
       #(live_scenarios.GoogleToolResultMedia, 2),
+      #(live_scenarios.AnthropicToolResultMedia, 2),
     ]
     let exchanges =
       list.find(rounds, fn(round) { live_scenarios.path(round.0) == path })
@@ -596,4 +597,8 @@ pub fn openai_tool_result_media_test() {
 
 pub fn google_tool_result_media_test() {
   tool_result_media(live_scenarios.GoogleToolResultMedia)
+}
+
+pub fn anthropic_tool_result_media_test() {
+  tool_result_media(live_scenarios.AnthropicToolResultMedia)
 }

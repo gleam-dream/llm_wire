@@ -193,6 +193,7 @@ pub type Scenario {
   AnthropicThinkingPrefixChanged
   OpenAiToolResultMedia
   GoogleToolResultMedia
+  AnthropicToolResultMedia
 }
 
 pub fn all() -> List(Scenario) {
@@ -220,6 +221,7 @@ pub fn all() -> List(Scenario) {
     AnthropicThinkingPrefixChanged,
     OpenAiToolResultMedia,
     GoogleToolResultMedia,
+    AnthropicToolResultMedia,
   ]
 }
 
@@ -248,6 +250,7 @@ pub fn name(scenario: Scenario) -> String {
     AnthropicThinkingPrefixChanged -> "anthropic-thinking-prefix-changed"
     OpenAiToolResultMedia -> "openai-tool-result-media"
     GoogleToolResultMedia -> "google-tool-result-media"
+    AnthropicToolResultMedia -> "anthropic-tool-result-media"
   }
 }
 
@@ -283,12 +286,14 @@ pub fn is_google(scenario: Scenario) -> Bool {
     | OpenAiToolRound
     | OpenAiToolRoundHigh
     | AnthropicThinkingPrefixChanged
-    | OpenAiToolResultMedia -> False
+    | OpenAiToolResultMedia
+    | AnthropicToolResultMedia -> False
   }
 }
 
 pub fn is_anthropic(scenario: Scenario) -> Bool {
   scenario == AnthropicThinkingPrefixChanged
+  || scenario == AnthropicToolResultMedia
 }
 
 pub fn google_config(key: String) -> llm_wire.Config {
@@ -770,6 +775,9 @@ fn media_request(scenario: Scenario) -> llm_wire.Request(String) {
     GoogleToolResultMedia ->
       llm_wire.request(gemini_model, [llm_wire.user(media_prompt)])
       |> llm_wire.with_max_tokens(2048)
+    AnthropicToolResultMedia ->
+      llm_wire.request(anthropic_model, [llm_wire.user(media_prompt)])
+      |> llm_wire.with_max_tokens(1024)
     _ -> panic as "not a tool-result media scenario"
   }
   |> llm_wire.with_tools([report_tool()])
@@ -778,7 +786,8 @@ fn media_request(scenario: Scenario) -> llm_wire.Request(String) {
 fn media_config(scenario: Scenario, key: String) -> llm_wire.Config {
   case scenario {
     OpenAiToolResultMedia -> sol_config(key)
-    _ -> google_config(key)
+    GoogleToolResultMedia -> google_config(key)
+    _ -> anthropic.new(key) |> anthropic.config
   }
 }
 

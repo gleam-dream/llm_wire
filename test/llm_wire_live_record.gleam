@@ -156,7 +156,8 @@ fn run_scenario(
         }
       })
     live_scenarios.OpenAiToolResultMedia
-    | live_scenarios.GoogleToolResultMedia ->
+    | live_scenarios.GoogleToolResultMedia
+    | live_scenarios.AnthropicToolResultMedia ->
       live_scenarios.tool_result_media_round(scenario, client, key)
       |> result.map(fn(round) {
         case round {

@@ -16,7 +16,8 @@
 # The Anthropic scenario added on 2026-12-11 (UTC) on claude-sonnet-5-5:
 # anthropic-thinking-prefix-changed (three 200s and a 400).
 # The tool-result media scenarios added on 2026-12-21 (UTC), two requests
-# each: openai-tool-result-media and google-tool-result-media.
+# each: openai-tool-result-media, google-tool-result-media and
+# anthropic-tool-result-media.
 set -eu
 cd "$(dirname "$0")/.."
 if [ -f .env.local ]; then
