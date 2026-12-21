@@ -15,7 +15,9 @@
 //// 2026-12-09 (UTC) two Gemini scenarios added a PDF file part read into a
 //// structured answer and the error envelope of an unknown model. On
 //// 2026-12-11 (UTC) the first Anthropic scenario recorded a turn's thinking
-//// left out after an earlier tool result changed (ADR 0032).
+//// left out after an earlier tool result changed (ADR 0032). On 2026-12-21
+//// (UTC) a tool round on OpenAI, Gemini and Anthropic sent a tool result of text, a
+//// PNG and a PDF, and each model named what both showed (ADR 0033).
 
 import gleam/dynamic/decode
 import gleam/json
@@ -266,6 +268,9 @@ pub fn every_live_cassette_ends_finished_test() {
       #(live_scenarios.OpenAiToolRound, 2),
       #(live_scenarios.OpenAiToolRoundHigh, 2),
       #(live_scenarios.AnthropicThinkingPrefixChanged, 4),
+      #(live_scenarios.OpenAiToolResultMedia, 2),
+      #(live_scenarios.GoogleToolResultMedia, 2),
+      #(live_scenarios.AnthropicToolResultMedia, 2),
     ]
     let exchanges =
       list.find(rounds, fn(round) { live_scenarios.path(round.0) == path })
@@ -569,4 +574,31 @@ pub fn anthropic_accepts_a_turn_without_thinking_whose_prefix_changed_test() {
     "Invalid `signature` in `thinking` block. The block is bound to a different conversation.",
   )
   assert string.contains(message, "first at `messages.2.content.0`")
+}
+
+/// A tool result of text, a red PNG and the invoice PDF (ADR 0033): the
+/// model calls `open_report`, then answers from what it saw, so the answer
+/// names the screenshot's colour and the invoice's total.
+fn tool_result_media(scenario: Scenario) -> Nil {
+  use client <- with_tape(scenario)
+  let assert Ok(#(llm_wire.NeedsTools(turn:, ..), Some(second))) =
+    live_scenarios.tool_result_media_round(scenario, client, key)
+  let assert [call] = turn.calls
+  call.name |> should.equal("open_report")
+  let assert llm_wire.Answer(text:, ..) = second
+  let text = string.lowercase(text)
+  string.contains(text, "red") |> should.be_true
+  string.contains(text, "42.50") |> should.be_true
+}
+
+pub fn openai_tool_result_media_test() {
+  tool_result_media(live_scenarios.OpenAiToolResultMedia)
+}
+
+pub fn google_tool_result_media_test() {
+  tool_result_media(live_scenarios.GoogleToolResultMedia)
+}
+
+pub fn anthropic_tool_result_media_test() {
+  tool_result_media(live_scenarios.AnthropicToolResultMedia)
 }

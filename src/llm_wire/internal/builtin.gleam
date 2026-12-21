@@ -308,38 +308,26 @@ fn build_google_contents_loop(
 ) -> Result(List(String), error.PrepareError) {
   case remaining {
     [] -> Ok(acc)
-    [message.ToolResult(..), ..] -> {
+    [message.ToolResult(..), ..] | [message.ToolResultParts(..), ..] -> {
       let #(tool_results, rest) =
         collect_consecutive_tool_results(remaining, [])
       use response_parts <- result.try(
         list.fold(tool_results, Ok([]), fn(p_acc, tr) {
           use parts_so_far <- result.try(p_acc)
           case tr {
-            message.ToolResult(call_id, content) -> {
-              let tool_name = find_tool_call_name(preceding_turn, call_id)
-              let response_json = case
-                json.parse(content, decode.dict(decode.string, decode.dynamic))
-              {
-                Ok(_) -> content
-                Error(_) ->
-                  "{\"output\":" <> json.to_string(json.string(content)) <> "}"
-              }
-              let id_part = case
-                find_tool_call_provider_id(preceding_turn, call_id)
-              {
-                None -> ""
-                Some(provider_id) ->
-                  ",\"id\":" <> json.to_string(json.string(provider_id))
-              }
-              let fr =
-                "{\"name\":"
-                <> json.to_string(json.string(tool_name))
-                <> ",\"response\":"
-                <> response_json
-                <> id_part
-                <> "}"
-              let part = "{\"functionResponse\":" <> fr <> "}"
-              Ok(list.append(parts_so_far, [part]))
+            message.ToolResult(call_id, content) ->
+              Ok(
+                list.append(parts_so_far, [
+                  google_function_response(preceding_turn, call_id, content, []),
+                ]),
+              )
+            message.ToolResultParts(call_id, parts) -> {
+              use #(text, media) <- result.try(google_result_parts(parts))
+              Ok(
+                list.append(parts_so_far, [
+                  google_function_response(preceding_turn, call_id, text, media),
+                ]),
+              )
             }
             _ -> Ok(parts_so_far)
           }
@@ -358,12 +346,68 @@ fn build_google_contents_loop(
   }
 }
 
+/// One `functionResponse` part. `response` is built from `content`: a JSON
+/// object verbatim, any other text as `{"output": content}`. `media` holds
+/// encoded `inlineData` parts, sent as the response's `parts` (ADR 0033).
+fn google_function_response(
+  preceding_turn: List(message.Message),
+  call_id: String,
+  content: String,
+  media: List(String),
+) -> String {
+  let tool_name = find_tool_call_name(preceding_turn, call_id)
+  let response_json = case
+    json.parse(content, decode.dict(decode.string, decode.dynamic))
+  {
+    Ok(_) -> content
+    Error(_) -> "{\"output\":" <> json.to_string(json.string(content)) <> "}"
+  }
+  let id_part = case find_tool_call_provider_id(preceding_turn, call_id) {
+    None -> ""
+    Some(provider_id) -> ",\"id\":" <> json.to_string(json.string(provider_id))
+  }
+  let parts_part = case media {
+    [] -> ""
+    _ -> ",\"parts\":[" <> string.join(media, ",") <> "]"
+  }
+  "{\"functionResponse\":{\"name\":"
+  <> json.to_string(json.string(tool_name))
+  <> ",\"response\":"
+  <> response_json
+  <> id_part
+  <> parts_part
+  <> "}}"
+}
+
+/// A tool result's text parts, joined in order, and its encoded media parts.
+fn google_result_parts(
+  parts: List(message.Content),
+) -> Result(#(String, List(String)), error.PrepareError) {
+  let texts =
+    list.filter_map(parts, fn(part) {
+      case part {
+        message.TextPart(text) -> Ok(text)
+        _ -> Error(Nil)
+      }
+    })
+  let media =
+    list.filter(parts, fn(part) {
+      case part {
+        message.TextPart(_) -> False
+        _ -> True
+      }
+    })
+  use encoded <- result.try(google_content_parts(media))
+  Ok(#(string.join(texts, "\n"), encoded))
+}
+
 fn collect_consecutive_tool_results(
   messages: List(message.Message),
   acc: List(message.Message),
 ) -> #(List(message.Message), List(message.Message)) {
   case messages {
-    [message.ToolResult(..) as tr, ..rest] ->
+    [message.ToolResult(..) as tr, ..rest]
+    | [message.ToolResultParts(..) as tr, ..rest] ->
       collect_consecutive_tool_results(rest, list.append(acc, [tr]))
     _ -> #(acc, messages)
   }
@@ -389,7 +433,7 @@ fn single_google_turn(
       use encoded <- result.try(google_content_parts(parts))
       Ok("{\"role\":\"model\",\"parts\":[" <> string.join(encoded, ",") <> "]}")
     }
-    message.ToolResult(..) -> Ok("{}")
+    message.ToolResult(..) | message.ToolResultParts(..) -> Ok("{}")
   }
 }
 
@@ -699,26 +743,36 @@ fn anthropic_message_json(
         ),
       )
     }
-    message.ToolResult(call_id, content) -> {
-      let block = [
-        #("type", json.string("tool_result")),
-        #("tool_use_id", json.string(call_id)),
-        #("content", json.string(content)),
-      ]
-      let block = case mark {
-        Some(mark) -> list.append(block, [cache_control_field(mark)])
-        None -> block
-      }
-      Ok(
-        json.to_string(
-          json.object([
-            #("role", json.string("user")),
-            #("content", json.array([json.object(block)], fn(value) { value })),
-          ]),
-        ),
-      )
+    message.ToolResult(call_id, content) ->
+      Ok(anthropic_tool_result(call_id, json.string(content), mark))
+    message.ToolResultParts(call_id, parts) -> {
+      // The cache mark goes on the tool_result block, as for a text result.
+      use content <- result.try(anthropic_content_json(parts, None))
+      Ok(anthropic_tool_result(call_id, content, mark))
     }
   }
+}
+
+fn anthropic_tool_result(
+  call_id: String,
+  content: json.Json,
+  mark: Option(CacheMark),
+) -> String {
+  let block = [
+    #("type", json.string("tool_result")),
+    #("tool_use_id", json.string(call_id)),
+    #("content", content),
+  ]
+  let block = case mark {
+    Some(mark) -> list.append(block, [cache_control_field(mark)])
+    None -> block
+  }
+  json.to_string(
+    json.object([
+      #("role", json.string("user")),
+      #("content", json.array([json.object(block)], fn(value) { value })),
+    ]),
+  )
 }
 
 fn anthropic_tool_message(
@@ -1161,6 +1215,18 @@ fn openai_message_items(msg: message.Message) -> List(json.Json) {
         #("output", json.string(content)),
       ]),
     ]
+    message.ToolResultParts(call_id, parts) -> [
+      json.object([
+        #("type", json.string("function_call_output")),
+        #("call_id", json.string(call_id)),
+        #(
+          "output",
+          json.array(openai_content_parts(parts, "input_text"), fn(value) {
+            value
+          }),
+        ),
+      ]),
+    ]
   }
 }
 
@@ -1222,6 +1288,8 @@ fn images_as_images(messages: List(message.Message)) -> List(message.Message) {
     case msg {
       message.UserParts(parts) -> message.UserParts(convert(parts))
       message.AssistantParts(parts) -> message.AssistantParts(convert(parts))
+      message.ToolResultParts(call_id, parts) ->
+        message.ToolResultParts(call_id, convert(parts))
       _ -> msg
     }
   })
@@ -1235,7 +1303,9 @@ fn admit_files(
 ) -> Result(Nil, error.PrepareError) {
   list.try_each(messages, fn(msg) {
     case msg {
-      message.UserParts(parts) | message.AssistantParts(parts) ->
+      message.UserParts(parts)
+      | message.AssistantParts(parts)
+      | message.ToolResultParts(_, parts) ->
         list.try_each(parts, fn(part) {
           case part {
             message.InlineFilePart(mime_type:, ..) ->

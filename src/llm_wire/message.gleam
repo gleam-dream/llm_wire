@@ -30,6 +30,7 @@
 //// `Message`, `Content` and `Progress` may gain variants in a minor release,
 //// so match them with a `_` arm.
 
+import gleam/bit_array
 import gleam/dynamic/decode
 import gleam/json
 import gleam/option.{type Option, None, Some}
@@ -55,6 +56,29 @@ pub type Content {
   /// media type is sent as the provider's image, as `InlineImagePart` is;
   /// no provider has a field for an image's name.
   InlineFilePart(mime_type: String, file_name: String, base64_data: String)
+}
+
+/// An inline image from its bytes, such as a PNG a tool produced:
+/// `InlineImagePart` with the bytes base64-encoded.
+pub fn inline_image(
+  mime_type mime_type: String,
+  bytes bytes: BitArray,
+) -> Content {
+  InlineImagePart(mime_type:, base64_data: bit_array.base64_encode(bytes, True))
+}
+
+/// An inline file from its bytes, such as a PDF a tool rendered:
+/// `InlineFilePart` with the bytes base64-encoded.
+pub fn inline_file(
+  mime_type mime_type: String,
+  file_name file_name: String,
+  bytes bytes: BitArray,
+) -> Content {
+  InlineFilePart(
+    mime_type:,
+    file_name:,
+    base64_data: bit_array.base64_encode(bytes, True),
+  )
 }
 
 /// A tool call the model made. `arguments_json` is the argument text exactly
@@ -98,6 +122,13 @@ pub type Message {
   /// The result of the call with `call_id`. Results follow the assistant
   /// turn that made the calls, one per call.
   ToolResult(call_id: String, content: String)
+  /// The result of the call with `call_id` made of content parts, such as
+  /// text and a screenshot. Each provider reads the parts inside the call's
+  /// result: OpenAI as `function_call_output` items, Anthropic as
+  /// `tool_result` blocks, Google as `functionResponse` parts beside a
+  /// response built from the text parts. It pairs with its call exactly as
+  /// `ToolResult` does.
+  ToolResultParts(call_id: String, parts: List(Content))
 }
 
 /// Token counts a provider reported. `output_tokens` counts every generated
@@ -187,6 +218,11 @@ pub fn to_json(message: Message) -> json.Json {
       #("call_id", json.string(call_id)),
       #("content", json.string(content)),
     ]
+    ToolResultParts(call_id, parts) -> [
+      #("role", json.string("tool")),
+      #("call_id", json.string(call_id)),
+      #("parts", json.array(parts, content_to_json)),
+    ]
   }
   json.object([#("format", json.string(message_format)), ..fields])
 }
@@ -201,8 +237,18 @@ pub fn decoder() -> decode.Decoder(Message) {
       decode.field("text", decode.string, fn(t) { decode.success(System(t)) })
     "tool" -> {
       use call_id <- decode.field("call_id", decode.string)
-      use content <- decode.field("content", decode.string)
-      decode.success(ToolResult(call_id, content))
+      use content <- decode.optional_field(
+        "content",
+        None,
+        decode.optional(decode.string),
+      )
+      case content {
+        Some(content) -> decode.success(ToolResult(call_id, content))
+        None ->
+          decode.field("parts", decode.list(content_decoder()), fn(parts) {
+            decode.success(ToolResultParts(call_id, parts))
+          })
+      }
     }
     "user" -> {
       use text <- decode.optional_field(

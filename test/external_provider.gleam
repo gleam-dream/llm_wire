@@ -126,6 +126,12 @@ fn encode_message(
           #("content", json.string(content)),
         ]),
       )
+    message.ToolResultParts(..) ->
+      Error(
+        error.InvalidRequest(error.InvalidProviderData(
+          "Fixture provider carries text tool results only",
+        )),
+      )
   }
 }
 

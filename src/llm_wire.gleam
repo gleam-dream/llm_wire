@@ -76,8 +76,8 @@ import llm_wire/internal/stream_types
 import llm_wire/internal/tool_def
 import llm_wire/limit.{type Limit}
 import llm_wire/message.{
-  type AssistantTurn, type Message, type Progress, type Provider, type ToolCall,
-  type Usage,
+  type AssistantTurn, type Content, type Message, type Progress, type Provider,
+  type ToolCall, type Usage,
 }
 import llm_wire/telemetry
 import llm_wire/thinking
@@ -536,6 +536,43 @@ pub fn assistant(text: String) -> Message {
 /// The result of `call`, for the request after a `NeedsTools` outcome.
 pub fn tool_result(call: ToolCall, content: String) -> Message {
   message.ToolResult(call.id, content)
+}
+
+/// The result of `call` made of content parts, such as a screenshot tool's
+/// text and the image the model should see:
+///
+/// ```gleam
+/// llm_wire.tool_result_parts(call, [
+///   message.TextPart("clicked (412, 230)"),
+///   message.inline_image(mime_type: "image/png", bytes: png),
+/// ])
+/// ```
+///
+/// The parts are sent inside the call's result, never as a separate
+/// message. OpenAI and Anthropic keep their order; Google keeps the order
+/// of the text and the order of the media, but sends the two apart. A
+/// result admits the parts the provider admits in a
+/// user message and refuses the same ones during preparation:
+///
+/// - OpenAI sends text as `input_text`, images as `input_image` (inline or
+///   by URL) and files as `input_file`.
+/// - Anthropic sends `text`, `image` and `document` blocks; a document is
+///   `application/pdf` only, and an image URL is refused. The results of
+///   Anthropic's computer-use and browser-use toolsets take only text and
+///   images; the provider refuses a document there.
+/// - Google joins the text parts with line breaks into the function
+///   response (a JSON object stays an object, other text is wrapped as
+///   `{"output": text}`, empty when there is no text) and sends images and
+///   files as its inline data parts, which Gemini 3 and later read; an image
+///   URL is refused, and the provider refuses a media type it does not take.
+///
+/// The parts are built in `llm_wire/message`: `TextPart`, and
+/// `message.inline_image` and `message.inline_file` from bytes. A result of
+/// text alone is `tool_result`; the same text as one `TextPart` here is a
+/// different message, sent as an array where OpenAI takes a string. A
+/// result with no parts is sent as `tool_result(call, "")`.
+pub fn tool_result_parts(call: ToolCall, parts: List(Content)) -> Message {
+  message.ToolResultParts(call.id, parts)
 }
 
 // --- execution ---------------------------------------------------------------
