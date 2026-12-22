@@ -182,7 +182,10 @@ pub type Failure {
     /// Whether progress, such as text, had streamed before the failure.
     partial_output: Bool,
     provider: Provider,
-    /// The last usage the provider reported, for token accounting.
+    /// The last usage the provider reported, for token accounting. A failure
+    /// can end the response before the final count, so read it as what was
+    /// reported by then, not as the total: Anthropic's first report, for one,
+    /// counts the whole input and almost none of the output.
     usage: Option(Usage),
   )
 }
@@ -739,7 +742,7 @@ fn outcome(
             Completed,
             True,
             provider,
-            usage,
+            last_usage,
           ))
       }
     stream_types.StreamFinished(

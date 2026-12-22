@@ -80,8 +80,12 @@ pub fn terminal(reducer: Reducer) -> Option(adapter.Terminal) {
 /// A failure after a provider-hosted tool started leaves the tool's effect
 /// unknown. Application function calls never do: the application runs them,
 /// and only after the call succeeds.
-fn failed(reducer: Reducer, problem: error.Error) -> adapter.Terminal {
-  adapter.Failed(problem, None, reducer.hosted_tool_observed)
+fn failed(
+  reducer: Reducer,
+  problem: error.Error,
+  usage: Option(message.Usage),
+) -> adapter.Terminal {
+  adapter.Failed(problem, usage, reducer.hosted_tool_observed)
 }
 
 /// The Responses output item types of the tools OpenAI hosts and runs
@@ -932,72 +936,79 @@ type ResponseCompleted {
   ResponseCompleted(id: String, status: String, usage: Option(message.Usage))
 }
 
+fn decode_usage() -> decode.Decoder(message.Usage) {
+  use in_tok <- decode.field("input_tokens", decode.int)
+  use out_tok <- decode.field("output_tokens", decode.int)
+  use tot_tok <- decode.field("total_tokens", decode.int)
+  // Reasoning tokens are part of `output_tokens` (ADR 0020).
+  // The details member may be absent or null.
+  use reasoning <- decode.optional_field(
+    "output_tokens_details",
+    None,
+    decode.optional(decode.optional_field(
+      "reasoning_tokens",
+      None,
+      decode.optional(decode.int),
+      decode.success,
+    )),
+  )
+  // Cached tokens are part of `input_tokens`; OpenAI reports no
+  // cache writes (ADR 0028).
+  use cached <- decode.optional_field(
+    "input_tokens_details",
+    None,
+    decode.optional(decode.optional_field(
+      "cached_tokens",
+      None,
+      decode.optional(decode.int),
+      decode.success,
+    )),
+  )
+  decode.success(message.Usage(
+    input_tokens: in_tok,
+    output_tokens: out_tok,
+    total_tokens: tot_tok,
+    thought_tokens: option.flatten(reasoning),
+    cache_read_tokens: option.flatten(cached),
+    cache_write_tokens: None,
+  ))
+}
+
+/// A negative count makes the report unusable, as on every built-in provider
+/// (ADR 0028).
+fn valid_usage(usage: message.Usage) -> Option(message.Usage) {
+  let counts = [
+    usage.input_tokens,
+    usage.output_tokens,
+    usage.total_tokens,
+    option.unwrap(usage.thought_tokens, 0),
+    option.unwrap(usage.cache_read_tokens, 0),
+  ]
+  case list.all(counts, fn(count) { count >= 0 }) {
+    True -> Some(usage)
+    False -> None
+  }
+}
+
+/// The usage of a failed response. Absent or malformed usage is none, so it
+/// never hides the provider's own error.
+fn failed_usage(data: String) -> Option(message.Usage) {
+  json.parse(data, decode.at(["response", "usage"], decode_usage()))
+  |> option.from_result
+  |> option.then(valid_usage)
+}
+
 fn decode_response_completed() -> decode.Decoder(ResponseCompleted) {
   use id <- decode.subfield(["response", "id"], decode.string)
   use status <- decode.subfield(["response", "status"], decode.string)
   use usage <- decode.optional_field(
     "response",
     None,
-    decode.optional_field(
-      "usage",
-      None,
-      decode.optional({
-        use in_tok <- decode.field("input_tokens", decode.int)
-        use out_tok <- decode.field("output_tokens", decode.int)
-        use tot_tok <- decode.field("total_tokens", decode.int)
-        // Reasoning tokens are part of `output_tokens` (ADR 0020).
-        // The details member may be absent or null.
-        use reasoning <- decode.optional_field(
-          "output_tokens_details",
-          None,
-          decode.optional(decode.optional_field(
-            "reasoning_tokens",
-            None,
-            decode.optional(decode.int),
-            decode.success,
-          )),
-        )
-        // Cached tokens are part of `input_tokens`; OpenAI reports no
-        // cache writes (ADR 0028).
-        use cached <- decode.optional_field(
-          "input_tokens_details",
-          None,
-          decode.optional(decode.optional_field(
-            "cached_tokens",
-            None,
-            decode.optional(decode.int),
-            decode.success,
-          )),
-        )
-        decode.success(message.Usage(
-          input_tokens: in_tok,
-          output_tokens: out_tok,
-          total_tokens: tot_tok,
-          thought_tokens: option.flatten(reasoning),
-          cache_read_tokens: option.flatten(cached),
-          cache_write_tokens: None,
-        ))
-      }),
-      fn(u) { decode.success(u) },
-    ),
+    decode.optional_field("usage", None, decode.optional(decode_usage()), fn(u) {
+      decode.success(u)
+    }),
   )
-  // A negative count makes the report unusable, as on every built-in
-  // provider (ADR 0028).
-  let usage =
-    option.then(usage, fn(usage: message.Usage) {
-      let counts = [
-        usage.input_tokens,
-        usage.output_tokens,
-        usage.total_tokens,
-        option.unwrap(usage.thought_tokens, 0),
-        option.unwrap(usage.cache_read_tokens, 0),
-      ]
-      case list.all(counts, fn(count) { count >= 0 }) {
-        True -> Some(usage)
-        False -> None
-      }
-    })
-  decode.success(ResponseCompleted(id, status, usage))
+  decode.success(ResponseCompleted(id, status, option.then(usage, valid_usage)))
 }
 
 /// `response.incomplete_details.reason` of an incomplete response, such as
@@ -1043,7 +1054,8 @@ fn handle_response_failed(
   data: String,
 ) -> Result(#(Reducer, List(message.Progress)), error.Error) {
   let #(code, reason) = response_error(data)
-  let terminal = failed(reducer, error.Provider(code:, message: reason))
+  let terminal =
+    failed(reducer, error.Provider(code:, message: reason), failed_usage(data))
   Ok(#(Reducer(..reducer, terminal_outcome: Some(terminal)), []))
 }
 
@@ -1117,6 +1129,7 @@ fn handle_response_completed(
                   failed(
                     reducer,
                     error.ContentFiltered(error.InOutput, "content_filter"),
+                    completed.usage,
                   )
                 // `max_messages`, `steered`, and any reason added after
                 // this version: the caller decides what it means.
@@ -1130,7 +1143,11 @@ fn handle_response_completed(
               }
             "failed" -> {
               let #(code, reason) = response_error(data)
-              failed(reducer, error.Provider(code:, message: reason))
+              failed(
+                reducer,
+                error.Provider(code:, message: reason),
+                completed.usage,
+              )
             }
             "cancelled" ->
               failed(
@@ -1139,6 +1156,7 @@ fn handle_response_completed(
                   code: Some("cancelled"),
                   message: "Provider cancelled the response",
                 ),
+                completed.usage,
               )
             other -> {
               failed(
@@ -1147,6 +1165,7 @@ fn handle_response_completed(
                   code: None,
                   message: "Unknown response status: " <> other,
                 ),
+                completed.usage,
               )
             }
           }
@@ -1187,7 +1206,11 @@ fn handle_error_event(
     Error(_) -> Error(error.Protocol("Malformed error event payload"))
     Ok(err) -> {
       let terminal =
-        failed(reducer, error.Provider(code: err.code, message: err.message))
+        failed(
+          reducer,
+          error.Provider(code: err.code, message: err.message),
+          None,
+        )
       Ok(#(Reducer(..reducer, terminal_outcome: Some(terminal)), []))
     }
   }
