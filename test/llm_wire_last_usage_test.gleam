@@ -1,6 +1,6 @@
-//// `Failure.usage` through the public facade: the last usage the provider
-//// reported, whether it arrived as progress before the failure or in the
-//// event that ended the response.
+//// Usage through the public facade: a failure and every other result report
+//// the last usage the provider reported, whether it arrived as progress or in
+//// the event that ended the response.
 
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -17,6 +17,7 @@ import llm_wire/message
 import llm_wire/openai
 import llm_wire/provider
 import llm_wire/testing
+import llm_wire/tool
 
 fn failure_in(
   config: llm_wire.Config,
@@ -145,6 +146,59 @@ pub fn an_earlier_update_stands_when_the_output_is_invalid_test() {
     )
   let assert error.InvalidOutput("not json", _) = failure.error
   assert failure.usage == Some(usage(1000, 500))
+}
+
+// --- Results that are not failures -------------------------------------------
+
+/// The outcome of a provider that reports `usage(1000, 1)` as an update and
+/// then ends the response with `terminal`.
+fn outcome_after_update(
+  terminal: provider.Terminal,
+) -> llm_wire.Outcome(String) {
+  let config =
+    scripted_config([message.UsageUpdate(usage(1000, 1))], terminal)
+    |> llm_wire.with_tool_call_checks(tool.ReportInvalidToolCalls)
+  let assert Ok(prepared) = llm_wire.prepare(config, request())
+  let assert Ok(outcome) =
+    http_test_helpers.run_reply(prepared, testing.events(scripted_events))
+  outcome
+}
+
+pub fn an_earlier_update_stands_on_an_answer_without_usage_test() {
+  let assert llm_wire.Answer(text: "Hi", usage: reported, ..) =
+    outcome_after_update(provider.text("Hi", None))
+  assert reported == Some(usage(1000, 1))
+}
+
+pub fn an_earlier_update_stands_on_needs_tools_without_usage_test() {
+  let call = message.tool_call("call_1", "undeclared", "{}")
+  let assert llm_wire.NeedsTools(usage: reported, ..) =
+    outcome_after_update(provider.tool_calls("", [call], None, None, None))
+  assert reported == Some(usage(1000, 1))
+}
+
+pub fn an_earlier_update_stands_on_output_limited_without_usage_test() {
+  let assert llm_wire.OutputLimited(partial_text: "Hi", usage: reported, ..) =
+    outcome_after_update(provider.output_limited("Hi", [], None))
+  assert reported == Some(usage(1000, 1))
+}
+
+pub fn an_earlier_update_stands_on_refused_without_usage_test() {
+  let assert llm_wire.Refused(reason: "no", usage: reported) =
+    outcome_after_update(provider.refused("no", None))
+  assert reported == Some(usage(1000, 1))
+}
+
+pub fn an_earlier_update_stands_on_unrecognized_stop_without_usage_test() {
+  let assert llm_wire.UnrecognizedStop(reason: "new", usage: reported, ..) =
+    outcome_after_update(provider.unrecognized_stop("new", "Hi", [], None))
+  assert reported == Some(usage(1000, 1))
+}
+
+pub fn usage_in_the_terminal_replaces_an_earlier_update_on_an_answer_test() {
+  let assert llm_wire.Answer(usage: reported, ..) =
+    outcome_after_update(provider.text("Hi", Some(usage(1000, 500))))
+  assert reported == Some(usage(1000, 500))
 }
 
 // --- OpenAI ------------------------------------------------------------------

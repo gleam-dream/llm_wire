@@ -2,6 +2,14 @@
 
 Release notes begin with the first published version ([ADR 0016](docs/adr/0016-record-unpublished-changes-in-adrs-not-a-changelog.md)). Present behavior lives in the design layer, and the reasons for each change live in the ADRs.
 
+## Unreleased
+
+### Fixed
+
+- **A failed call keeps the usage that arrived with the failure.** `Failure.usage` was `None` when the provider reported usage in the event that ended the response, such as OpenAI's `response.failed`, an Anthropic error after `message_start`, a prompt Google blocked, or a custom adapter's `provider.failed(error, usage)`. It also lost an earlier `UsageUpdate` when the output did not decode (`error.InvalidOutput`) ([#60](https://github.com/gleam-dream/llm_wire/pull/60)).
+  - After an Anthropic error that follows `message_start`, the output count is partial: it is what Anthropic had reported by then.
+- **Every other result reports the last usage too.** `Answer`, `NeedsTools`, `OutputLimited`, `Refused` and `UnrecognizedStop` had `usage: None` when a custom adapter sent a `UsageUpdate` and then ended the response without usage. They now report that update. Usage in the ending event still replaces an earlier update. The built-in adapters report the same usage as before.
+
 ## 0.5.1
 
 This release fixes Anthropic tool rounds after earlier content changed. It has no breaking changes.

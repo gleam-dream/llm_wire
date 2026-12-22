@@ -1030,14 +1030,14 @@ fn perform_cleanup(state: State) -> State {
 
 fn terminal_outcome_name(terminal: TerminalOutcome) -> telemetry.Outcome {
   case terminal {
-    stream_types.StreamFinished(stream_types.CompletedText(_), _) ->
+    stream_types.StreamFinished(stream_types.CompletedText(_)) ->
       telemetry.Answered
-    stream_types.StreamFinished(stream_types.Refused(_), _) -> telemetry.Refused
-    stream_types.StreamFinished(stream_types.CompletedToolCalls(..), _) ->
+    stream_types.StreamFinished(stream_types.Refused(_)) -> telemetry.Refused
+    stream_types.StreamFinished(stream_types.CompletedToolCalls(..)) ->
       telemetry.ToolsRequested
-    stream_types.StreamFinished(stream_types.OutputLimited(_, _), _) ->
+    stream_types.StreamFinished(stream_types.OutputLimited(_, _)) ->
       telemetry.OutputLimited
-    stream_types.StreamFinished(stream_types.UnrecognizedStop(..), _) ->
+    stream_types.StreamFinished(stream_types.UnrecognizedStop(..)) ->
       telemetry.UnrecognizedStop
     stream_types.StreamFailed(_, _) -> telemetry.Failed
     stream_types.StreamCancelledLocally(_) -> telemetry.CallCancelled
@@ -1080,15 +1080,12 @@ fn terminal_provider(
 ) -> Result(Option(TerminalOutcome), error.Error) {
   case state.reducer.terminal() {
     None -> Ok(None)
-    Some(adapter.Text(text, usage)) ->
+    Some(adapter.Text(text:, ..)) ->
       call_admission.validate_text(state.limits, text)
       |> result.map(fn(_) {
-        Some(stream_types.StreamFinished(
-          stream_types.CompletedText(text),
-          usage,
-        ))
+        Some(stream_types.StreamFinished(stream_types.CompletedText(text)))
       })
-    Some(adapter.ToolCalls(text, calls, response_id, provider_data, usage)) -> {
+    Some(adapter.ToolCalls(text:, calls:, response_id:, provider_data:, ..)) -> {
       use Nil <- result.try(call_admission.validate_text(state.limits, text))
       use Nil <- result.try(call_admission.validate_metadata(
         state.limits,
@@ -1103,19 +1100,18 @@ fn terminal_provider(
         state.tool_call_checks,
       ))
       Ok(
-        Some(stream_types.StreamFinished(
-          stream_types.CompletedToolCalls(
+        Some(
+          stream_types.StreamFinished(stream_types.CompletedToolCalls(
             text,
             calls,
             response_id,
             provider_data,
             issues,
-          ),
-          usage,
-        )),
+          )),
+        ),
       )
     }
-    Some(adapter.OutputLimited(text, calls, usage)) -> {
+    Some(adapter.OutputLimited(partial_text: text, partial_calls: calls, ..)) -> {
       use Nil <- result.try(call_admission.validate_text(state.limits, text))
       use Nil <- result.try(call_admission.validate_metadata(
         state.limits,
@@ -1125,13 +1121,17 @@ fn terminal_provider(
       ))
       use Nil <- result.try(validate_partial_calls(state.limits, calls))
       Ok(
-        Some(stream_types.StreamFinished(
-          stream_types.OutputLimited(text, calls),
-          usage,
-        )),
+        Some(
+          stream_types.StreamFinished(stream_types.OutputLimited(text, calls)),
+        ),
       )
     }
-    Some(adapter.UnrecognizedStop(reason, text, calls, usage)) -> {
+    Some(adapter.UnrecognizedStop(
+      reason:,
+      partial_text: text,
+      partial_calls: calls,
+      ..,
+    )) -> {
       use Nil <- result.try(call_admission.validate_text(state.limits, reason))
       use Nil <- result.try(call_admission.validate_text(state.limits, text))
       use Nil <- result.try(call_admission.validate_metadata(
@@ -1142,16 +1142,19 @@ fn terminal_provider(
       ))
       use Nil <- result.try(validate_partial_calls(state.limits, calls))
       Ok(
-        Some(stream_types.StreamFinished(
-          stream_types.UnrecognizedStop(reason, text, calls),
-          usage,
-        )),
+        Some(
+          stream_types.StreamFinished(stream_types.UnrecognizedStop(
+            reason,
+            text,
+            calls,
+          )),
+        ),
       )
     }
-    Some(adapter.Refusal(reason, usage)) ->
+    Some(adapter.Refusal(reason:, ..)) ->
       call_admission.validate_text(state.limits, reason)
       |> result.map(fn(_) {
-        Some(stream_types.StreamFinished(stream_types.Refused(reason), usage))
+        Some(stream_types.StreamFinished(stream_types.Refused(reason)))
       })
     // A provider-reported failure completes the response, unless the
     // reducer reported a hosted effect whose outcome it leaves unknown.

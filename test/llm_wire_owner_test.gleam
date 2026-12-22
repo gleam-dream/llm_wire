@@ -61,7 +61,7 @@ pub fn owner_sequential_read_test() {
   >>)
 
   let assert Ok(stream_types.StreamTerminal(
-    stream_types.StreamFinished(outcome, _),
+    stream_types.StreamFinished(outcome),
     _,
   )) = owner.next(stream, Some(1000))
   outcome |> should.equal(stream_types.CompletedText("Hi!"))
@@ -510,7 +510,7 @@ pub fn a_worker_that_never_releases_the_body_meets_the_backstop_test() {
   |> should.equal(Error(stream_types.ReadTimeout))
   // ... until the backstop closes it and delivers the latched outcome.
   let assert Ok(stream_types.StreamTerminal(
-    stream_types.StreamFinished(stream_types.CompletedText("Hi!"), _),
+    stream_types.StreamFinished(stream_types.CompletedText("Hi!")),
     _,
   )) = owner.next(stream, Some(2000))
   let assert Ok(Nil) = process.receive(closes, 100)
@@ -534,7 +534,7 @@ pub fn malformed_bytes_after_the_terminal_in_its_chunk_keep_the_outcome_test() {
   owner.feed_chunk(stream, chunk)
   let assert Ok(stream_types.NextProgress(_)) = owner.next(stream, Some(1000))
   let assert Ok(stream_types.StreamTerminal(
-    stream_types.StreamFinished(stream_types.CompletedText("Hi!"), _),
+    stream_types.StreamFinished(stream_types.CompletedText("Hi!")),
     _,
   )) = owner.next(stream, Some(1000))
 }

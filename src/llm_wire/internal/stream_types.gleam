@@ -46,7 +46,7 @@ pub fn initial_retry_evidence() -> RetryEvidence {
 }
 
 pub type TerminalOutcome {
-  StreamFinished(outcome: Outcome, usage: Option(Usage))
+  StreamFinished(outcome: Outcome)
   StreamFailed(error: Error, retry: RetryEvidence)
   StreamCancelledLocally(retry: RetryEvidence)
 }

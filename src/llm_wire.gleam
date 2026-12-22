@@ -114,6 +114,10 @@ pub type Bound {
 }
 
 /// How a call ended without failing. Read fields by label.
+///
+/// `usage` is the last usage the provider reported for the call: the one in
+/// the event that ended the response or, when that event had none, the last
+/// `UsageUpdate` before it. It is `None` when the provider reported none.
 pub type Outcome(o) {
   /// The final answer. `output` is the text for a plain request, or the
   /// decoded value for a request built with `with_output`.
@@ -733,9 +737,9 @@ fn outcome(
     )
   }
   case terminal {
-    stream_types.StreamFinished(stream_types.CompletedText(text), usage) ->
+    stream_types.StreamFinished(stream_types.CompletedText(text)) ->
       case call.decode(stream, text) {
-        Ok(#(output, text)) -> Ok(Answer(output:, text:, usage:))
+        Ok(#(output, text)) -> Ok(Answer(output:, text:, usage: last_usage))
         Error(#(problem, text)) ->
           Error(Failure(
             error.InvalidOutput(text, problem),
@@ -745,29 +749,27 @@ fn outcome(
             last_usage,
           ))
       }
-    stream_types.StreamFinished(
-      stream_types.CompletedToolCalls(
-        text,
-        calls,
-        response_id,
-        provider_data,
-        issues,
-      ),
-      usage,
-    ) ->
+    stream_types.StreamFinished(stream_types.CompletedToolCalls(
+      text,
+      calls,
+      response_id,
+      provider_data,
+      issues,
+    )) ->
       Ok(NeedsTools(
         turn(text, calls, response_id, provider_data),
         issues,
-        usage,
+        last_usage,
       ))
-    stream_types.StreamFinished(stream_types.OutputLimited(text, calls), usage) ->
-      Ok(OutputLimited(text, calls, usage))
-    stream_types.StreamFinished(stream_types.Refused(reason), usage) ->
-      Ok(Refused(reason, usage))
-    stream_types.StreamFinished(
-      stream_types.UnrecognizedStop(reason, text, calls),
-      usage,
-    ) -> Ok(UnrecognizedStop(reason, text, calls, usage))
+    stream_types.StreamFinished(stream_types.OutputLimited(text, calls)) ->
+      Ok(OutputLimited(text, calls, last_usage))
+    stream_types.StreamFinished(stream_types.Refused(reason)) ->
+      Ok(Refused(reason, last_usage))
+    stream_types.StreamFinished(stream_types.UnrecognizedStop(
+      reason,
+      text,
+      calls,
+    )) -> Ok(UnrecognizedStop(reason, text, calls, last_usage))
     stream_types.StreamFailed(problem, evidence) ->
       Error(Failure(
         problem,
