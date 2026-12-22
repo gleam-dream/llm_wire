@@ -229,6 +229,12 @@
       #when[The caller receives OutputLimited.]
       #then[Its usage shows the tokens generated against the limit and, where the provider reports a thought count, how many of them were thought.]
     ]
+    #behavior(title: "A failure keeps the last reported usage", area: "Provider reduction", level: "interface")[
+      #given[A provider reports usage, as progress or in the event that ends the response, and the call then fails with a provider error, a content filter or a response that fails admission.]
+      #when[The caller receives the failure.]
+      #then[Its usage is the one in the ending event, or the last earlier update when that event has none.]
+      #then[It is what the provider had reported by then, not a final count: after an Anthropic error that follows message_start, the output count is partial.]
+    ]
     #behavior(title: "Anthropic thinking is read as reasoning", area: "Provider reduction", level: "interface")[
       #given[An Anthropic response contains thinking or redacted thinking blocks.]
       #when[The reducer reads them.]
