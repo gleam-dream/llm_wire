@@ -1,10 +1,10 @@
 import gleam/option.{None, Some}
 import gleeunit/should
 import llm_wire/error
+import llm_wire/internal/adapter
 import llm_wire/internal/anthropic
 import llm_wire/internal/limits
 import llm_wire/internal/sse
-import llm_wire/internal/stream_types
 import llm_wire/message
 
 pub fn anthropic_text_stream_test() {
@@ -112,9 +112,9 @@ pub fn anthropic_text_stream_test() {
 
   anthropic.terminal(reducer)
   |> should.equal(
-    Some(stream_types.StreamFinished(
-      outcome: stream_types.CompletedText("Hello Claude!"),
-      usage: Some(message.Usage(
+    Some(adapter.Text(
+      "Hello Claude!",
+      Some(message.Usage(
         input_tokens: 15,
         output_tokens: 10,
         total_tokens: 25,
@@ -208,8 +208,13 @@ pub fn anthropic_tool_use_stream_test() {
     )
   let assert Ok(#(reducer, _)) = anthropic.step(reducer, ev7)
 
-  let assert Some(stream_types.StreamFinished(outcome, usage)) =
-    anthropic.terminal(reducer)
+  let assert Some(adapter.ToolCalls(
+    calls:,
+    response_id:,
+    provider_data: None,
+    usage:,
+    ..,
+  )) = anthropic.terminal(reducer)
   usage
   |> should.equal(
     Some(message.Usage(
@@ -222,22 +227,17 @@ pub fn anthropic_tool_use_stream_test() {
     )),
   )
 
-  case outcome {
-    stream_types.CompletedToolCalls(_text, calls, response_id, []) -> {
-      response_id |> should.equal(Some("msg_2"))
-      calls
-      |> should.equal([
-        message.ToolCall(
-          id: expected_call_id,
-          name: expected_tool_name,
-          arguments_json: "{\"symbol\": \"AAPL\"}",
-          provider_id: Some("toolu_123"),
-          provider_state: None,
-        ),
-      ])
-    }
-    _ -> panic as "expected CompletedToolCalls"
-  }
+  response_id |> should.equal(Some("msg_2"))
+  calls
+  |> should.equal([
+    message.ToolCall(
+      id: expected_call_id,
+      name: expected_tool_name,
+      arguments_json: "{\"symbol\": \"AAPL\"}",
+      provider_id: Some("toolu_123"),
+      provider_state: None,
+    ),
+  ])
 }
 
 pub fn anthropic_server_tool_test() {
@@ -342,12 +342,11 @@ pub fn anthropic_max_tokens_test() {
     )
   let assert Ok(#(reducer, _)) = anthropic.step(reducer, ev5)
 
-  let assert Some(stream_types.StreamFinished(outcome, _)) =
-    anthropic.terminal(reducer)
-  outcome
-  |> should.equal(
-    stream_types.OutputLimited(partial_text: "Cut off...", partial_calls: []),
-  )
+  let assert Some(adapter.OutputLimited(
+    partial_text: "Cut off...",
+    partial_calls: [],
+    ..,
+  )) = anthropic.terminal(reducer)
 }
 
 pub fn anthropic_cumulative_usage_replacement_test() {
@@ -417,16 +416,13 @@ pub fn anthropic_error_test() {
   let assert Ok(#(reducer, _)) = anthropic.step(reducer, ev)
   anthropic.terminal(reducer)
   |> should.equal(
-    Some(stream_types.StreamFailed(
-      error: error.Provider(
+    Some(adapter.Failed(
+      error.Provider(
         code: Some("overloaded_error"),
         message: "Service is temporarily overloaded",
       ),
-      retry: stream_types.RetryEvidence(
-        classification: stream_types.RequestMayHaveReachedProvider,
-        response_bytes_observed: True,
-        semantic_progress_observed: False,
-      ),
+      usage: None,
+      effect_unknown: False,
     )),
   )
 }
@@ -475,7 +471,7 @@ pub fn anthropic_refusal_stop_is_content_filtered_test() {
       retry: None,
     )
   let assert Ok(#(reducer, _)) = anthropic.step(reducer, message_stop)
-  let assert Some(stream_types.StreamFailed(error: problem, ..)) =
+  let assert Some(adapter.Failed(error: problem, ..)) =
     anthropic.terminal(reducer)
   problem |> should.equal(error.ContentFiltered(error.InOutput, "refusal"))
 }
@@ -515,9 +511,10 @@ pub fn anthropic_successful_hosted_effect_remains_effect_unknown_test() {
     )
   let assert Ok(#(reducer, _)) = anthropic.step(reducer, message_stop)
   case anthropic.terminal(reducer) {
-    Some(stream_types.StreamFailed(
+    Some(adapter.Failed(
       error.Provider(Some("pause_turn"), _),
-      stream_types.RetryEvidence(classification: stream_types.EffectUnknown, ..),
+      _,
+      effect_unknown: True,
     )) -> should.be_true(True)
     _ -> should.fail()
   }

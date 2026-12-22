@@ -4,6 +4,7 @@ import gleeunit/should
 import http_test_helpers
 import llm_wire
 import llm_wire/error
+import llm_wire/internal/adapter
 import llm_wire/internal/anthropic
 import llm_wire/internal/config
 import llm_wire/internal/limits
@@ -163,9 +164,9 @@ pub fn finding_8_anthropic_hosted_effect_is_unknown_after_failure_test() {
         "{\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"failure\"}}",
       ),
     )
-  let assert Some(stream_types.StreamFailed(_, evidence)) =
+  let assert Some(adapter.Failed(effect_unknown: True, ..)) =
     anthropic.terminal(reducer)
-  evidence.classification |> should.equal(stream_types.EffectUnknown)
+  Nil
 }
 
 fn idle_transport() -> owner.TransportPort {

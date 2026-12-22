@@ -3,10 +3,10 @@ import gleam/string
 import gleeunit/should
 import llm_wire
 import llm_wire/google as google_options
+import llm_wire/internal/adapter
 import llm_wire/internal/google
 import llm_wire/internal/limits
 import llm_wire/internal/sse
-import llm_wire/internal/stream_types
 import llm_wire/message
 import llm_wire/openai
 
@@ -168,10 +168,8 @@ pub fn local_google_provider_state_reducer_test() {
     )
   let assert Ok(#(reducer, _)) = google.step(reducer, event)
   case google.terminal(reducer) {
-    Some(stream_types.StreamFinished(
-      stream_types.CompletedToolCallsWithData(_, [call], _, _, []),
-      _,
-    )) -> call.provider_state |> should.equal(Some("sig_123"))
+    Some(adapter.ToolCalls(calls: [call], provider_data: Some(_), ..)) ->
+      call.provider_state |> should.equal(Some("sig_123"))
     _ -> should.fail()
   }
 }

@@ -9,12 +9,12 @@ import http_test_helpers
 import llm_wire
 import llm_wire/anthropic as anthropic_options
 import llm_wire/google as google_options
+import llm_wire/internal/adapter
 import llm_wire/internal/anthropic
 import llm_wire/internal/google
 import llm_wire/internal/limits
 import llm_wire/internal/openai
 import llm_wire/internal/sse
-import llm_wire/internal/stream_types
 import llm_wire/message
 import llm_wire/openai as openai_options
 import llm_wire/testing
@@ -68,7 +68,7 @@ fn anthropic_usage(start_usage: String, delta_usage: String) {
       let assert Ok(#(reducer, progress)) = anthropic.step(reducer, event)
       #(reducer, list.append(seen, progress))
     })
-  let assert Some(stream_types.StreamFinished(usage: Some(final), ..)) =
+  let assert Some(adapter.Text(usage: Some(final), ..)) =
     anthropic.terminal(reducer)
   #(progress, final)
 }
@@ -123,8 +123,7 @@ fn anthropic_events(
       let assert Ok(#(reducer, progress)) = anthropic.step(reducer, event)
       #(reducer, list.append(seen, progress))
     })
-  let assert Some(stream_types.StreamFinished(usage: final, ..)) =
-    anthropic.terminal(reducer)
+  let assert Some(adapter.Text(usage: final, ..)) = anthropic.terminal(reducer)
   #(progress, final)
 }
 

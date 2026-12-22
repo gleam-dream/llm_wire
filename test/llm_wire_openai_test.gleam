@@ -5,10 +5,10 @@ import gleam/result
 import gleam/string
 import gleeunit/should
 import llm_wire/error
+import llm_wire/internal/adapter
 import llm_wire/internal/limits
 import llm_wire/internal/openai
 import llm_wire/internal/sse
-import llm_wire/internal/stream_types
 import llm_wire/message
 
 fn event(name: String, data: String) -> sse.ServerSentEvent {
@@ -54,12 +54,7 @@ pub fn openai_refusal_delta_is_reduced_and_terminally_refused_test() {
       ),
     )
   openai.terminal(reducer)
-  |> should.equal(
-    Some(stream_types.StreamFinished(
-      outcome: stream_types.Refused("I cannot help with that."),
-      usage: None,
-    )),
-  )
+  |> should.equal(Some(adapter.Refusal("I cannot help with that.", None)))
 }
 
 pub fn openai_reasoning_summary_delta_is_routed_and_completed_test() {
@@ -101,12 +96,7 @@ pub fn openai_reasoning_summary_delta_is_routed_and_completed_test() {
       ),
     )
   openai.terminal(reducer)
-  |> should.equal(
-    Some(stream_types.StreamFinished(
-      outcome: stream_types.CompletedText(""),
-      usage: None,
-    )),
-  )
+  |> should.equal(Some(adapter.Text("", None)))
 }
 
 pub fn openai_incomplete_reasoning_item_cannot_complete_response_test() {
@@ -269,9 +259,9 @@ pub fn openai_text_stream_test() {
 
   openai.terminal(reducer)
   |> should.equal(
-    Some(stream_types.StreamFinished(
-      outcome: stream_types.CompletedText("Hello world!"),
-      usage: Some(message.Usage(
+    Some(adapter.Text(
+      "Hello world!",
+      Some(message.Usage(
         input_tokens: 10,
         output_tokens: 5,
         total_tokens: 15,
@@ -371,31 +361,30 @@ pub fn openai_interleaved_tool_calls_test() {
     )
   let assert Ok(#(reducer, _)) = openai.step(reducer, ev7)
 
-  let assert Some(stream_types.StreamFinished(outcome, _)) =
-    openai.terminal(reducer)
-  case outcome {
-    stream_types.CompletedToolCalls(_text, calls, response_id, []) -> {
-      response_id |> should.equal(Some("resp_1"))
-      calls
-      |> should.equal([
-        message.ToolCall(
-          id: expected_call_id1,
-          name: expected_tool_name,
-          arguments_json: "{\"city\": \"Tokyo\"}",
-          provider_id: Some("call_weather_1"),
-          provider_state: None,
-        ),
-        message.ToolCall(
-          id: expected_call_id2,
-          name: expected_tool_name,
-          arguments_json: "{\"city\": \"Paris\"}",
-          provider_id: Some("call_weather_2"),
-          provider_state: None,
-        ),
-      ])
-    }
-    _ -> panic as "expected CompletedToolCalls"
-  }
+  let assert Some(adapter.ToolCalls(
+    calls:,
+    response_id:,
+    provider_data: None,
+    ..,
+  )) = openai.terminal(reducer)
+  response_id |> should.equal(Some("resp_1"))
+  calls
+  |> should.equal([
+    message.ToolCall(
+      id: expected_call_id1,
+      name: expected_tool_name,
+      arguments_json: "{\"city\": \"Tokyo\"}",
+      provider_id: Some("call_weather_1"),
+      provider_state: None,
+    ),
+    message.ToolCall(
+      id: expected_call_id2,
+      name: expected_tool_name,
+      arguments_json: "{\"city\": \"Paris\"}",
+      provider_id: Some("call_weather_2"),
+      provider_state: None,
+    ),
+  ])
 }
 
 pub fn openai_provider_cancellation_is_not_attributed_to_local_owner_test() {
@@ -409,7 +398,7 @@ pub fn openai_provider_cancellation_is_not_attributed_to_local_owner_test() {
     )
   let assert Ok(#(reducer, _)) = openai.step(reducer, completed)
   case openai.terminal(reducer) {
-    Some(stream_types.StreamFailed(error.Provider(Some("cancelled"), _), _)) ->
+    Some(adapter.Failed(error: error.Provider(Some("cancelled"), _), ..)) ->
       should.be_true(True)
     _ -> should.fail()
   }
@@ -427,16 +416,10 @@ pub fn openai_provider_error_test() {
   let assert Ok(#(reducer, _)) = openai.step(reducer, ev)
   openai.terminal(reducer)
   |> should.equal(
-    Some(stream_types.StreamFailed(
-      error: error.Provider(
-        code: Some("rate_limit"),
-        message: "Too many requests",
-      ),
-      retry: stream_types.RetryEvidence(
-        classification: stream_types.RequestMayHaveReachedProvider,
-        response_bytes_observed: True,
-        semantic_progress_observed: False,
-      ),
+    Some(adapter.Failed(
+      error.Provider(code: Some("rate_limit"), message: "Too many requests"),
+      usage: None,
+      effect_unknown: False,
     )),
   )
 }
@@ -528,10 +511,8 @@ fn run_events(
 }
 
 fn completed_calls(reducer: openai.Reducer) -> List(message.ToolCall) {
-  let assert Some(stream_types.StreamFinished(
-    stream_types.CompletedToolCalls(_, calls, _, []),
-    _,
-  )) = openai.terminal(reducer)
+  let assert Some(adapter.ToolCalls(calls:, provider_data: None, ..)) =
+    openai.terminal(reducer)
   calls
 }
 

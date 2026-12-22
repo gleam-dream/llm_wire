@@ -1034,11 +1034,8 @@ fn terminal_outcome_name(terminal: TerminalOutcome) -> telemetry.Outcome {
     stream_types.StreamFinished(stream_types.CompletedText(_), _) ->
       telemetry.Answered
     stream_types.StreamFinished(stream_types.Refused(_), _) -> telemetry.Refused
-    stream_types.StreamFinished(stream_types.CompletedToolCalls(..), _)
-    | stream_types.StreamFinished(
-        stream_types.CompletedToolCallsWithData(..),
-        _,
-      ) -> telemetry.ToolsRequested
+    stream_types.StreamFinished(stream_types.CompletedToolCalls(..), _) ->
+      telemetry.ToolsRequested
     stream_types.StreamFinished(stream_types.OutputLimited(_, _), _) ->
       telemetry.OutputLimited
     stream_types.StreamFinished(stream_types.UnrecognizedStop(..), _) ->
@@ -1096,24 +1093,16 @@ fn terminal_provider(
         state.tool_call_checks,
       ))
       Ok(
-        Some(case provider_data {
-          None ->
-            stream_types.StreamFinished(
-              stream_types.CompletedToolCalls(text, calls, response_id, issues),
-              usage,
-            )
-          Some(value) ->
-            stream_types.StreamFinished(
-              stream_types.CompletedToolCallsWithData(
-                text,
-                calls,
-                response_id,
-                value,
-                issues,
-              ),
-              usage,
-            )
-        }),
+        Some(stream_types.StreamFinished(
+          stream_types.CompletedToolCalls(
+            text,
+            calls,
+            response_id,
+            provider_data,
+            issues,
+          ),
+          usage,
+        )),
       )
     }
     Some(adapter.OutputLimited(text, calls, usage)) -> {
