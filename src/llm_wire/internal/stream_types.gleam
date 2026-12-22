@@ -3,27 +3,20 @@ import llm_wire/error.{type Error}
 import llm_wire/message.{type Progress, type ToolCall, type Usage}
 import llm_wire/tool.{type ToolCallIssue}
 
-/// Reducer outcomes, converted to public outcomes at the facade.
+/// Admitted outcomes, converted to public outcomes at the facade.
 pub type Outcome {
   CompletedText(text: String)
   Refused(reason: String)
-  /// `issues` is filled only by the runtime's terminal admission; a reducer
-  /// reports none.
+  /// `issues` is what the runtime's terminal admission found in the calls.
   CompletedToolCalls(
     text: String,
     calls: List(ToolCall),
     response_id: Option(String),
-    issues: List(ToolCallIssue),
-  )
-  CompletedToolCallsWithData(
-    text: String,
-    calls: List(ToolCall),
-    response_id: Option(String),
-    provider_data: String,
+    provider_data: Option(String),
     issues: List(ToolCallIssue),
   )
   OutputLimited(partial_text: String, partial_calls: List(ToolCall))
-  /// The provider ended with a stop reason the reducer does not know.
+  /// The provider ended with a stop reason the adapter does not know.
   UnrecognizedStop(
     reason: String,
     partial_text: String,

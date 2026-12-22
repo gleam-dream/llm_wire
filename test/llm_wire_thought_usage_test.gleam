@@ -8,12 +8,12 @@ import http_test_helpers
 import llm_wire
 import llm_wire/anthropic as anthropic_options
 import llm_wire/google as google_options
+import llm_wire/internal/adapter
 import llm_wire/internal/anthropic
 import llm_wire/internal/google
 import llm_wire/internal/limits
 import llm_wire/internal/openai
 import llm_wire/internal/sse
-import llm_wire/internal/stream_types
 import llm_wire/message
 import llm_wire/openai as openai_options
 import llm_wire/testing
@@ -52,10 +52,8 @@ pub fn google_output_counts_thoughts_and_reports_them_apart_test() {
     )
   let expected = usage(10, 1020, 1030, Some(979))
   list.contains(progress, message.UsageUpdate(expected)) |> should.be_true
-  let assert Some(stream_types.StreamFinished(
-    outcome: stream_types.OutputLimited(_, _),
-    usage: Some(reported),
-  )) = google.terminal(reducer)
+  let assert Some(adapter.OutputLimited(_, _, Some(reported))) =
+    google.terminal(reducer)
   reported |> should.equal(expected)
 }
 
@@ -70,10 +68,8 @@ pub fn google_reads_an_absent_candidate_count_as_zero_test() {
         "{\"candidates\":[{\"finishReason\":\"MAX_TOKENS\",\"content\":{\"role\":\"model\"}}],\"usageMetadata\":{\"promptTokenCount\":10,\"thoughtsTokenCount\":1024,\"totalTokenCount\":1034}}",
       ),
     )
-  let assert Some(stream_types.StreamFinished(
-    outcome: stream_types.OutputLimited("", []),
-    usage: Some(reported),
-  )) = google.terminal(reducer)
+  let assert Some(adapter.OutputLimited("", [], Some(reported))) =
+    google.terminal(reducer)
   reported |> should.equal(usage(10, 1024, 1034, Some(1024)))
 }
 
@@ -192,10 +188,7 @@ pub fn anthropic_thinking_is_reasoning_and_not_answer_text_test() {
   list.contains(progress, message.TextDelta("2", "Paris.")) |> should.be_true
   anthropic.terminal(reducer)
   |> should.equal(
-    Some(stream_types.StreamFinished(
-      outcome: stream_types.CompletedText("Paris."),
-      usage: Some(usage(15, 40, 55, Some(36))),
-    )),
+    Some(adapter.Text("Paris.", Some(usage(15, 40, 55, Some(36))))),
   )
 }
 

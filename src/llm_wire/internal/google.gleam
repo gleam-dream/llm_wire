@@ -10,10 +10,10 @@ import gleam/result
 import gleam/string
 import gleam/time/duration.{type Duration}
 import llm_wire/error
+import llm_wire/internal/adapter
 import llm_wire/internal/ids
 import llm_wire/internal/limits
 import llm_wire/internal/sse
-import llm_wire/internal/stream_types
 import llm_wire/limit
 import llm_wire/message
 
@@ -26,9 +26,7 @@ pub opaque type Reducer {
     seen_call_ids: List(String),
     total_text_bytes: Int,
     total_argument_bytes: Int,
-    response_bytes_observed: Bool,
-    semantic_progress_observed: Bool,
-    terminal_outcome: Option(stream_types.TerminalOutcome),
+    terminal_outcome: Option(adapter.Terminal),
     response_id: Option(String),
     usage: Option(message.Usage),
     provider_parts: List(String),
@@ -54,8 +52,6 @@ pub fn new(limits: limits.Limits) -> Reducer {
     seen_call_ids: [],
     total_text_bytes: 0,
     total_argument_bytes: 0,
-    response_bytes_observed: False,
-    semantic_progress_observed: False,
     terminal_outcome: None,
     response_id: None,
     usage: None,
@@ -63,22 +59,15 @@ pub fn new(limits: limits.Limits) -> Reducer {
   )
 }
 
-pub fn terminal(reducer: Reducer) -> Option(stream_types.TerminalOutcome) {
+pub fn terminal(reducer: Reducer) -> Option(adapter.Terminal) {
   reducer.terminal_outcome
 }
 
 /// The Gemini reducer recognises no provider-hosted tool, and application
 /// function calls run only in the application, so a failure it reports never
 /// leaves a hosted effect unknown.
-pub fn retry_evidence(
-  reducer: Reducer,
-  classification: stream_types.RetryClassification,
-) -> stream_types.RetryEvidence {
-  stream_types.RetryEvidence(
-    classification: classification,
-    response_bytes_observed: reducer.response_bytes_observed,
-    semantic_progress_observed: reducer.semantic_progress_observed,
-  )
+fn failed(problem: error.Error) -> adapter.Terminal {
+  adapter.Failed(problem, None, False)
 }
 
 pub fn step(
@@ -88,11 +77,10 @@ pub fn step(
   case reducer.terminal_outcome {
     Some(_) -> Error(error.Protocol("Event received after stream terminal"))
     None -> {
-      let with_bytes = Reducer(..reducer, response_bytes_observed: True)
       let data = string.trim(event.data)
       case data {
-        "" -> Ok(#(with_bytes, []))
-        _ -> handle_json_chunk(with_bytes, data)
+        "" -> Ok(#(reducer, []))
+        _ -> handle_json_chunk(reducer, data)
       }
     }
   }
@@ -123,10 +111,7 @@ fn process_google_payload(
         get_field(error_obj, "status")
         |> result.try(get_string)
         |> option.from_result
-      let evidence =
-        retry_evidence(reducer, stream_types.RequestMayHaveReachedProvider)
-      let outcome =
-        stream_types.StreamFailed(error.Provider(status, message), evidence)
+      let outcome = failed(error.Provider(status, message))
       Ok(#(Reducer(..reducer, terminal_outcome: Some(outcome)), []))
     }
     Error(Nil) -> {
@@ -136,13 +121,7 @@ fn process_google_payload(
           case get_field(feedback, "blockReason") |> result.try(get_string) {
             Ok(reason) -> {
               let outcome =
-                stream_types.StreamFailed(
-                  error.ContentFiltered(error.InPrompt, reason),
-                  retry_evidence(
-                    reducer,
-                    stream_types.RequestMayHaveReachedProvider,
-                  ),
-                )
+                failed(error.ContentFiltered(error.InPrompt, reason))
               Ok(#(Reducer(..reducer, terminal_outcome: Some(outcome)), []))
             }
             Error(Nil) -> process_candidates(reducer, payload)
@@ -383,7 +362,6 @@ fn process_part_without_thought_signature(
                   ..reducer,
                   text_buffer: reducer.text_buffer <> text,
                   total_text_bytes: new_total,
-                  semantic_progress_observed: True,
                 )
               Ok(#(updated, [message.TextDelta(block_id: "0", text: text)]))
             }
@@ -482,7 +460,6 @@ fn process_function_call(
                       tool_order: updated_order,
                       seen_call_ids: updated_seen,
                       total_argument_bytes: new_total_args,
-                      semantic_progress_observed: True,
                     )
                   // Arguments arrive whole; report them as progress, never as
                   // an executable call before the terminal admission.
@@ -503,30 +480,23 @@ fn apply_finish_reason(
   reducer: Reducer,
   reason: String,
 ) -> Result(Reducer, error.Error) {
-  let evidence =
-    retry_evidence(reducer, stream_types.RequestMayHaveReachedProvider)
   case reason {
     "STOP" -> {
       case reducer.tool_order {
         [] -> {
-          let outcome =
-            stream_types.StreamFinished(
-              stream_types.CompletedText(reducer.text_buffer),
-              reducer.usage,
-            )
+          let outcome = adapter.Text(reducer.text_buffer, reducer.usage)
           Ok(Reducer(..reducer, terminal_outcome: Some(outcome)))
         }
         _ -> {
           use calls <- result.try(build_tool_calls(reducer))
           let outcome =
-            stream_types.StreamFinished(
-              stream_types.CompletedToolCallsWithData(
-                reducer.text_buffer,
-                calls,
-                reducer.response_id,
+            adapter.ToolCalls(
+              reducer.text_buffer,
+              calls,
+              reducer.response_id,
+              Some(
                 json.array(list.reverse(reducer.provider_parts), json.string)
-                  |> json.to_string,
-                [],
+                |> json.to_string,
               ),
               reducer.usage,
             )
@@ -539,10 +509,7 @@ fn apply_finish_reason(
     "MAX_TOKENS" | "CONTINUATION" -> {
       let calls = build_unvalidated_tool_calls(reducer)
       let outcome =
-        stream_types.StreamFinished(
-          stream_types.OutputLimited(reducer.text_buffer, calls),
-          reducer.usage,
-        )
+        adapter.OutputLimited(reducer.text_buffer, calls, reducer.usage)
       Ok(Reducer(..reducer, terminal_outcome: Some(outcome)))
     }
     // The safety, recitation, blocklist, sensitive-data and escalation
@@ -556,11 +523,7 @@ fn apply_finish_reason(
     | "IMAGE_PROHIBITED_CONTENT"
     | "IMAGE_RECITATION"
     | "ESCALATION" -> {
-      let outcome =
-        stream_types.StreamFailed(
-          error.ContentFiltered(error.InOutput, reason),
-          evidence,
-        )
+      let outcome = failed(error.ContentFiltered(error.InOutput, reason))
       Ok(Reducer(..reducer, terminal_outcome: Some(outcome)))
     }
     // Faults the provider names: a malformed or unexpected function call,
@@ -577,13 +540,10 @@ fn apply_finish_reason(
     | "IMAGE_OTHER"
     | "PUP_LIMITED_DISABLED" -> {
       let outcome =
-        stream_types.StreamFailed(
-          error.Provider(
-            Some(reason),
-            "Google generation stopped with reason: " <> reason,
-          ),
-          evidence,
-        )
+        failed(error.Provider(
+          Some(reason),
+          "Google generation stopped with reason: " <> reason,
+        ))
       Ok(Reducer(..reducer, terminal_outcome: Some(outcome)))
     }
     // `OTHER` is Gemini's own unknown reason, and any other value was added
@@ -591,8 +551,10 @@ fn apply_finish_reason(
     other -> {
       let calls = build_unvalidated_tool_calls(reducer)
       let outcome =
-        stream_types.StreamFinished(
-          stream_types.UnrecognizedStop(other, reducer.text_buffer, calls),
+        adapter.UnrecognizedStop(
+          other,
+          reducer.text_buffer,
+          calls,
           reducer.usage,
         )
       Ok(Reducer(..reducer, terminal_outcome: Some(outcome)))

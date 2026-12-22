@@ -10,12 +10,12 @@ import http_test_helpers
 import llm_wire
 import llm_wire/anthropic as anthropic_options
 import llm_wire/google as google_options
+import llm_wire/internal/adapter
 import llm_wire/internal/anthropic
 import llm_wire/internal/google
 import llm_wire/internal/limits
 import llm_wire/internal/openai
 import llm_wire/internal/sse
-import llm_wire/internal/stream_types
 import llm_wire/message
 import llm_wire/openai as openai_options
 import llm_wire/testing
@@ -44,9 +44,7 @@ fn openai_interaction_splits() {
         })
       })
     openai.terminal(reducer)
-    |> should.equal(
-      Some(stream_types.StreamFinished(stream_types.CompletedText("oé🦊"), None)),
-    )
+    |> should.equal(Some(adapter.Text("oé🦊", None)))
   })
 }
 
@@ -71,10 +69,7 @@ fn anthropic_interaction_splits() {
       })
     anthropic.terminal(reducer)
     |> should.equal(
-      Some(stream_types.StreamFinished(
-        stream_types.CompletedText("oé🦊"),
-        Some(message.Usage(1, 1, 2, None, None, None)),
-      )),
+      Some(adapter.Text("oé🦊", Some(message.Usage(1, 1, 2, None, None, None)))),
     )
   })
 }
@@ -95,9 +90,7 @@ fn google_interaction_splits() {
         })
       })
     google.terminal(reducer)
-    |> should.equal(
-      Some(stream_types.StreamFinished(stream_types.CompletedText("oé🦊"), None)),
-    )
+    |> should.equal(Some(adapter.Text("oé🦊", None)))
   })
 }
 

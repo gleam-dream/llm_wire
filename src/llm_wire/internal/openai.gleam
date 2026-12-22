@@ -9,10 +9,10 @@ import gleam/result
 import gleam/set.{type Set}
 import gleam/string
 import llm_wire/error
+import llm_wire/internal/adapter
 import llm_wire/internal/ids
 import llm_wire/internal/limits
 import llm_wire/internal/sse
-import llm_wire/internal/stream_types
 import llm_wire/limit
 import llm_wire/message
 
@@ -41,9 +41,7 @@ pub opaque type Reducer {
     active_blocks_count: Int,
     total_text_bytes: Int,
     total_argument_bytes: Int,
-    response_bytes_observed: Bool,
-    semantic_progress_observed: Bool,
-    terminal_outcome: Option(stream_types.TerminalOutcome),
+    terminal_outcome: Option(adapter.Terminal),
   )
 }
 
@@ -71,32 +69,19 @@ pub fn new(limits: limits.Limits) -> Reducer {
     active_blocks_count: 0,
     total_text_bytes: 0,
     total_argument_bytes: 0,
-    response_bytes_observed: False,
-    semantic_progress_observed: False,
     terminal_outcome: None,
   )
 }
 
-pub fn terminal(reducer: Reducer) -> Option(stream_types.TerminalOutcome) {
+pub fn terminal(reducer: Reducer) -> Option(adapter.Terminal) {
   reducer.terminal_outcome
 }
 
 /// A failure after a provider-hosted tool started leaves the tool's effect
 /// unknown. Application function calls never do: the application runs them,
 /// and only after the call succeeds.
-pub fn retry_evidence(
-  reducer: Reducer,
-  fallback_classification: stream_types.RetryClassification,
-) -> stream_types.RetryEvidence {
-  let classification = case reducer.hosted_tool_observed {
-    True -> stream_types.EffectUnknown
-    False -> fallback_classification
-  }
-  stream_types.RetryEvidence(
-    classification: classification,
-    response_bytes_observed: reducer.response_bytes_observed,
-    semantic_progress_observed: reducer.semantic_progress_observed,
-  )
+fn failed(reducer: Reducer, problem: error.Error) -> adapter.Terminal {
+  adapter.Failed(problem, None, reducer.hosted_tool_observed)
 }
 
 /// The Responses output item types of the tools OpenAI hosts and runs
@@ -120,55 +105,53 @@ pub fn step(
   case reducer.terminal_outcome {
     Some(_) -> Error(error.Protocol("Event received after stream terminal"))
     None -> {
-      let with_bytes = Reducer(..reducer, response_bytes_observed: True)
       case event.event {
-        Some("response.created") -> Ok(#(with_bytes, []))
+        Some("response.created") -> Ok(#(reducer, []))
 
         Some("response.output_item.added") ->
-          handle_output_item_added(with_bytes, event.data)
+          handle_output_item_added(reducer, event.data)
 
         Some("response.output_text.delta") | Some("response.text.delta") ->
-          handle_output_text_delta(with_bytes, event.data)
+          handle_output_text_delta(reducer, event.data)
 
         Some("response.refusal.delta") ->
-          handle_refusal_delta(with_bytes, event.data)
+          handle_refusal_delta(reducer, event.data)
 
         Some("response.reasoning_summary_text.delta") ->
-          handle_reasoning_delta(with_bytes, event.data)
+          handle_reasoning_delta(reducer, event.data)
 
         Some("response.function_call_arguments.delta") ->
-          handle_function_arguments_delta(with_bytes, event.data)
+          handle_function_arguments_delta(reducer, event.data)
 
         Some("response.function_call_arguments.done") ->
-          handle_function_arguments_done(with_bytes, event.data)
+          handle_function_arguments_done(reducer, event.data)
 
         Some("response.output_item.done") ->
-          handle_output_item_done(with_bytes, event.data)
+          handle_output_item_done(reducer, event.data)
 
         // `response.incomplete` carries the same response object with
         // status "incomplete"; `incomplete_details.reason` says whether the
         // output limit or the content filter ended it.
         Some("response.completed") | Some("response.incomplete") ->
-          handle_response_completed(with_bytes, event.data)
+          handle_response_completed(reducer, event.data)
 
-        Some("response.failed") ->
-          handle_response_failed(with_bytes, event.data)
+        Some("response.failed") -> handle_response_failed(reducer, event.data)
 
-        Some("error") -> handle_error_event(with_bytes, event.data)
+        Some("error") -> handle_error_event(reducer, event.data)
 
         Some(other_event) -> {
           let event_bytes =
             bit_array.byte_size(bit_array.from_string(other_event))
-          case event_bytes > with_bytes.limits.extension_bytes_limit {
+          case event_bytes > reducer.limits.extension_bytes_limit {
             True ->
               Error(error.LimitExceeded(
                 limit.ExtensionBytes,
-                with_bytes.limits.extension_bytes_limit,
+                reducer.limits.extension_bytes_limit,
                 event_bytes,
               ))
             False ->
               Ok(
-                #(with_bytes, [
+                #(reducer, [
                   message.UnrecognizedEvent(
                     provider: "openai",
                     name: other_event,
@@ -181,10 +164,10 @@ pub fn step(
         None -> {
           // Check for data: [DONE]
           case string.trim(event.data) {
-            "[DONE]" -> Ok(#(with_bytes, []))
+            "[DONE]" -> Ok(#(reducer, []))
             _ ->
               Ok(
-                #(with_bytes, [
+                #(reducer, [
                   message.UnrecognizedEvent(
                     provider: "openai",
                     name: "data_only",
@@ -521,7 +504,6 @@ fn handle_text_delta(
                     ..reducer,
                     text_buffers: updated_buffers,
                     total_text_bytes: total_bytes,
-                    semantic_progress_observed: True,
                   ),
                   [message.TextDelta(block_id: item_id, text: delta)],
                 ),
@@ -603,7 +585,6 @@ fn handle_refusal_delta(
                                 refusal_buffers: updated_buffers,
                                 refusal_order: updated_order,
                                 total_text_bytes: total_bytes,
-                                semantic_progress_observed: True,
                               ),
                               [
                                 message.RefusalDelta(
@@ -681,7 +662,6 @@ fn handle_reasoning_delta(
                                 ..reducer,
                                 reasoning_buffers: updated_buffers,
                                 total_text_bytes: total_bytes,
-                                semantic_progress_observed: True,
                               ),
                               [
                                 message.ReasoningDelta(
@@ -795,7 +775,6 @@ fn add_arguments(
                   updated_tool,
                 ),
                 total_argument_bytes: total_bytes,
-                semantic_progress_observed: True,
               ),
               case delta {
                 "" -> []
@@ -911,16 +890,7 @@ fn handle_output_item_done(
                   let updated_tool = ToolBuffer(..tool, is_done: True)
                   let updated_buffers =
                     dict.insert(reducer.tool_buffers, item_id, updated_tool)
-                  Ok(
-                    #(
-                      Reducer(
-                        ..reducer,
-                        tool_buffers: updated_buffers,
-                        semantic_progress_observed: True,
-                      ),
-                      [],
-                    ),
-                  )
+                  Ok(#(Reducer(..reducer, tool_buffers: updated_buffers), []))
                 }
               }
             }
@@ -1073,11 +1043,7 @@ fn handle_response_failed(
   data: String,
 ) -> Result(#(Reducer, List(message.Progress)), error.Error) {
   let #(code, reason) = response_error(data)
-  let terminal =
-    stream_types.StreamFailed(
-      error: error.Provider(code:, message: reason),
-      retry: retry_evidence(reducer, stream_types.RequestMayHaveReachedProvider),
-    )
+  let terminal = failed(reducer, error.Provider(code:, message: reason))
   Ok(#(Reducer(..reducer, terminal_outcome: Some(terminal)), []))
 }
 
@@ -1128,76 +1094,59 @@ fn handle_response_completed(
               }
             })
 
-          let retry_evidence =
-            retry_evidence(reducer, stream_types.RequestMayHaveReachedProvider)
-
           let terminal = case completed.status {
-            "completed" -> {
-              let outcome = case refusal_text, all_calls {
-                refusal, _ if refusal != "" -> stream_types.Refused(refusal)
-                _, [] -> stream_types.CompletedText(all_text)
+            "completed" ->
+              case refusal_text, all_calls {
+                refusal, _ if refusal != "" ->
+                  adapter.Refusal(refusal, completed.usage)
+                _, [] -> adapter.Text(all_text, completed.usage)
                 _, _ ->
-                  stream_types.CompletedToolCalls(
+                  adapter.ToolCalls(
                     all_text,
                     all_calls,
                     Some(completed.id),
-                    [],
+                    None,
+                    completed.usage,
                   )
               }
-              stream_types.StreamFinished(
-                outcome: outcome,
-                usage: completed.usage,
-              )
-            }
             "incomplete" ->
               case incomplete_reason(data) {
                 None | Some("max_output_tokens") ->
-                  stream_types.StreamFinished(
-                    outcome: stream_types.OutputLimited(all_text, all_calls),
-                    usage: completed.usage,
-                  )
+                  adapter.OutputLimited(all_text, all_calls, completed.usage)
                 Some("content_filter") ->
-                  stream_types.StreamFailed(
-                    error: error.ContentFiltered(
-                      error.InOutput,
-                      "content_filter",
-                    ),
-                    retry: retry_evidence,
+                  failed(
+                    reducer,
+                    error.ContentFiltered(error.InOutput, "content_filter"),
                   )
                 // `max_messages`, `steered`, and any reason added after
                 // this version: the caller decides what it means.
                 Some(other) ->
-                  stream_types.StreamFinished(
-                    outcome: stream_types.UnrecognizedStop(
-                      other,
-                      all_text,
-                      all_calls,
-                    ),
-                    usage: completed.usage,
+                  adapter.UnrecognizedStop(
+                    other,
+                    all_text,
+                    all_calls,
+                    completed.usage,
                   )
               }
             "failed" -> {
               let #(code, reason) = response_error(data)
-              stream_types.StreamFailed(
-                error: error.Provider(code:, message: reason),
-                retry: retry_evidence,
-              )
+              failed(reducer, error.Provider(code:, message: reason))
             }
             "cancelled" ->
-              stream_types.StreamFailed(
-                error: error.Provider(
+              failed(
+                reducer,
+                error.Provider(
                   code: Some("cancelled"),
                   message: "Provider cancelled the response",
                 ),
-                retry: retry_evidence,
               )
             other -> {
-              stream_types.StreamFailed(
-                error: error.Provider(
+              failed(
+                reducer,
+                error.Provider(
                   code: None,
                   message: "Unknown response status: " <> other,
                 ),
-                retry: retry_evidence,
               )
             }
           }
@@ -1207,14 +1156,7 @@ fn handle_response_completed(
             None -> []
           }
 
-          Ok(#(
-            Reducer(
-              ..reducer,
-              terminal_outcome: Some(terminal),
-              semantic_progress_observed: True,
-            ),
-            progress,
-          ))
+          Ok(#(Reducer(..reducer, terminal_outcome: Some(terminal)), progress))
         }
       }
     }
@@ -1244,13 +1186,8 @@ fn handle_error_event(
   case json.parse(data, decode_error_payload()) {
     Error(_) -> Error(error.Protocol("Malformed error event payload"))
     Ok(err) -> {
-      let retry_evidence =
-        retry_evidence(reducer, stream_types.RequestMayHaveReachedProvider)
       let terminal =
-        stream_types.StreamFailed(
-          error: error.Provider(code: err.code, message: err.message),
-          retry: retry_evidence,
-        )
+        failed(reducer, error.Provider(code: err.code, message: err.message))
       Ok(#(Reducer(..reducer, terminal_outcome: Some(terminal)), []))
     }
   }

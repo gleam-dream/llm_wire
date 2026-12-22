@@ -743,20 +743,20 @@ fn outcome(
           ))
       }
     stream_types.StreamFinished(
-      stream_types.CompletedToolCalls(text, calls, response_id, issues),
-      usage,
-    ) -> Ok(NeedsTools(turn(text, calls, response_id, None), issues, usage))
-    stream_types.StreamFinished(
-      stream_types.CompletedToolCallsWithData(
+      stream_types.CompletedToolCalls(
         text,
         calls,
         response_id,
-        data,
+        provider_data,
         issues,
       ),
       usage,
     ) ->
-      Ok(NeedsTools(turn(text, calls, response_id, Some(data)), issues, usage))
+      Ok(NeedsTools(
+        turn(text, calls, response_id, provider_data),
+        issues,
+        usage,
+      ))
     stream_types.StreamFinished(stream_types.OutputLimited(text, calls), usage) ->
       Ok(OutputLimited(text, calls, usage))
     stream_types.StreamFinished(stream_types.Refused(reason), usage) ->

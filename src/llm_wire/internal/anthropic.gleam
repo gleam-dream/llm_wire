@@ -7,10 +7,10 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import llm_wire/error
+import llm_wire/internal/adapter
 import llm_wire/internal/ids
 import llm_wire/internal/limits
 import llm_wire/internal/sse
-import llm_wire/internal/stream_types
 import llm_wire/limit
 import llm_wire/message
 
@@ -32,10 +32,8 @@ pub opaque type Reducer {
     active_blocks_count: Int,
     total_text_bytes: Int,
     total_argument_bytes: Int,
-    response_bytes_observed: Bool,
-    semantic_progress_observed: Bool,
     server_tool_observed: Bool,
-    terminal_outcome: Option(stream_types.TerminalOutcome),
+    terminal_outcome: Option(adapter.Terminal),
     seen_call_ids: List(String),
   )
 }
@@ -86,38 +84,18 @@ pub fn new(limits: limits.Limits) -> Reducer {
     active_blocks_count: 0,
     total_text_bytes: 0,
     total_argument_bytes: 0,
-    response_bytes_observed: False,
-    semantic_progress_observed: False,
     server_tool_observed: False,
     terminal_outcome: None,
     seen_call_ids: [],
   )
 }
 
-pub fn server_tool_observed(reducer: Reducer) -> Bool {
-  reducer.server_tool_observed
+/// A failure after a server tool started leaves the tool's effect unknown.
+fn failed(reducer: Reducer, problem: error.Error) -> adapter.Terminal {
+  adapter.Failed(problem, None, reducer.server_tool_observed)
 }
 
-pub fn semantic_progress_observed(reducer: Reducer) -> Bool {
-  reducer.semantic_progress_observed
-}
-
-pub fn retry_evidence(
-  reducer: Reducer,
-  fallback_classification: stream_types.RetryClassification,
-) -> stream_types.RetryEvidence {
-  let classification = case reducer.server_tool_observed {
-    True -> stream_types.EffectUnknown
-    False -> fallback_classification
-  }
-  stream_types.RetryEvidence(
-    classification: classification,
-    response_bytes_observed: reducer.response_bytes_observed,
-    semantic_progress_observed: reducer.semantic_progress_observed,
-  )
-}
-
-pub fn terminal(reducer: Reducer) -> Option(stream_types.TerminalOutcome) {
+pub fn terminal(reducer: Reducer) -> Option(adapter.Terminal) {
   reducer.terminal_outcome
 }
 
@@ -128,40 +106,39 @@ pub fn step(
   case reducer.terminal_outcome {
     Some(_) -> Error(error.Protocol("Event received after stream terminal"))
     None -> {
-      let with_bytes = Reducer(..reducer, response_bytes_observed: True)
       case event.event {
-        Some("message_start") -> handle_message_start(with_bytes, event.data)
+        Some("message_start") -> handle_message_start(reducer, event.data)
 
         Some("content_block_start") ->
-          handle_content_block_start(with_bytes, event.data)
+          handle_content_block_start(reducer, event.data)
 
         Some("content_block_delta") ->
-          handle_content_block_delta(with_bytes, event.data)
+          handle_content_block_delta(reducer, event.data)
 
         Some("content_block_stop") ->
-          handle_content_block_stop(with_bytes, event.data)
+          handle_content_block_stop(reducer, event.data)
 
-        Some("message_delta") -> handle_message_delta(with_bytes, event.data)
+        Some("message_delta") -> handle_message_delta(reducer, event.data)
 
-        Some("message_stop") -> handle_message_stop(with_bytes, event.data)
+        Some("message_stop") -> handle_message_stop(reducer, event.data)
 
-        Some("ping") -> Ok(#(with_bytes, []))
+        Some("ping") -> Ok(#(reducer, []))
 
-        Some("error") -> handle_error_event(with_bytes, event.data)
+        Some("error") -> handle_error_event(reducer, event.data)
 
         Some(other_event) -> {
           let event_bytes =
             bit_array.byte_size(bit_array.from_string(other_event))
-          case event_bytes > with_bytes.limits.extension_bytes_limit {
+          case event_bytes > reducer.limits.extension_bytes_limit {
             True ->
               Error(error.LimitExceeded(
                 limit.ExtensionBytes,
-                with_bytes.limits.extension_bytes_limit,
+                reducer.limits.extension_bytes_limit,
                 event_bytes,
               ))
             False ->
               Ok(
-                #(with_bytes, [
+                #(reducer, [
                   message.UnrecognizedEvent(
                     provider: "anthropic",
                     name: other_event,
@@ -171,7 +148,7 @@ pub fn step(
           }
         }
 
-        None -> Ok(#(with_bytes, []))
+        None -> Ok(#(reducer, []))
       }
     }
   }
@@ -716,7 +693,6 @@ fn handle_content_block_delta(
                                   ..reducer,
                                   blocks: updated_blocks,
                                   total_text_bytes: total_bytes,
-                                  semantic_progress_observed: True,
                                 ),
                                 progress,
                               ))
@@ -815,7 +791,6 @@ fn handle_content_block_delta(
                                     ..reducer,
                                     blocks: updated_blocks,
                                     total_argument_bytes: total_bytes,
-                                    semantic_progress_observed: True,
                                   ),
                                   case fragment {
                                     "" -> []
@@ -922,7 +897,6 @@ fn thinking_delta(
                   ),
                 ),
                 total_text_bytes: total_bytes,
-                semantic_progress_observed: True,
               ),
               [
                 message.ReasoningDelta(
@@ -987,16 +961,7 @@ fn handle_content_block_stop(
                       payload.index,
                       ToolUseBlock(call_id, name, args, True),
                     )
-                  Ok(
-                    #(
-                      Reducer(
-                        ..reducer,
-                        blocks: updated_blocks,
-                        semantic_progress_observed: True,
-                      ),
-                      [],
-                    ),
-                  )
+                  Ok(#(Reducer(..reducer, blocks: updated_blocks), []))
                 }
               }
             }
@@ -1200,7 +1165,6 @@ fn handle_message_delta(
           stop_reason: updated_stop_reason,
           output_tokens: updated_out_tokens,
           thought_tokens: updated_thought,
-          semantic_progress_observed: True,
         ),
         progress,
       ))
@@ -1246,97 +1210,60 @@ fn handle_message_stop(
         False -> None
       }
 
-      let retry_evidence =
-        retry_evidence(reducer, stream_types.RequestMayHaveReachedProvider)
       let terminal = case reducer.stop_reason {
         // `model_context_window_exceeded`: the answer filled the model's
         // context window before `max_tokens`; the output was cut all the same.
         Some("max_tokens") | Some("model_context_window_exceeded") ->
-          stream_types.StreamFinished(
-            stream_types.OutputLimited(all_text, all_calls),
-            final_usage,
-          )
+          adapter.OutputLimited(all_text, all_calls, final_usage)
         Some("tool_use") ->
-          stream_types.StreamFinished(
-            case replay_data(reducer) {
-              None ->
-                stream_types.CompletedToolCalls(
-                  all_text,
-                  all_calls,
-                  reducer.response_id,
-                  [],
-                )
-              Some(data) ->
-                stream_types.CompletedToolCallsWithData(
-                  all_text,
-                  all_calls,
-                  reducer.response_id,
-                  data,
-                  [],
-                )
-            },
+          adapter.ToolCalls(
+            all_text,
+            all_calls,
+            reducer.response_id,
+            replay_data(reducer),
             final_usage,
           )
         // Anthropic's streaming classifiers stopped the output.
         Some("refusal") ->
-          stream_types.StreamFailed(
-            error.ContentFiltered(error.InOutput, "refusal"),
-            retry_evidence,
-          )
+          failed(reducer, error.ContentFiltered(error.InOutput, "refusal"))
         // `stop_sequence` is the model writing one of the caller's stop
         // sequences: a normal end, with the text before the sequence as the
         // answer.
         Some("end_turn" as reason) | Some("stop_sequence" as reason) ->
           case all_calls {
-            [] ->
-              stream_types.StreamFinished(
-                stream_types.CompletedText(all_text),
-                final_usage,
-              )
+            [] -> adapter.Text(all_text, final_usage)
             _ ->
-              stream_types.StreamFailed(
+              failed(
+                reducer,
                 error.Provider(
                   code: Some(reason),
                   message: "Tool calls ended without the provider tool_use stop reason",
                 ),
-                retry_evidence,
               )
           }
         Some("pause_turn") ->
-          stream_types.StreamFailed(
+          failed(
+            reducer,
             error.Provider(
               code: Some("pause_turn"),
               message: "Provider paused for a hosted effect outside the application tool contract",
             ),
-            retry_evidence,
           )
         // A stop reason added after this version: the caller decides what
         // it means for the text and calls that arrived.
         Some(other) ->
-          stream_types.StreamFinished(
-            stream_types.UnrecognizedStop(other, all_text, all_calls),
-            final_usage,
-          )
+          adapter.UnrecognizedStop(other, all_text, all_calls, final_usage)
         None ->
-          stream_types.StreamFailed(
+          failed(
+            reducer,
             error.Provider(
               code: None,
               message: "Anthropic message_stop arrived without a stop reason",
             ),
-            retry_evidence,
           )
       }
 
-      Ok(
-        #(
-          Reducer(
-            ..reducer,
-            terminal_outcome: Some(terminal),
-            semantic_progress_observed: True,
-          ),
-          [],
-        ),
-      )
+      Ok(#(Reducer(..reducer, terminal_outcome: Some(terminal)), []))
     }
   }
 }
@@ -1511,23 +1438,10 @@ fn handle_error_event(
   case json.parse(data, decode_error_payload()) {
     Error(_) -> Error(error.Protocol("Malformed error event payload"))
     Ok(err) -> {
-      let classification = case reducer.server_tool_observed {
-        True -> stream_types.EffectUnknown
-        False -> stream_types.RequestMayHaveReachedProvider
-      }
-      let retry_evidence =
-        stream_types.RetryEvidence(
-          classification: classification,
-          response_bytes_observed: reducer.response_bytes_observed,
-          semantic_progress_observed: reducer.semantic_progress_observed,
-        )
       let terminal =
-        stream_types.StreamFailed(
-          error: error.Provider(
-            code: Some(err.error_type),
-            message: err.message,
-          ),
-          retry: retry_evidence,
+        failed(
+          reducer,
+          error.Provider(code: Some(err.error_type), message: err.message),
         )
       Ok(#(Reducer(..reducer, terminal_outcome: Some(terminal)), []))
     }

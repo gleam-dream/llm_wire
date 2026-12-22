@@ -17,7 +17,6 @@ import llm_wire/internal/limits
 import llm_wire/internal/openai
 import llm_wire/internal/schema
 import llm_wire/internal/sse
-import llm_wire/internal/stream_types
 import llm_wire/message
 import llm_wire/thinking
 
@@ -1536,9 +1535,7 @@ fn projected_tool_json(
 }
 
 fn openai_reducer(limits: limits.Limits, _: Option(String)) -> adapter.Reducer {
-  adapter.reducer(openai.new(limits), openai.step, fn(current) {
-    map_builtin_terminal(openai.terminal(current))
-  })
+  adapter.reducer(openai.new(limits), openai.step, openai.terminal)
 }
 
 /// The replay data of a turn records `prefix`, the digest of the content
@@ -1548,7 +1545,7 @@ fn anthropic_reducer(
   prefix: Option(String),
 ) -> adapter.Reducer {
   adapter.reducer(anthropic.new(limits), anthropic.step, fn(current) {
-    case map_builtin_terminal(anthropic.terminal(current)), prefix {
+    case anthropic.terminal(current), prefix {
       Some(adapter.ToolCalls(text, calls, response_id, Some(blocks), usage)),
         Some(prefix)
       ->
@@ -1571,46 +1568,7 @@ fn anthropic_reducer(
 }
 
 fn google_reducer(limits: limits.Limits, _: Option(String)) -> adapter.Reducer {
-  adapter.reducer(google.new(limits), google.step, fn(current) {
-    map_builtin_terminal(google.terminal(current))
-  })
-}
-
-fn map_builtin_terminal(
-  terminal: Option(stream_types.TerminalOutcome),
-) -> Option(adapter.Terminal) {
-  case terminal {
-    None -> None
-    Some(stream_types.StreamFinished(outcome, usage)) ->
-      Some(case outcome {
-        stream_types.CompletedText(text) -> adapter.Text(text, usage)
-        // A reducer reports no issues; the runtime admits the calls.
-        stream_types.CompletedToolCalls(text, calls, response_id, _) ->
-          adapter.ToolCalls(text, calls, response_id, None, usage)
-        stream_types.CompletedToolCallsWithData(
-          text,
-          calls,
-          response_id,
-          data,
-          _,
-        ) -> adapter.ToolCalls(text, calls, response_id, Some(data), usage)
-        stream_types.OutputLimited(text, calls) ->
-          adapter.OutputLimited(text, calls, usage)
-        stream_types.Refused(reason) -> adapter.Refusal(reason, usage)
-        stream_types.UnrecognizedStop(reason, text, calls) ->
-          adapter.UnrecognizedStop(reason, text, calls, usage)
-      })
-    // The reducer's EffectUnknown survives: a hosted effect may have
-    // happened before the provider reported the failure.
-    Some(stream_types.StreamFailed(failure, evidence)) ->
-      Some(adapter.Failed(
-        failure,
-        None,
-        evidence.classification == stream_types.EffectUnknown,
-      ))
-    Some(stream_types.StreamCancelledLocally(_)) ->
-      Some(adapter.Failed(error.Cancelled, None, False))
-  }
+  adapter.reducer(google.new(limits), google.step, google.terminal)
 }
 
 fn require_canonical_data(
@@ -1753,10 +1711,8 @@ fn google_signed_turn(
   {
     Ok(#(reducer, _)) ->
       case google.terminal(reducer) {
-        Some(stream_types.StreamFinished(
-          stream_types.CompletedToolCallsWithData(text, calls, _, _, _),
-          _,
-        )) -> text == turn.text && calls == turn.calls
+        Some(adapter.ToolCalls(text:, calls:, ..)) ->
+          text == turn.text && calls == turn.calls
         _ -> False
       }
     Error(_) -> False

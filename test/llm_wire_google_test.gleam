@@ -14,12 +14,12 @@ import json/blueprint/number
 import llm_wire
 import llm_wire/error
 import llm_wire/google as google_options
+import llm_wire/internal/adapter
 import llm_wire/internal/api
 import llm_wire/internal/call
 import llm_wire/internal/google
 import llm_wire/internal/limits
 import llm_wire/internal/sse
-import llm_wire/internal/stream_types
 import llm_wire/message
 import llm_wire/tool
 import tool_fixtures
@@ -72,9 +72,9 @@ pub fn google_text_streaming_and_stop_completion_test() {
   // Verify terminal outcome
   google.terminal(reducer)
   |> should.equal(
-    Some(stream_types.StreamFinished(
-      outcome: stream_types.CompletedText("Hello world!"),
-      usage: Some(message.Usage(5, 3, 8, None, None, None)),
+    Some(adapter.Text(
+      "Hello world!",
+      Some(message.Usage(5, 3, 8, None, None, None)),
     )),
   )
 }
@@ -111,15 +111,14 @@ pub fn google_tool_call_buffering_and_completion_test() {
 
   google.terminal(reducer)
   |> should.equal(
-    Some(stream_types.StreamFinished(
-      outcome: stream_types.CompletedToolCallsWithData(
-        text: "",
-        calls: [expected_call],
-        response_id: Some("resp_tools"),
-        provider_data: encode_parts([
+    Some(adapter.ToolCalls(
+      text: "",
+      calls: [expected_call],
+      response_id: Some("resp_tools"),
+      provider_data: Some(
+        encode_parts([
           "{\"functionCall\":{\"args\":{\"x\":42},\"id\":\"call_calc_1\",\"name\":\"calc\"}}",
         ]),
-        issues: [],
       ),
       usage: None,
     )),
@@ -154,15 +153,14 @@ pub fn google_tool_call_without_id_synthesizes_deterministic_id_test() {
 
   google.terminal(reducer)
   |> should.equal(
-    Some(stream_types.StreamFinished(
-      outcome: stream_types.CompletedToolCallsWithData(
-        text: "",
-        calls: [expected_call],
-        response_id: None,
-        provider_data: encode_parts([
+    Some(adapter.ToolCalls(
+      text: "",
+      calls: [expected_call],
+      response_id: None,
+      provider_data: Some(
+        encode_parts([
           "{\"functionCall\":{\"args\":{\"x\":99},\"name\":\"calc\"}}",
         ]),
-        issues: [],
       ),
       usage: None,
     )),
@@ -190,8 +188,7 @@ pub fn google_safety_prompt_feedback_is_a_blocked_prompt_test() {
     "{\"promptFeedback\":{\"blockReason\":\"SAFETY\",\"safetyRatings\":[{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"probability\":\"HIGH\"}]}}"
   let assert Ok(#(reducer, [])) = google.step(reducer, event(chunk))
 
-  let assert Some(stream_types.StreamFailed(error: problem, ..)) =
-    google.terminal(reducer)
+  let assert Some(adapter.Failed(error: problem, ..)) = google.terminal(reducer)
   problem |> should.equal(error.ContentFiltered(error.InPrompt, "SAFETY"))
 }
 
@@ -208,7 +205,7 @@ pub fn google_filter_finish_reasons_are_content_filtered_test() {
       <> reason
       <> "\",\"content\":{\"role\":\"model\",\"parts\":[]}}]}"
     let assert Ok(#(reducer, [])) = google.step(reducer, event(chunk))
-    let assert Some(stream_types.StreamFailed(error: problem, ..)) =
+    let assert Some(adapter.Failed(error: problem, ..)) =
       google.terminal(reducer)
     problem |> should.equal(error.ContentFiltered(error.InOutput, reason))
   })
@@ -226,11 +223,9 @@ pub fn google_finish_reason_max_tokens_output_limited_test() {
 
   google.terminal(reducer)
   |> should.equal(
-    Some(stream_types.StreamFinished(
-      outcome: stream_types.OutputLimited(
-        partial_text: "Partial output",
-        partial_calls: [],
-      ),
+    Some(adapter.OutputLimited(
+      partial_text: "Partial output",
+      partial_calls: [],
       usage: None,
     )),
   )
@@ -244,16 +239,13 @@ pub fn google_top_level_error_payload_fails_test() {
 
   google.terminal(reducer)
   |> should.equal(
-    Some(stream_types.StreamFailed(
-      error: error.Provider(
+    Some(adapter.Failed(
+      error.Provider(
         code: Some("INVALID_ARGUMENT"),
         message: "API key not valid",
       ),
-      retry: stream_types.RetryEvidence(
-        stream_types.RequestMayHaveReachedProvider,
-        True,
-        False,
-      ),
+      usage: None,
+      effect_unknown: False,
     )),
   )
 }
@@ -667,23 +659,22 @@ pub fn google_gemini_thought_signature_is_preserved_in_assistant_data_test() {
   let tool_name = "calc"
   google.terminal(reducer)
   |> should.equal(
-    Some(stream_types.StreamFinished(
-      outcome: stream_types.CompletedToolCallsWithData(
-        text: "",
-        calls: [
-          message.ToolCall(
-            id: call_id,
-            name: tool_name,
-            arguments_json: "{\"x\":1}",
-            provider_id: Some("call_1"),
-            provider_state: Some("opaque"),
-          ),
-        ],
-        response_id: None,
-        provider_data: encode_parts([
+    Some(adapter.ToolCalls(
+      text: "",
+      calls: [
+        message.ToolCall(
+          id: call_id,
+          name: tool_name,
+          arguments_json: "{\"x\":1}",
+          provider_id: Some("call_1"),
+          provider_state: Some("opaque"),
+        ),
+      ],
+      response_id: None,
+      provider_data: Some(
+        encode_parts([
           "{\"functionCall\":{\"args\":{\"x\":1},\"id\":\"call_1\",\"name\":\"calc\"},\"thoughtSignature\":\"opaque\"}",
         ]),
-        issues: [],
       ),
       usage: None,
     )),
@@ -697,10 +688,7 @@ pub fn google_signed_non_tool_parts_are_retained_in_order_test() {
     "{\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"text\":\"thinking\",\"thoughtSignature\":\"text-sig\"},{\"functionCall\":{\"name\":\"calc\",\"id\":\"call_1\",\"args\":{\"x\":1}},\"thoughtSignature\":\"call-sig\"}]}}]}"
   let assert Ok(#(reducer, _)) = google.step(reducer, event(payload))
   case google.terminal(reducer) {
-    Some(stream_types.StreamFinished(
-      stream_types.CompletedToolCallsWithData(_, _, _, saved_parts, []),
-      _,
-    )) -> {
+    Some(adapter.ToolCalls(provider_data: Some(saved_parts), ..)) -> {
       let assert Ok([text_part, call_part]) =
         json.parse(saved_parts, decode.list(decode.string))
       text_part
