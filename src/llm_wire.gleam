@@ -114,6 +114,10 @@ pub type Bound {
 }
 
 /// How a call ended without failing. Read fields by label.
+///
+/// `usage` is the last usage the provider reported for the call: the one in
+/// the event that ended the response or, when that event had none, the last
+/// `UsageUpdate` before it. It is `None` when the provider reported none.
 pub type Outcome(o) {
   /// The final answer. `output` is the text for a plain request, or the
   /// decoded value for a request built with `with_output`.
