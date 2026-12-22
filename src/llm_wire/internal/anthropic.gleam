@@ -91,8 +91,10 @@ pub fn new(limits: limits.Limits) -> Reducer {
 }
 
 /// A failure after a server tool started leaves the tool's effect unknown.
+/// Its usage is what Anthropic reported so far, which before the final
+/// `message_delta` counts only part of the output.
 fn failed(reducer: Reducer, problem: error.Error) -> adapter.Terminal {
-  adapter.Failed(problem, None, reducer.server_tool_observed)
+  adapter.Failed(problem, reported_usage(reducer), reducer.server_tool_observed)
 }
 
 pub fn terminal(reducer: Reducer) -> Option(adapter.Terminal) {
@@ -212,6 +214,14 @@ fn usage_of(
     cache_read_tokens: reducer.cache_read_tokens,
     cache_write_tokens: reducer.cache_write_tokens,
   )
+}
+
+fn reported_usage(reducer: Reducer) -> Option(message.Usage) {
+  case reducer.has_usage {
+    True ->
+      Some(usage_of(reducer, reducer.output_tokens, reducer.thought_tokens))
+    False -> None
+  }
 }
 
 fn decode_message_start() -> decode.Decoder(MessageStartPayload) {
@@ -1204,11 +1214,7 @@ fn handle_message_stop(
           }
         })
 
-      let final_usage = case reducer.has_usage {
-        True ->
-          Some(usage_of(reducer, reducer.output_tokens, reducer.thought_tokens))
-        False -> None
-      }
+      let final_usage = reported_usage(reducer)
 
       let terminal = case reducer.stop_reason {
         // `model_context_window_exceeded`: the answer filled the model's

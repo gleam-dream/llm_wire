@@ -778,13 +778,12 @@ fn finish(
   settle(latch(state, terminal), terminal)
 }
 
-/// Records the outcome's usage and observes the terminal.
+/// Records the usage the provider's terminal reported, also when it reports
+/// a failure or fails admission, and observes the outcome. A terminal without
+/// usage leaves the last update standing.
 fn latch(state: State, terminal: TerminalOutcome) -> State {
-  let state = case terminal {
-    stream_types.StreamFinished(_, Some(usage)) ->
-      State(..state, last_usage: Some(usage))
-    _ -> state
-  }
+  let reported = option.then(state.reducer.terminal(), terminal_usage)
+  let state = State(..state, last_usage: option.or(reported, state.last_usage))
   observe.emit(
     state.context,
     telemetry.Terminal,
@@ -1065,6 +1064,17 @@ fn if_needed_request_bytes(state: State) -> actor.Next(State, Message) {
   }
 }
 
+fn terminal_usage(terminal: adapter.Terminal) -> Option(message.Usage) {
+  case terminal {
+    adapter.Text(usage:, ..)
+    | adapter.ToolCalls(usage:, ..)
+    | adapter.OutputLimited(usage:, ..)
+    | adapter.Refusal(usage:, ..)
+    | adapter.UnrecognizedStop(usage:, ..)
+    | adapter.Failed(usage:, ..) -> usage
+  }
+}
+
 fn terminal_provider(
   state: State,
 ) -> Result(Option(TerminalOutcome), error.Error) {
@@ -1145,7 +1155,7 @@ fn terminal_provider(
       })
     // A provider-reported failure completes the response, unless the
     // reducer reported a hosted effect whose outcome it leaves unknown.
-    Some(adapter.Failed(problem, _usage, effect_unknown)) ->
+    Some(adapter.Failed(error: problem, effect_unknown:, ..)) ->
       Ok(
         Some(stream_types.StreamFailed(
           problem,

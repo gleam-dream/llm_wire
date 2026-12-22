@@ -66,8 +66,8 @@ pub fn terminal(reducer: Reducer) -> Option(adapter.Terminal) {
 /// The Gemini reducer recognises no provider-hosted tool, and application
 /// function calls run only in the application, so a failure it reports never
 /// leaves a hosted effect unknown.
-fn failed(problem: error.Error) -> adapter.Terminal {
-  adapter.Failed(problem, None, False)
+fn failed(reducer: Reducer, problem: error.Error) -> adapter.Terminal {
+  adapter.Failed(problem, reducer.usage, False)
 }
 
 pub fn step(
@@ -111,7 +111,7 @@ fn process_google_payload(
         get_field(error_obj, "status")
         |> result.try(get_string)
         |> option.from_result
-      let outcome = failed(error.Provider(status, message))
+      let outcome = failed(reducer, error.Provider(status, message))
       Ok(#(Reducer(..reducer, terminal_outcome: Some(outcome)), []))
     }
     Error(Nil) -> {
@@ -120,8 +120,9 @@ fn process_google_payload(
         Ok(feedback) ->
           case get_field(feedback, "blockReason") |> result.try(get_string) {
             Ok(reason) -> {
+              let #(reducer, _) = extract_usage(reducer, payload)
               let outcome =
-                failed(error.ContentFiltered(error.InPrompt, reason))
+                failed(reducer, error.ContentFiltered(error.InPrompt, reason))
               Ok(#(Reducer(..reducer, terminal_outcome: Some(outcome)), []))
             }
             Error(Nil) -> process_candidates(reducer, payload)
@@ -523,7 +524,8 @@ fn apply_finish_reason(
     | "IMAGE_PROHIBITED_CONTENT"
     | "IMAGE_RECITATION"
     | "ESCALATION" -> {
-      let outcome = failed(error.ContentFiltered(error.InOutput, reason))
+      let outcome =
+        failed(reducer, error.ContentFiltered(error.InOutput, reason))
       Ok(Reducer(..reducer, terminal_outcome: Some(outcome)))
     }
     // Faults the provider names: a malformed or unexpected function call,
@@ -540,10 +542,13 @@ fn apply_finish_reason(
     | "IMAGE_OTHER"
     | "PUP_LIMITED_DISABLED" -> {
       let outcome =
-        failed(error.Provider(
-          Some(reason),
-          "Google generation stopped with reason: " <> reason,
-        ))
+        failed(
+          reducer,
+          error.Provider(
+            Some(reason),
+            "Google generation stopped with reason: " <> reason,
+          ),
+        )
       Ok(Reducer(..reducer, terminal_outcome: Some(outcome)))
     }
     // `OTHER` is Gemini's own unknown reason, and any other value was added
