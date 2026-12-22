@@ -742,7 +742,7 @@ fn outcome(
             Completed,
             True,
             provider,
-            usage,
+            last_usage,
           ))
       }
     stream_types.StreamFinished(
