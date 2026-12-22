@@ -5,6 +5,7 @@
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import http_test_helpers
+import json/blueprint/codec
 import llm_wire
 import llm_wire/anthropic
 import llm_wire/error
@@ -21,8 +22,19 @@ fn failure_in(
   config: llm_wire.Config,
   events: List(String),
 ) -> llm_wire.Failure {
-  let assert Ok(prepared) =
-    llm_wire.prepare(config, llm_wire.request("fixture", [message.User("hi")]))
+  failure_of(config, request(), events)
+}
+
+fn request() -> llm_wire.Request(String) {
+  llm_wire.request("fixture", [message.User("hi")])
+}
+
+fn failure_of(
+  config: llm_wire.Config,
+  request: llm_wire.Request(o),
+  events: List(String),
+) -> llm_wire.Failure {
+  let assert Ok(prepared) = llm_wire.prepare(config, request)
   let assert Error(failure) =
     http_test_helpers.run_reply(prepared, testing.events(events))
   failure
@@ -43,12 +55,21 @@ fn usage(input: Int, output: Int) -> message.Usage {
 
 const boom = error.Provider(Some("boom"), "mid-stream")
 
-/// A provider whose first event reports `progress` and whose second ends the
-/// response with `terminal`.
 fn scripted(
   progress: List(message.Progress),
   terminal: provider.Terminal,
 ) -> llm_wire.Failure {
+  failure_in(scripted_config(progress, terminal), scripted_events)
+}
+
+const scripted_events = ["event: a\ndata: x\n\n", "event: b\ndata: x\n\n"]
+
+/// A provider whose first event reports `progress` and whose second ends the
+/// response with `terminal`.
+fn scripted_config(
+  progress: List(message.Progress),
+  terminal: provider.Terminal,
+) -> llm_wire.Config {
   provider.new(
     message.Custom("scripted"),
     "https://provider.invalid",
@@ -74,7 +95,6 @@ fn scripted(
     },
   )
   |> provider.config
-  |> failure_in(["event: a\ndata: x\n\n", "event: b\ndata: x\n\n"])
 }
 
 pub fn usage_in_a_failed_terminal_reaches_the_failure_test() {
@@ -109,6 +129,21 @@ pub fn usage_in_a_terminal_that_fails_admission_reaches_the_failure_test() {
       provider.tool_calls("", [call], None, None, Some(usage(1000, 500))),
     )
   let assert error.Protocol(_) = failure.error
+  assert failure.usage == Some(usage(1000, 500))
+}
+
+/// The provider finished its answer, and the answer does not decode.
+pub fn an_earlier_update_stands_when_the_output_is_invalid_test() {
+  let failure =
+    scripted_config(
+      [message.UsageUpdate(usage(1000, 500))],
+      provider.text("not json", None),
+    )
+    |> failure_of(
+      request() |> llm_wire.with_output("count", codec.int()),
+      scripted_events,
+    )
+  let assert error.InvalidOutput("not json", _) = failure.error
   assert failure.usage == Some(usage(1000, 500))
 }
 
