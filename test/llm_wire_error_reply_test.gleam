@@ -110,7 +110,7 @@ pub fn an_error_body_cut_by_the_deadline_test() {
 }
 
 pub fn an_error_body_cut_before_its_first_byte_test() {
-  generation(fn(c) { c }, reply([], dropped())) |> is_refused
+  generation(fn(c) { c }, reply([], dropped())) |> is_refused_unread("")
 }
 
 pub fn an_error_body_cut_by_a_dropped_connection_test() {
@@ -121,7 +121,7 @@ pub fn an_error_body_over_the_limit_test() {
   // Over HTTP Gun's buffer, then over LLM Wire's own limit.
   let big = string.repeat("x", 3_000_000)
   generation(fn(c) { c }, reply([big], http_testing.Finished([])))
-  |> is_refused
+  |> is_refused_unread("")
   // The part within the limit is kept, up to its last whole character.
   generation(
     fn(c) { c |> llm_wire.with_limit(limit.ErrorBodyBytes, 6) },
