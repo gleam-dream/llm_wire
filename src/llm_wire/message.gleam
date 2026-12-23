@@ -81,9 +81,11 @@ pub fn inline_file(
   )
 }
 
-/// A tool call the model made. `arguments_json` is the argument text exactly
-/// as the model produced it. `provider_id` and `provider_state` carry
-/// provider replay data, such as Gemini's call id and thought signature.
+/// A tool call the model made. `arguments_json` holds the same JSON value the
+/// model wrote, every number exact. Its text is not promised: an argument sent
+/// as `20.0` can arrive as `20`, so compare values, not text. `provider_id`
+/// and `provider_state` carry provider replay data, such as Gemini's call id
+/// and thought signature.
 pub type ToolCall {
   ToolCall(
     id: String,
@@ -161,6 +163,10 @@ pub type Progress {
   ReasoningDelta(block_id: String, text: String)
   /// Argument text of a tool call still being generated.
   ToolArgumentsDelta(call_id: String, text: String)
+  /// The counts so far: a running total. Each update replaces the last, so
+  /// never add them together. The next read gets the newest one, which can
+  /// come before text that arrived earlier, and a slow reader sees fewer of
+  /// them. The outcome carries the last.
   UsageUpdate(usage: Usage)
   /// Something the provider streamed that this version of LLM Wire does not
   /// interpret, by the provider's own name, with its content left out: an

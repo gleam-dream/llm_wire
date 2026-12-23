@@ -106,7 +106,7 @@ A durable runtime, or any caller that records attempts at an outside effect, nee
 | ------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------- |
 | `Ok(_)`                               | done           | Every `Outcome` variant, `NeedsTools` and `OutputLimited` included, is an answer the provider finished. |
 | `Error(Failure(sent: NotSent, ..))`   | failed         | Nothing reached the network.                                                                            |
-| `Error(Failure(sent: Completed, ..))` | failed         | The provider finished with an error and no provider-hosted tool started; only tokens were spent.        |
+| `Error(Failure(sent: Completed, ..))` | failed         | The provider finished with an error and LLM Wire saw no provider-hosted tool start.                     |
 | `Error(Failure(sent: MaybeSent, ..))` | uncertain      | The provider may have received the request, or a provider-hosted tool started.                          |
 
 Whether to try again is a separate question: `llm_wire.advise` answers it.

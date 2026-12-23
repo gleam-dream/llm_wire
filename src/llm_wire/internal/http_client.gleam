@@ -5,7 +5,7 @@ import gleam/bit_array
 import gleam/erlang/process
 import gleam/http
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import gleam/time/duration
@@ -18,7 +18,6 @@ import http_gun/destination
 import http_gun/error as http_error
 import llm_wire/error
 import llm_wire/internal/api
-import llm_wire/internal/error_body
 import llm_wire/internal/owner
 import llm_wire/internal/retry_after
 import llm_wire/internal/stream_types
@@ -115,29 +114,20 @@ fn start(
                 api.http_request(prepared),
                 fn(failure) { failure },
                 fn(response) {
-                  owner.request_was_sent(stream)
-                  case response.status {
-                    200 ->
-                      case validate_headers(response.headers) {
-                        Ok(Nil) -> read(response.body, control, stream, setup)
-                        Error(problem) -> {
-                          owner.feed_failure(
-                            stream,
-                            problem,
-                            stream_types.ResponseCompleted,
-                          )
-                          Reported
-                        }
-                      }
-                    status -> {
-                      error_body(
-                        response.body,
-                        response.headers,
-                        status,
+                  let refused = error_reply(response.status, response.headers)
+                  owner.request_was_sent(stream, refused)
+                  case refused, validate_headers(response.headers) {
+                    Some(_), _ -> {
+                      let limit = setup.limits.error_body_bytes_limit
+                      error_body(response.body, stream, limit, limit)
+                      Reported
+                    }
+                    None, Ok(Nil) -> read(response.body, control, stream, setup)
+                    None, Error(problem) -> {
+                      owner.feed_failure(
                         stream,
-                        setup.limits.error_body_bytes_limit,
-                        [],
-                        0,
+                        problem,
+                        stream_types.ResponseCompleted,
                       )
                       Reported
                     }
@@ -203,7 +193,7 @@ fn read(
               setup.limits.chunk_bytes_limit,
               bit_array.byte_size(bytes),
             ),
-            stream_types.RequestMayHaveReachedProvider,
+            stream_types.MayHaveReachedProvider,
           )
           Reported
         }
@@ -257,55 +247,34 @@ fn read_to_end(
   }
 }
 
+/// Hands each part of an error body to the owner, up to `left` bytes.
 fn error_body(
   source: body.Body,
-  headers: List(#(String, String)),
-  status: Int,
   stream: owner.Stream,
   limit_bytes: Int,
-  chunks: List(BitArray),
-  size: Int,
+  left: Int,
 ) -> Nil {
   case body.next(source) {
-    Ok(body.End(_)) -> {
-      let text =
-        bit_array.concat(list.reverse(chunks))
-        |> bit_array.to_string
-        |> result.unwrap("Invalid UTF-8 error response")
-      owner.feed_failure(
-        stream,
-        {
-          let #(code, message) = error_body.read(text)
-          error.Status(
-            status:,
-            code:,
-            message:,
-            body: text,
-            retry_after: retry_after.from_headers(headers),
-          )
-        },
-        stream_types.ResponseCompleted,
-      )
-    }
+    Ok(body.End(_)) -> owner.error_reply_ended(stream)
     Ok(body.Chunk(bytes)) -> {
-      let total = size + bit_array.byte_size(bytes)
-      case total > limit_bytes {
-        True ->
+      let size = bit_array.byte_size(bytes)
+      case bytes {
+        <<fits:bytes-size(left), _, _:bits>> -> {
+          owner.feed_error_body(stream, fits)
           owner.feed_failure(
             stream,
-            error.LimitExceeded(limit.ErrorBodyBytes, limit_bytes, total),
-            stream_types.RequestMayHaveReachedProvider,
+            error.LimitExceeded(
+              limit.ErrorBodyBytes,
+              limit_bytes,
+              limit_bytes - left + size,
+            ),
+            stream_types.MayHaveReachedProvider,
           )
-        False ->
-          error_body(
-            source,
-            headers,
-            status,
-            stream,
-            limit_bytes,
-            [bytes, ..chunks],
-            total,
-          )
+        }
+        _ -> {
+          owner.feed_error_body(stream, bytes)
+          error_body(source, stream, limit_bytes, left - size)
+        }
       }
     }
     Error(failure) -> fail(stream, failure)
@@ -343,9 +312,51 @@ fn fail(stream: owner.Stream, failure: http_error.Failure) -> Nil {
     wire_error(failure),
     case http_error.evidence(failure) {
       http_error.NotSent -> stream_types.NoRequestSent
-      http_error.MaybeSent -> stream_types.RequestMayHaveReachedProvider
+      http_error.MaybeSent -> stream_types.MayHaveReachedProvider
     },
   )
+}
+
+/// The error a buffered call reports. HTTP Gun's failure holds the head of a
+/// response whose body it could not finish.
+pub fn buffered_error(failure: http_error.Failure) -> error.Error {
+  let refusal =
+    http_error.status(failure)
+    |> option.then(error_reply(_, http_error.headers(failure)))
+  stream_types.reported(wire_error(failure), refusal, unread)
+}
+
+/// The error of a buffered reply, from its head alone: classification and
+/// transcription do not read an error body.
+pub fn check_status(
+  status: Int,
+  headers: List(#(String, String)),
+) -> Result(Nil, error.Error) {
+  case error_reply(status, headers) {
+    None -> Ok(Nil)
+    Some(reply) -> Error(stream_types.status_error(reply, unread))
+  }
+}
+
+fn unread(_nothing: String) -> error.ErrorBody {
+  error.UnreadBody
+}
+
+fn error_reply(
+  status: Int,
+  headers: List(#(String, String)),
+) -> Option(stream_types.ErrorReply) {
+  case status {
+    200 -> None
+    _ ->
+      Some(
+        stream_types.ErrorReply(
+          status:,
+          retry_after: retry_after.from_headers(headers),
+          body: <<>>,
+        ),
+      )
+  }
 }
 
 /// HTTP Gun's own deadline and cancellation map to the call's; every other

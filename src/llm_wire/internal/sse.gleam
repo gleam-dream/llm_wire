@@ -7,13 +7,10 @@ import llm_wire/error
 import llm_wire/internal/limits
 import llm_wire/limit
 
+/// `id` and `retry` are left out: they serve a client that reconnects, and a
+/// provider call never does.
 pub type ServerSentEvent {
-  ServerSentEvent(
-    event: Option(String),
-    data: String,
-    id: Option(String),
-    retry: Option(Int),
-  )
+  ServerSentEvent(event: Option(String), data: String)
 }
 
 pub opaque type Framer {
@@ -28,8 +25,6 @@ pub opaque type Framer {
     pending_cr: Bool,
     event_type: Option(String),
     data_lines: List(String),
-    event_id: Option(String),
-    retry_ms: Option(Int),
     accumulated_event_bytes: Int,
   )
 }
@@ -41,8 +36,6 @@ pub fn new(limits: limits.Limits) -> Framer {
     pending_cr: False,
     event_type: None,
     data_lines: [],
-    event_id: None,
-    retry_ms: None,
     accumulated_event_bytes: 0,
   )
 }
@@ -129,8 +122,6 @@ fn pending_event(framer: Framer) -> ServerSentEvent {
   ServerSentEvent(
     event: framer.event_type,
     data: string.join(list.reverse(framer.data_lines), "\n"),
-    id: framer.event_id,
-    retry: framer.retry_ms,
   )
 }
 
@@ -249,16 +240,14 @@ fn process_line(
 ) -> Result(#(Framer, Option(ServerSentEvent)), error.Error) {
   case line {
     "" ->
-      case framer.data_lines, framer.event_type, framer.event_id {
-        [], None, None -> Ok(#(framer, None))
-        _, _, _ -> {
+      case framer.data_lines, framer.event_type {
+        [], None -> Ok(#(framer, None))
+        _, _ -> {
           let reset_framer =
             Framer(
               ..framer,
               event_type: None,
               data_lines: [],
-              event_id: None,
-              retry_ms: None,
               accumulated_event_bytes: 0,
             )
           Ok(#(reset_framer, Some(pending_event(framer))))
@@ -293,13 +282,6 @@ fn process_line(
           }
         }
         "event" -> Ok(#(Framer(..framer, event_type: Some(value)), None))
-        "id" -> Ok(#(Framer(..framer, event_id: Some(value)), None))
-        "retry" -> {
-          case int.parse(value) {
-            Ok(ms) -> Ok(#(Framer(..framer, retry_ms: Some(ms)), None))
-            Error(Nil) -> Ok(#(framer, None))
-          }
-        }
         _ -> Ok(#(framer, None))
       }
     }

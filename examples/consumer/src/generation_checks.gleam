@@ -71,7 +71,11 @@ fn custom() {
     "https://fixture.invalid",
     encode,
     fn() {
-      provider.reducer(Nil, fn(state, _) { Ok(#(state, [])) }, fn(_) { None })
+      provider.reducer(
+        Nil,
+        fn(state, _) { provider.continue(state, []) },
+        starts_hosted_tool: fn(_) { False },
+      )
     },
   )
   |> provider.config
@@ -236,7 +240,11 @@ pub fn main() {
         encode(request, tools, output)
       },
       fn() {
-        provider.reducer(Nil, fn(state, _) { Ok(#(state, [])) }, fn(_) { None })
+        provider.reducer(
+          Nil,
+          fn(state, _) { provider.continue(state, []) },
+          starts_hosted_tool: fn(_) { False },
+        )
       },
     )
     |> provider.with_headers(fn() {

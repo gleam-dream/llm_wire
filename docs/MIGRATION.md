@@ -1,6 +1,147 @@
 # Changes after LLM Wire 0.7.0
 
-These changes are on `main` and not released yet. No signature changes.
+These changes are on `main` and not released yet.
+
+| Change                                                                                                   | Who must act                                                                                          |
+| -------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| [A custom adapter's step says what one event showed](#a-custom-adapters-step-says-what-one-event-showed) | Everyone who wrote an adapter with `llm_wire/provider`                                                |
+| [`provider.Event` has no `id` and `retry`](#providerevent-has-no-id-and-retry)                           | Custom adapters that read them                                                                        |
+| [An error reply that breaks off is a `Status`](#an-error-reply-that-breaks-off-is-a-status)              | Code that reads `error.Status.body`, retries only on `MayHelp`, or reads `error.kind` or `error.name` |
+| [A usage update is a running total](#a-usage-update-is-a-running-total)                                  | Code that adds `UsageUpdate` values together                                                          |
+| [A transcription deadline is `DeadlineExceeded`](#a-transcription-deadline-is-deadlineexceeded)          | Code that handles a transcription failure                                                             |
+| [Tool arguments are the same JSON value](#tool-arguments-are-the-same-json-value)                        | Code that reads, compares or hashes the text of `arguments_json`                                      |
+
+## A custom adapter's step says what one event showed
+
+**What changed.** `provider.reducer` takes a state, a function that reads an event, and `starts_hosted_tool`. The function that reads an event answers with one of three steps. There is no second function that is asked for the ending.
+
+| The step returns                          | It means                                                                        | `Failure.sent` |
+| ----------------------------------------- | ------------------------------------------------------------------------------- | -------------- |
+| `provider.continue(state, progress)`      | the reply goes on                                                               |                |
+| `provider.end(terminal, usage, progress)` | the provider finished; with `provider.failed(error)`, it finished with an error | `Completed`    |
+| `provider.reject(error, progress)`        | the event is not acceptable, and the provider had not finished                  | `MaybeSent`    |
+
+`sent` is `MaybeSent` after `end` too when a hosted tool had started, or when the `progress` of that step exceeds a limit, such as a full queue.
+
+`provider.text`, `tool_calls`, `output_limited`, `refused`, `unrecognized_stop` and `failed` take no usage; `provider.end` does. `starts_hosted_tool` is a function that says for each event whether it shows that the provider started a tool of its own. `provider.step`, `provider.terminal` and `provider.event` are gone.
+
+**Why.** Usage could travel in two ways, and an ending could lose what an earlier event had shown ([ADR 0035](https://github.com/gleam-dream/llm_wire/blob/main/docs/adr/0035-let-a-step-state-what-its-event-showed.md)).
+
+**What to do.** Merge the two functions into one, and drop the fields of the state that only remembered the ending:
+
+```gleam
+// Before: provider.reducer(State("", None, False), step, terminal)
+fn step(state: State, event: provider.Event) {
+  case event.event {
+    Some("delta") ->
+      Ok(#(State(..state, text: state.text <> event.data), [
+        message.TextDelta("0", event.data),
+      ]))
+    Some("done") ->
+      case read_usage(event.data) {
+        Ok(usage) ->
+          Ok(#(State(..state, usage: Some(usage), done: True), []))
+        Error(Nil) -> Error(error.Protocol("done carries a token count"))
+      }
+    _ -> Ok(#(state, []))
+  }
+}
+
+fn terminal(state: State) {
+  case state.done {
+    True -> Some(provider.text(state.text, state.usage))
+    False -> None
+  }
+}
+
+// After: provider.reducer("", step, starts_hosted_tool: fn(_) { False })
+fn step(text: String, event: provider.Event) -> provider.Step(String) {
+  case event.event {
+    Some("delta") ->
+      provider.continue(text <> event.data, [message.TextDelta("0", event.data)])
+    Some("done") ->
+      case read_usage(event.data) {
+        Ok(usage) ->
+          provider.end(provider.text(text), Some(usage), [])
+        Error(Nil) ->
+          provider.reject(error.Protocol("done carries a token count"), [])
+      }
+    _ -> provider.continue(text, [])
+  }
+}
+```
+
+Two arguments ask for a fact that used to be easy to forget:
+
+- **`usage`** is the final count. Pass `None` only when the provider sent none with its ending. The call then reports the last `UsageUpdate` before it.
+- **`starts_hosted_tool`** is `fn(_) { False }` for a provider that runs no tools itself. Otherwise read the event, for example `fn(event) { event.event == Some("web_search") }`. LLM Wire asks about every event, also one that the step rejects.
+
+**The compiler does not catch one thing:** `reject` where you mean `end(failed(..), ..)`, or the other way round. The table above shows what each says in `sent`.
+
+Tests that called `provider.step` or `provider.terminal` run the adapter through a scripted client instead, with `llm_wire/testing`.
+
+## `provider.Event` has no `id` and `retry`
+
+**What changed.** The event a custom adapter's step receives has two fields, `event` and `data`. `id` and `retry` are gone. A frame that holds only an `id` line no longer reaches the step, so it no longer restarts the idle timer (`IdleGap`) either. A provider that keeps a quiet stream open with such frames alone can now run into that timer.
+
+**Why.** The two fields tell a client how to reconnect to a stream. LLM Wire makes one attempt per call and never reconnects, so nothing used them.
+
+**What to do.** Nothing, unless a custom adapter reads `event.id` or `event.retry`, or matches the event without `..`. Remove those reads. If your provider sends a value you need, read it from `event.data`.
+
+## An error reply that breaks off is a `Status`
+
+**What changed.** A provider can answer with an error status, and a deadline, a dropped connection or a size limit can then cut the body. The error was `DeadlineExceeded`, `Http` or `LimitExceeded`. It is now `error.Status`, with the status and the `Retry-After`. This holds for generation, classification and transcription.
+
+The `body` of `error.Status` is no longer a `String`. It says how much there is:
+
+| `body`                   | When                                                                |
+| ------------------------ | ------------------------------------------------------------------- |
+| `error.WholeBody(text)`  | generation, the whole body arrived                                  |
+| `error.CutBody(arrived)` | generation, the body broke off; `arrived` can be `""`               |
+| `error.UnreadBody`       | classification and transcription, which do not read it; it was `""` |
+
+`Failure.sent` is `MaybeSent` when the body broke off, as before, also for a 401 or a 429. It says that the reply did not arrive whole. That the provider refused the call is in the status.
+
+**Why.** The status and the wait say what to do next, and they were lost ([ADR 0036](https://github.com/gleam-dream/llm_wire/blob/main/docs/adr/0036-report-an-error-reply-from-its-head.md)).
+
+**What to do.** Where your code reads the body, choose what to do with each form:
+
+```gleam
+// Before
+error.Status(status:, body:, ..) -> log(status, body)
+
+// After
+error.Status(status:, body: error.WholeBody(text), ..)
+| error.Status(status:, body: error.CutBody(text), ..) -> log(status, text)
+error.Status(status:, body: error.UnreadBody, ..) -> log(status, "")
+```
+
+A test that builds the error writes `error.Status(429, None, None, error.WholeBody("slow"), None)`.
+
+Then decide what your code does with `Unknown`. For a 429 of generation whose body was cut, also before its first byte, `llm_wire.advise` now answers `Unknown`: the lost part may say that a quota is used up. If you retry only on `MayHelp`, you stop retrying there. To go on as before, for a limited number of attempts:
+
+```gleam
+// Before
+case advice.prospect {
+  llm_wire.MayHelp -> retry_later(advice.delay)
+  _ -> give_up()
+}
+
+// After
+case advice.prospect {
+  llm_wire.MayHelp -> retry_later(advice.delay)
+  llm_wire.Unknown if attempts < 3 -> retry_later(advice.delay)
+  _ -> give_up()
+}
+```
+
+`error.kind` and `error.name` of such a failure change too, in logs and stored records.
+
+## A usage update is a running total
+
+**What changed.** A read gets the newest `UsageUpdate`, and older ones that nobody had read are dropped. An update can come before text that arrived earlier. Anthropic sends one more, near the start, with the input tokens.
+
+**What to do.** Take the last update; never add them together. The outcome carries the last one.
 
 ## A transcription deadline is `DeadlineExceeded`
 
@@ -29,7 +170,19 @@ Names and kinds change too, in logs, stored records and code that reads them:
 | `error.name` of a cancellation    | `http.cancelled`         | `cancelled`                    |
 | `error.kind` of a cancellation    | `Transport`              | `Ended`                        |
 
-**What is lost.** When the deadline passes while the response body is being read, the error no longer holds the response's status and headers. `llm_wire.advise` then cannot see a `Retry-After`: after a 429 with `Retry-After: 9` it gave `ProviderDelay` of 9 seconds, and now gives `Backoff`. In every other case the advice is the same. `Failure.sent` does not change.
+## Tool arguments are the same JSON value
+
+**What changed.** A tool receives the same JSON value that the model wrote, on every provider. The text of that value is not promised. Gemini's numbers passed through a float before; they are now exact, however long. An argument that Gemini sends as `20.0` can come back as `20` in `ToolCall.arguments_json`, and `-0` as `0`.
+
+**What to do.** Nothing, if you read arguments with `tool.decode_arguments` or a Blueprint codec. If you compare the text of `arguments_json`, or store a hash of it, compare the value instead. If you parse the text yourself, accept a whole number in both forms:
+
+```gleam
+// Before
+decode.at(["amount"], decode.float)
+
+// After
+decode.at(["amount"], decode.one_of(decode.float, [decode.map(decode.int, int.to_float)]))
+```
 
 ## Usage in every result
 

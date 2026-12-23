@@ -32,8 +32,6 @@ pub opaque type Reducer {
     block_order: List(Int),
     total_text_bytes: Int,
     total_argument_bytes: Int,
-    server_tool_observed: Bool,
-    terminal_outcome: Option(adapter.Terminal),
     seen_call_ids: List(String),
   )
 }
@@ -79,88 +77,87 @@ pub fn new(limits: limits.Limits) -> Reducer {
     block_order: [],
     total_text_bytes: 0,
     total_argument_bytes: 0,
-    server_tool_observed: False,
-    terminal_outcome: None,
     seen_call_ids: [],
   )
 }
 
-/// A failure after a server tool started leaves the tool's effect unknown.
-/// Its usage is what Anthropic reported so far, which before the final
-/// `message_delta` counts only part of the output.
-fn failed(reducer: Reducer, problem: error.Error) -> adapter.Terminal {
-  adapter.Failed(problem, reported_usage(reducer), reducer.server_tool_observed)
-}
-
-pub fn terminal(reducer: Reducer) -> Option(adapter.Terminal) {
-  reducer.terminal_outcome
-}
-
-/// Reports the counts Anthropic gave so far, from `message_start` on.
+/// Reports the counts Anthropic gave so far whenever an event changed them,
+/// so no handler has to.
 pub fn step(
   reducer: Reducer,
   event: sse.ServerSentEvent,
 ) -> adapter.Step(Reducer) {
-  let next = reduce(reducer, event)
-  let usage = case next {
-    Ok(#(reducer, _)) -> reported_usage(reducer)
-    Error(_) -> None
+  case reduce(reducer, event) {
+    Error(problem) -> adapter.reject(problem, [])
+    Ok(step) ->
+      adapter.Step(
+        ..step,
+        progress: list.append(new_counts(reducer, step.next), step.progress),
+      )
   }
-  adapter.Step(usage:, next:)
+}
+
+fn new_counts(
+  before: Reducer,
+  next: adapter.Next(Reducer),
+) -> List(message.Progress) {
+  case next {
+    adapter.Continue(after) ->
+      case reported_usage(before), reported_usage(after) {
+        _, None -> []
+        Some(old), Some(new) if old == new -> []
+        _, Some(new) -> [message.UsageUpdate(new)]
+      }
+    // The events that end or fail a message carry no counts.
+    adapter.Ended(_) | adapter.Rejected(_) -> []
+  }
 }
 
 fn reduce(
   reducer: Reducer,
   event: sse.ServerSentEvent,
-) -> Result(#(Reducer, List(message.Progress)), error.Error) {
-  case reducer.terminal_outcome {
-    Some(_) -> Error(error.Protocol("Event received after stream terminal"))
-    None -> {
-      case event.event {
-        Some("message_start") -> handle_message_start(reducer, event.data)
+) -> Result(adapter.Step(Reducer), error.Error) {
+  case event.event {
+    Some("message_start") -> handle_message_start(reducer, event.data)
 
-        Some("content_block_start") ->
-          handle_content_block_start(reducer, event.data)
+    Some("content_block_start") ->
+      handle_content_block_start(reducer, event.data)
 
-        Some("content_block_delta") ->
-          handle_content_block_delta(reducer, event.data)
+    Some("content_block_delta") ->
+      handle_content_block_delta(reducer, event.data)
 
-        Some("content_block_stop") ->
-          handle_content_block_stop(reducer, event.data)
+    Some("content_block_stop") -> handle_content_block_stop(reducer, event.data)
 
-        Some("message_delta") -> handle_message_delta(reducer, event.data)
+    Some("message_delta") -> handle_message_delta(reducer, event.data)
 
-        Some("message_stop") -> handle_message_stop(reducer, event.data)
+    Some("message_stop") -> handle_message_stop(reducer)
 
-        Some("ping") -> Ok(#(reducer, []))
+    Some("ping") -> Ok(adapter.continue(reducer, []))
 
-        Some("error") -> handle_error_event(reducer, event.data)
+    Some("error") -> handle_error_event(event.data)
 
-        Some(other_event) -> {
-          let event_bytes =
-            bit_array.byte_size(bit_array.from_string(other_event))
-          case event_bytes > reducer.limits.extension_bytes_limit {
-            True ->
-              Error(error.LimitExceeded(
-                limit.ExtensionBytes,
-                reducer.limits.extension_bytes_limit,
-                event_bytes,
-              ))
-            False ->
-              Ok(
-                #(reducer, [
-                  message.UnrecognizedEvent(
-                    provider: "anthropic",
-                    name: other_event,
-                  ),
-                ]),
-              )
-          }
-        }
-
-        None -> Ok(#(reducer, []))
+    Some(other_event) -> {
+      let event_bytes = bit_array.byte_size(bit_array.from_string(other_event))
+      case event_bytes > reducer.limits.extension_bytes_limit {
+        True ->
+          Error(error.LimitExceeded(
+            limit.ExtensionBytes,
+            reducer.limits.extension_bytes_limit,
+            event_bytes,
+          ))
+        False ->
+          Ok(
+            adapter.continue(reducer, [
+              message.UnrecognizedEvent(
+                provider: "anthropic",
+                name: other_event,
+              ),
+            ]),
+          )
       }
     }
+
+    None -> Ok(adapter.continue(reducer, []))
   }
 }
 
@@ -205,20 +202,16 @@ fn decode_cache_tokens() -> decode.Decoder(CacheTokens) {
 
 /// The usage to report: input counts every input token, cache reads and
 /// writes included, and the total is input plus output (ADR 0028).
-fn usage_of(
-  reducer: Reducer,
-  output_tokens: Int,
-  thought_tokens: Option(Int),
-) -> message.Usage {
+fn usage_of(reducer: Reducer) -> message.Usage {
   let input =
     reducer.input_tokens
     + option.unwrap(reducer.cache_read_tokens, 0)
     + option.unwrap(reducer.cache_write_tokens, 0)
   message.Usage(
     input_tokens: input,
-    output_tokens: output_tokens,
-    total_tokens: input + output_tokens,
-    thought_tokens: thought_tokens,
+    output_tokens: reducer.output_tokens,
+    total_tokens: input + reducer.output_tokens,
+    thought_tokens: reducer.thought_tokens,
     cache_read_tokens: reducer.cache_read_tokens,
     cache_write_tokens: reducer.cache_write_tokens,
   )
@@ -226,8 +219,7 @@ fn usage_of(
 
 fn reported_usage(reducer: Reducer) -> Option(message.Usage) {
   case reducer.has_usage {
-    True ->
-      Some(usage_of(reducer, reducer.output_tokens, reducer.thought_tokens))
+    True -> Some(usage_of(reducer))
     False -> None
   }
 }
@@ -272,7 +264,7 @@ fn decode_message_start() -> decode.Decoder(MessageStartPayload) {
 fn handle_message_start(
   reducer: Reducer,
   data: String,
-) -> Result(#(Reducer, List(message.Progress)), error.Error) {
+) -> Result(adapter.Step(Reducer), error.Error) {
   case json.parse(data, decode_message_start()) {
     Error(_) -> Error(error.Protocol("Malformed message_start payload"))
     // A usage report with a negative cache count is ignored (ADR 0028).
@@ -285,7 +277,7 @@ fn handle_message_start(
       {
         True ->
           Ok(
-            #(
+            adapter.continue(
               Reducer(
                 ..reducer,
                 input_tokens: payload.input_tokens,
@@ -298,7 +290,8 @@ fn handle_message_start(
               [],
             ),
           )
-        False -> Ok(#(Reducer(..reducer, response_id: payload.id), []))
+        False ->
+          Ok(adapter.continue(Reducer(..reducer, response_id: payload.id), []))
       }
   }
 }
@@ -366,7 +359,7 @@ fn optional_string(
 fn handle_content_block_start(
   reducer: Reducer,
   data: String,
-) -> Result(#(Reducer, List(message.Progress)), error.Error) {
+) -> Result(adapter.Step(Reducer), error.Error) {
   use payload <- result.try(
     json.parse(data, decode_content_block_start())
     |> result.replace_error(error.Protocol(
@@ -396,7 +389,7 @@ fn handle_content_block_start(
     )
   }
   case payload.block_type {
-    "text" -> Ok(#(open(reducer, TextBlock("")), []))
+    "text" -> Ok(adapter.continue(open(reducer, TextBlock("")), []))
     "tool_use" -> {
       case payload.id, payload.name {
         Some(id), Some(name) -> {
@@ -408,7 +401,12 @@ fn handle_content_block_start(
           use tool_name <- result.try(ids.provider_tool_name(name))
           let reducer =
             Reducer(..reducer, seen_call_ids: [id, ..reducer.seen_call_ids])
-          Ok(#(open(reducer, ToolUseBlock(call_id, tool_name, "")), []))
+          Ok(
+            adapter.continue(
+              open(reducer, ToolUseBlock(call_id, tool_name, "")),
+              [],
+            ),
+          )
         }
         _, _ ->
           Error(error.Protocol("tool_use content block missing id or name"))
@@ -416,15 +414,17 @@ fn handle_content_block_start(
     }
     "thinking" -> {
       let signature = option.unwrap(payload.signature, "")
-      Ok(#(open(reducer, ThinkingBlock("", signature, 0)), []))
+      Ok(adapter.continue(open(reducer, ThinkingBlock("", signature, 0)), []))
     }
     "redacted_thinking" -> {
       let data = option.unwrap(payload.data, "")
-      Ok(#(open(reducer, RedactedThinkingBlock(data)), []))
+      Ok(adapter.continue(open(reducer, RedactedThinkingBlock(data)), []))
     }
     "server_tool_use" -> {
-      let reducer = Reducer(..reducer, server_tool_observed: True)
-      Ok(#(open(reducer, ServerToolBlock), []))
+      Ok(
+        adapter.continue(open(reducer, ServerToolBlock), [])
+        |> adapter.hosted_tool_started,
+      )
     }
     unknown -> {
       use raw <- result.try(
@@ -437,7 +437,7 @@ fn handle_content_block_start(
         reducer,
         "content_block_start:" <> unknown,
       ))
-      Ok(#(open(reducer, UnknownBlock(raw)), progress))
+      Ok(adapter.continue(open(reducer, UnknownBlock(raw)), progress))
     }
   }
 }
@@ -487,7 +487,7 @@ fn foreign_delta(
   reducer: Reducer,
   block: String,
   delta_type: String,
-) -> Result(#(Reducer, List(message.Progress)), error.Error) {
+) -> Result(adapter.Step(Reducer), error.Error) {
   case delta_type {
     "text_delta" | "input_json_delta" | "thinking_delta" | "signature_delta" ->
       Error(error.Protocol(
@@ -498,7 +498,7 @@ fn foreign_delta(
         reducer,
         "content_block_delta:" <> unknown,
       ))
-      Ok(#(reducer, progress))
+      Ok(adapter.continue(reducer, progress))
     }
   }
 }
@@ -567,7 +567,7 @@ fn decode_content_block_delta() -> decode.Decoder(ContentBlockDeltaPayload) {
 fn handle_content_block_delta(
   reducer: Reducer,
   data: String,
-) -> Result(#(Reducer, List(message.Progress)), error.Error) {
+) -> Result(adapter.Step(Reducer), error.Error) {
   use payload <- result.try(
     json.parse(data, decode_content_block_delta())
     |> result.replace_error(error.Protocol(
@@ -592,7 +592,7 @@ fn handle_content_block_delta(
         fragment,
       ))
       Ok(
-        #(update(reducer, TextBlock(existing <> fragment)), [
+        adapter.continue(update(reducer, TextBlock(existing <> fragment)), [
           message.TextDelta(block_id:, text: fragment),
         ]),
       )
@@ -610,7 +610,7 @@ fn handle_content_block_delta(
         fragment,
       ))
       Ok(
-        #(
+        adapter.continue(
           update(reducer, ThinkingBlock(thinking <> fragment, signature, bytes)),
           [message.ReasoningDelta(block_id:, text: fragment)],
         ),
@@ -618,7 +618,12 @@ fn handle_content_block_delta(
     }
     ThinkingBlock(thinking, signature, bytes), "signature_delta" -> {
       let signature = signature <> option.unwrap(payload.signature, "")
-      Ok(#(update(reducer, ThinkingBlock(thinking, signature, bytes)), []))
+      Ok(
+        adapter.continue(
+          update(reducer, ThinkingBlock(thinking, signature, bytes)),
+          [],
+        ),
+      )
     }
     ThinkingBlock(..), other -> foreign_delta(reducer, "thinking", other)
     // Redacted thinking arrives whole: every known delta type is a
@@ -647,7 +652,7 @@ fn handle_content_block_delta(
       )
       let reducer = Reducer(..reducer, total_argument_bytes: total_bytes)
       Ok(
-        #(
+        adapter.continue(
           update(reducer, ToolUseBlock(call_id, name, existing <> fragment)),
           case fragment {
             "" -> []
@@ -657,7 +662,7 @@ fn handle_content_block_delta(
       )
     }
     ToolUseBlock(..), other -> foreign_delta(reducer, "tool_use", other)
-    ServerToolBlock, _ | UnknownBlock(_), _ -> Ok(#(reducer, []))
+    ServerToolBlock, _ | UnknownBlock(_), _ -> Ok(adapter.continue(reducer, []))
   }
 }
 
@@ -705,7 +710,7 @@ fn decode_content_block_stop() -> decode.Decoder(ContentBlockStopPayload) {
 fn handle_content_block_stop(
   reducer: Reducer,
   data: String,
-) -> Result(#(Reducer, List(message.Progress)), error.Error) {
+) -> Result(adapter.Step(Reducer), error.Error) {
   use payload <- result.try(
     json.parse(data, decode_content_block_stop())
     |> result.replace_error(error.Protocol(
@@ -719,7 +724,7 @@ fn handle_content_block_stop(
     payload.index,
     closed: "Duplicate content_block_stop",
   ))
-  Ok(#(put_block(reducer, payload.index, Block(kind, True)), []))
+  Ok(adapter.continue(put_block(reducer, payload.index, Block(kind, True)), []))
 }
 
 type MessageDeltaPayload {
@@ -796,7 +801,7 @@ fn decode_message_delta() -> decode.Decoder(MessageDeltaPayload) {
 fn handle_message_delta(
   reducer: Reducer,
   data: String,
-) -> Result(#(Reducer, List(message.Progress)), error.Error) {
+) -> Result(adapter.Step(Reducer), error.Error) {
   case json.parse(data, decode_message_delta()) {
     Error(_) -> Error(error.Protocol("Malformed message_delta payload"))
     Ok(payload) -> {
@@ -838,33 +843,28 @@ fn handle_message_delta(
           )
         False -> reducer
       }
-      let #(updated_out_tokens, updated_thought, progress) = case
-        payload.output_tokens
-      {
-        Some(ot) if usage_valid -> {
-          let usage = usage_of(reducer, ot, payload.thinking_tokens)
-          #(ot, payload.thinking_tokens, [message.UsageUpdate(usage)])
-        }
-        _ -> #(reducer.output_tokens, reducer.thought_tokens, [])
+      let #(output_tokens, thought_tokens) = case payload.output_tokens {
+        Some(output) if usage_valid -> #(output, payload.thinking_tokens)
+        _ -> #(reducer.output_tokens, reducer.thought_tokens)
       }
-
-      Ok(#(
-        Reducer(
-          ..reducer,
-          stop_reason: updated_stop_reason,
-          output_tokens: updated_out_tokens,
-          thought_tokens: updated_thought,
+      Ok(
+        adapter.continue(
+          Reducer(
+            ..reducer,
+            stop_reason: updated_stop_reason,
+            output_tokens:,
+            thought_tokens:,
+          ),
+          [],
         ),
-        progress,
-      ))
+      )
     }
   }
 }
 
 fn handle_message_stop(
   reducer: Reducer,
-  _data: String,
-) -> Result(#(Reducer, List(message.Progress)), error.Error) {
+) -> Result(adapter.Step(Reducer), error.Error) {
   // Check that all blocks are closed
   case check_all_blocks_closed(reducer.blocks) {
     Error(err) -> Error(err)
@@ -893,62 +893,49 @@ fn handle_message_stop(
           }
         })
 
-      let final_usage = reported_usage(reducer)
-
       let terminal = case reducer.stop_reason {
         // `model_context_window_exceeded`: the answer filled the model's
         // context window before `max_tokens`; the output was cut all the same.
         Some("max_tokens") | Some("model_context_window_exceeded") ->
-          adapter.OutputLimited(all_text, all_calls, final_usage)
+          adapter.OutputLimited(all_text, all_calls)
         Some("tool_use") ->
           adapter.ToolCalls(
             all_text,
             all_calls,
             reducer.response_id,
             replay_data(reducer),
-            final_usage,
           )
         // Anthropic's streaming classifiers stopped the output.
         Some("refusal") ->
-          failed(reducer, error.ContentFiltered(error.InOutput, "refusal"))
+          adapter.Failed(error.ContentFiltered(error.InOutput, "refusal"))
         // `stop_sequence` is the model writing one of the caller's stop
         // sequences: a normal end, with the text before the sequence as the
         // answer.
         Some("end_turn" as reason) | Some("stop_sequence" as reason) ->
           case all_calls {
-            [] -> adapter.Text(all_text, final_usage)
+            [] -> adapter.Text(all_text)
             _ ->
-              failed(
-                reducer,
-                error.Provider(
-                  code: Some(reason),
-                  message: "Tool calls ended without the provider tool_use stop reason",
-                ),
-              )
+              adapter.Failed(error.Provider(
+                code: Some(reason),
+                message: "Tool calls ended without the provider tool_use stop reason",
+              ))
           }
         Some("pause_turn") ->
-          failed(
-            reducer,
-            error.Provider(
-              code: Some("pause_turn"),
-              message: "Provider paused for a hosted effect outside the application tool contract",
-            ),
-          )
+          adapter.Failed(error.Provider(
+            code: Some("pause_turn"),
+            message: "Provider paused for a hosted effect outside the application tool contract",
+          ))
         // A stop reason added after this version: the caller decides what
         // it means for the text and calls that arrived.
-        Some(other) ->
-          adapter.UnrecognizedStop(other, all_text, all_calls, final_usage)
+        Some(other) -> adapter.UnrecognizedStop(other, all_text, all_calls)
         None ->
-          failed(
-            reducer,
-            error.Provider(
-              code: None,
-              message: "Anthropic message_stop arrived without a stop reason",
-            ),
-          )
+          adapter.Failed(error.Provider(
+            code: None,
+            message: "Anthropic message_stop arrived without a stop reason",
+          ))
       }
 
-      Ok(#(Reducer(..reducer, terminal_outcome: Some(terminal)), []))
+      Ok(adapter.end(terminal, []))
     }
   }
 }
@@ -1117,19 +1104,20 @@ fn decode_error_payload() -> decode.Decoder(ErrorPayload) {
 }
 
 fn handle_error_event(
-  reducer: Reducer,
   data: String,
-) -> Result(#(Reducer, List(message.Progress)), error.Error) {
+) -> Result(adapter.Step(Reducer), error.Error) {
   case json.parse(data, decode_error_payload()) {
     Error(_) -> Error(error.Protocol("Malformed error event payload"))
-    Ok(err) -> {
-      let terminal =
-        failed(
-          reducer,
-          error.Provider(code: Some(err.error_type), message: err.message),
-        )
-      Ok(#(Reducer(..reducer, terminal_outcome: Some(terminal)), []))
-    }
+    Ok(err) ->
+      Ok(
+        adapter.end(
+          adapter.Failed(error.Provider(
+            code: Some(err.error_type),
+            message: err.message,
+          )),
+          [],
+        ),
+      )
   }
 }
 

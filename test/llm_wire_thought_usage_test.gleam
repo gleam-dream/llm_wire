@@ -9,21 +9,19 @@ import llm_wire
 import llm_wire/anthropic as anthropic_options
 import llm_wire/google as google_options
 import llm_wire/internal/adapter
-import llm_wire/internal/anthropic
-import llm_wire/internal/google
 import llm_wire/internal/limits
-import llm_wire/internal/openai
 import llm_wire/internal/sse
 import llm_wire/message
 import llm_wire/openai as openai_options
 import llm_wire/testing
+import reading
 
 fn data(text: String) -> sse.ServerSentEvent {
-  sse.ServerSentEvent(event: None, data: text, id: None, retry: None)
+  sse.ServerSentEvent(event: None, data: text)
 }
 
 fn named(name: String, text: String) -> sse.ServerSentEvent {
-  sse.ServerSentEvent(event: Some(name), data: text, id: None, retry: None)
+  sse.ServerSentEvent(event: Some(name), data: text)
 }
 
 fn usage(input: Int, output: Int, total: Int, thought) -> message.Usage {
@@ -42,46 +40,46 @@ fn usage(input: Int, output: Int, total: Int, thought) -> message.Usage {
 /// dash-crm's case: the limit ended the response after 979 thought and 41
 /// visible tokens.
 pub fn google_output_counts_thoughts_and_reports_them_apart_test() {
-  let reducer = google.new(limits.default())
+  let reducer = reading.google(limits.default())
   let assert Ok(#(reducer, progress)) =
-    google.step(
+    reading.step(
       reducer,
       data(
         "{\"candidates\":[{\"finishReason\":\"MAX_TOKENS\",\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Par\"}]}}],\"usageMetadata\":{\"promptTokenCount\":10,\"candidatesTokenCount\":41,\"thoughtsTokenCount\":979,\"totalTokenCount\":1030}}",
       ),
-    ).next
+    )
   let expected = usage(10, 1020, 1030, Some(979))
   list.contains(progress, message.UsageUpdate(expected)) |> should.be_true
-  let assert Some(adapter.OutputLimited(_, _, Some(reported))) =
-    google.terminal(reducer)
+  let assert Some(adapter.OutputLimited(_, _)) = reading.terminal(reducer)
+  let assert Some(reported) = reading.usage(reducer)
   reported |> should.equal(expected)
 }
 
 /// Google leaves out a count that is zero: a response that only thought has
 /// no candidate count, and its usage is still reported.
 pub fn google_reads_an_absent_candidate_count_as_zero_test() {
-  let reducer = google.new(limits.default())
+  let reducer = reading.google(limits.default())
   let assert Ok(#(reducer, _)) =
-    google.step(
+    reading.step(
       reducer,
       data(
         "{\"candidates\":[{\"finishReason\":\"MAX_TOKENS\",\"content\":{\"role\":\"model\"}}],\"usageMetadata\":{\"promptTokenCount\":10,\"thoughtsTokenCount\":1024,\"totalTokenCount\":1034}}",
       ),
-    ).next
-  let assert Some(adapter.OutputLimited("", [], Some(reported))) =
-    google.terminal(reducer)
+    )
+  let assert Some(adapter.OutputLimited("", [])) = reading.terminal(reducer)
+  let assert Some(reported) = reading.usage(reducer)
   reported |> should.equal(usage(10, 1024, 1034, Some(1024)))
 }
 
 pub fn google_without_a_thought_count_reports_none_test() {
-  let reducer = google.new(limits.default())
+  let reducer = reading.google(limits.default())
   let assert Ok(#(_, progress)) =
-    google.step(
+    reading.step(
       reducer,
       data(
         "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Hi\"}]}}],\"usageMetadata\":{\"promptTokenCount\":5,\"candidatesTokenCount\":3,\"totalTokenCount\":8}}",
       ),
-    ).next
+    )
   list.contains(progress, message.UsageUpdate(usage(5, 3, 8, None)))
   |> should.be_true
 }
@@ -89,15 +87,15 @@ pub fn google_without_a_thought_count_reports_none_test() {
 // --- OpenAI --------------------------------------------------------------
 
 pub fn openai_reports_reasoning_tokens_as_thought_test() {
-  let reducer = openai.new(limits.default())
+  let reducer = reading.openai(limits.default())
   let assert Ok(#(_, progress)) =
-    openai.step(
+    reading.step(
       reducer,
       named(
         "response.completed",
         "{\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"usage\":{\"input_tokens\":5,\"output_tokens\":1186,\"total_tokens\":1191,\"output_tokens_details\":{\"reasoning_tokens\":1024}}}}",
       ),
-    ).next
+    )
   progress
   |> should.equal([message.UsageUpdate(usage(5, 1186, 1191, Some(1024)))])
 }
@@ -106,26 +104,26 @@ pub fn openai_reports_reasoning_tokens_as_thought_test() {
 
 fn anthropic_start(reducer) {
   let assert Ok(#(reducer, _)) =
-    anthropic.step(
+    reading.step(
       reducer,
       named(
         "message_start",
         "{\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"usage\":{\"input_tokens\":15,\"output_tokens\":1}}}",
       ),
-    ).next
+    )
   reducer
 }
 
 fn anthropic_events(reducer, events: List(sse.ServerSentEvent)) {
   list.fold(events, #(reducer, []), fn(acc, event) {
     let #(reducer, seen) = acc
-    let assert Ok(#(reducer, progress)) = anthropic.step(reducer, event).next
+    let assert Ok(#(reducer, progress)) = reading.step(reducer, event)
     #(reducer, list.append(seen, progress))
   })
 }
 
 pub fn anthropic_reports_thinking_tokens_as_thought_test() {
-  let reducer = anthropic_start(anthropic.new(limits.default()))
+  let reducer = anthropic_start(reading.anthropic(limits.default()))
   let #(_, progress) =
     anthropic_events(reducer, [
       named(
@@ -138,7 +136,7 @@ pub fn anthropic_reports_thinking_tokens_as_thought_test() {
 }
 
 pub fn anthropic_thinking_is_reasoning_and_not_answer_text_test() {
-  let reducer = anthropic_start(anthropic.new(limits.default()))
+  let reducer = anthropic_start(reading.anthropic(limits.default()))
   let #(reducer, progress) =
     anthropic_events(reducer, [
       named(
@@ -186,10 +184,9 @@ pub fn anthropic_thinking_is_reasoning_and_not_answer_text_test() {
   list.contains(progress, message.ReasoningDelta("0", "Let me think."))
   |> should.be_true
   list.contains(progress, message.TextDelta("2", "Paris.")) |> should.be_true
-  anthropic.terminal(reducer)
-  |> should.equal(
-    Some(adapter.Text("Paris.", Some(usage(15, 40, 55, Some(36))))),
-  )
+  reading.terminal(reducer)
+  |> should.equal(Some(adapter.Text("Paris.")))
+  assert reading.usage(reducer) == Some(usage(15, 40, 55, Some(36)))
 }
 
 // --- Semantic test replies -----------------------------------------------
@@ -222,15 +219,15 @@ pub fn scripted_thought_usage_round_trips_each_provider_test() {
 /// A provider may send the details member as null; usage still decodes.
 pub fn a_null_details_member_reads_as_no_thought_count_test() {
   let assert Ok(#(_, progress)) =
-    openai.step(
-      openai.new(limits.default()),
+    reading.step(
+      reading.openai(limits.default()),
       named(
         "response.completed",
         "{\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"usage\":{\"input_tokens\":5,\"output_tokens\":3,\"total_tokens\":8,\"output_tokens_details\":null}}}",
       ),
-    ).next
+    )
   progress |> should.equal([message.UsageUpdate(usage(5, 3, 8, None))])
-  let reducer = anthropic_start(anthropic.new(limits.default()))
+  let reducer = anthropic_start(reading.anthropic(limits.default()))
   let #(_, progress) =
     anthropic_events(reducer, [
       named(
@@ -244,21 +241,21 @@ pub fn a_null_details_member_reads_as_no_thought_count_test() {
 /// Thinking belongs in a thinking block; on a text block it is a protocol
 /// failure rather than answer text.
 pub fn a_thinking_delta_on_a_text_block_fails_test() {
-  let reducer = anthropic_start(anthropic.new(limits.default()))
+  let reducer = anthropic_start(reading.anthropic(limits.default()))
   let assert Ok(#(reducer, _)) =
-    anthropic.step(
+    reading.step(
       reducer,
       named(
         "content_block_start",
         "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}",
       ),
-    ).next
+    )
   let assert Error(_) =
-    anthropic.step(
+    reading.step(
       reducer,
       named(
         "content_block_delta",
         "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"secret\"}}",
       ),
-    ).next
+    )
 }

@@ -249,7 +249,13 @@ pub fn a_custom_adapter_receives_the_level_test() {
           None -> Ok(provider.encoded("/x", "none"))
         }
       },
-      fn() { provider.reducer(Nil, fn(s, _) { Ok(#(s, [])) }, fn(_) { None }) },
+      fn() {
+        provider.reducer(
+          Nil,
+          fn(s, _) { provider.continue(s, []) },
+          starts_hosted_tool: fn(_) { False },
+        )
+      },
     )
     |> provider.config
   body(config, ask() |> llm_wire.with_thinking_level(thinking.High))

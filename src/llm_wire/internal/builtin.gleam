@@ -13,6 +13,7 @@ import llm_wire/internal/adapter
 import llm_wire/internal/anthropic
 import llm_wire/internal/api
 import llm_wire/internal/google
+import llm_wire/internal/json_value
 import llm_wire/internal/limits
 import llm_wire/internal/openai
 import llm_wire/internal/schema
@@ -1033,9 +1034,9 @@ fn anthropic_part_fields(
 /// provider accepts the turn and the model still sees what it sent. OpenAI
 /// carries arguments as a string and needs no such encoding.
 fn replayable_arguments_object(raw: String) -> String {
-  case json.parse(raw, decode.dict(decode.string, decode.dynamic)) {
-    Ok(_) -> raw
-    Error(_) ->
+  case value.parse(raw, value.unlimited()) {
+    Ok(value.Object(_)) -> raw
+    _ ->
       json.to_string(json.object([#("unparsed_arguments", json.string(raw))]))
   }
 }
@@ -1483,7 +1484,7 @@ fn google_tool_json(tool: adapter.ProjectedTool) -> json.Json {
 }
 
 fn openai_reducer(limits: limits.Limits, _: Option(String)) -> adapter.Reducer {
-  adapter.reducer(openai.new(limits), openai.step, openai.terminal)
+  adapter.reducer(openai.new(limits), openai.step)
 }
 
 /// The replay data of a turn records `prefix`, the digest of the content
@@ -1492,31 +1493,35 @@ fn anthropic_reducer(
   limits: limits.Limits,
   prefix: Option(String),
 ) -> adapter.Reducer {
-  adapter.reducer(anthropic.new(limits), anthropic.step, fn(current) {
-    case anthropic.terminal(current), prefix {
-      Some(adapter.ToolCalls(text, calls, response_id, Some(blocks), usage)),
+  adapter.reducer(anthropic.new(limits), fn(state, event) {
+    let step = anthropic.step(state, event)
+    case step.next, prefix {
+      adapter.Ended(adapter.ToolCalls(text, calls, response_id, Some(blocks))),
         Some(prefix)
-      ->
-        Some(adapter.ToolCalls(
-          text,
-          calls,
-          response_id,
-          Some(
-            "{\"prefix\":"
-            <> json.to_string(json.string(prefix))
-            <> ",\"blocks\":"
-            <> blocks
-            <> "}",
-          ),
-          usage,
-        ))
-      terminal, _ -> terminal
+      -> {
+        let provider_data =
+          "{\"prefix\":"
+          <> json.to_string(json.string(prefix))
+          <> ",\"blocks\":"
+          <> blocks
+          <> "}"
+        adapter.Step(
+          ..step,
+          next: adapter.Ended(adapter.ToolCalls(
+            text,
+            calls,
+            response_id,
+            Some(provider_data),
+          )),
+        )
+      }
+      _, _ -> step
     }
   })
 }
 
 fn google_reducer(limits: limits.Limits, _: Option(String)) -> adapter.Reducer {
-  adapter.reducer(google.new(limits), google.step, google.terminal)
+  adapter.reducer(google.new(limits), google.step)
 }
 
 fn require_canonical_data(
@@ -1616,26 +1621,6 @@ fn google_assistant_turn(
   }
 }
 
-/// Splits the members of a raw part into the part without its call's
-/// arguments, and those arguments. A call without any has an empty object,
-/// as in the reducer.
-fn split_arguments(
-  members: List(#(String, value.Value)),
-) -> #(value.Value, List(value.Value)) {
-  case list.key_find(members, "functionCall") {
-    Ok(value.Object(call)) -> {
-      let others = list.filter(call, fn(member) { member.0 != "args" })
-      let arguments =
-        list.key_find(call, "args") |> result.unwrap(value.Object([]))
-      #(
-        value.Object(list.key_set(members, "functionCall", value.Object(others))),
-        [arguments],
-      )
-    }
-    _ -> #(value.Object(members), [])
-  }
-}
-
 fn google_signed_turn(
   turn: message.AssistantTurn,
   data: String,
@@ -1654,15 +1639,9 @@ fn google_signed_turn(
       ))
     }),
   )
-  // Arguments are compared as JSON values, apart from the rest: their text
-  // depends on the version that stored the turn, and the reducer reads a
-  // number through a float, which cannot tell every two numbers apart.
-  let #(without_arguments, raw_arguments) =
-    list.map(members, split_arguments) |> list.unzip
-  let raw_arguments = list.flatten(raw_arguments)
   let payload =
     "{\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":["
-    <> string.join(list.map(without_arguments, value.to_string), ",")
+    <> string.join(parts, ",")
     <> "]}}]}"
   // Request admission already checked caller limits. This pass verifies wire
   // meaning using the same reducer, with bounds derived from the bounded data.
@@ -1677,25 +1656,30 @@ fn google_signed_turn(
       total_argument_bytes_limit: bytes,
       provider_metadata_bytes_limit: bytes,
     )
-  let blank = fn(call) { message.ToolCall(..call, arguments_json: "") }
+  // Arguments are compared as JSON values: their text depends on the version
+  // that stored the turn.
+  let by_value = fn(call: message.ToolCall) {
+    value.parse(call.arguments_json, replay_limits())
+    |> result.map(fn(arguments) {
+      #(
+        message.ToolCall(..call, arguments_json: ""),
+        json_value.canonical(arguments),
+      )
+    })
+  }
   let verified = case
-    google.step(
-      google.new(bounds),
-      sse.ServerSentEvent(None, payload, None, None),
-    ).next
+    google.step(google.new(bounds), sse.ServerSentEvent(None, payload)).next
   {
-    Ok(#(reducer, _)) ->
-      case google.terminal(reducer) {
-        Some(adapter.ToolCalls(text:, calls:, ..)) ->
-          text == turn.text
-          && list.map(calls, blank) == list.map(turn.calls, blank)
-          && list.try_map(turn.calls, fn(call) {
-            value.parse(call.arguments_json, replay_limits())
-          })
-          == Ok(raw_arguments)
-        _ -> False
+    adapter.Ended(adapter.ToolCalls(text:, calls:, ..)) ->
+      text == turn.text
+      && case
+        list.try_map(calls, by_value),
+        list.try_map(turn.calls, by_value)
+      {
+        Ok(sent), Ok(stored) -> sent == stored
+        _, _ -> False
       }
-    Error(_) -> False
+    _ -> False
   }
   use Nil <- result.try(case verified {
     True -> Ok(Nil)

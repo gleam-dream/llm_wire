@@ -237,7 +237,7 @@ fn describe(failure: llm_wire.Failure) -> String {
   case failure.error {
     error.Status(code, _, _, _, _) if code == 401 || code == 403 ->
       "HTTP " <> int.to_string(code)
-    error.Status(code, _, _, body, _) ->
+    error.Status(code, _, _, error.WholeBody(body), _) ->
       "HTTP " <> int.to_string(code) <> " " <> string.slice(body, 0, 1500)
     _ -> llm_wire.describe_failure(failure)
   }

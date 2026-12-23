@@ -10,21 +10,19 @@ import llm_wire
 import llm_wire/anthropic as anthropic_options
 import llm_wire/google as google_options
 import llm_wire/internal/adapter
-import llm_wire/internal/anthropic
-import llm_wire/internal/google
 import llm_wire/internal/limits
-import llm_wire/internal/openai
 import llm_wire/internal/sse
 import llm_wire/message
 import llm_wire/openai as openai_options
 import llm_wire/testing
+import reading
 
 fn data(text: String) -> sse.ServerSentEvent {
-  sse.ServerSentEvent(event: None, data: text, id: None, retry: None)
+  sse.ServerSentEvent(event: None, data: text)
 }
 
 fn named(name: String, text: String) -> sse.ServerSentEvent {
-  sse.ServerSentEvent(event: Some(name), data: text, id: None, retry: None)
+  sse.ServerSentEvent(event: Some(name), data: text)
 }
 
 fn usage(
@@ -46,7 +44,7 @@ fn usage(
 // --- Anthropic -----------------------------------------------------------
 
 fn anthropic_usage(start_usage: String, delta_usage: String) {
-  let reducer = anthropic.new(limits.default())
+  let reducer = reading.anthropic(limits.default())
   let events = [
     named(
       "message_start",
@@ -65,11 +63,11 @@ fn anthropic_usage(start_usage: String, delta_usage: String) {
   let #(reducer, progress) =
     list.fold(events, #(reducer, []), fn(acc, event) {
       let #(reducer, seen) = acc
-      let assert Ok(#(reducer, progress)) = anthropic.step(reducer, event).next
+      let assert Ok(#(reducer, progress)) = reading.step(reducer, event)
       #(reducer, list.append(seen, progress))
     })
-  let assert Some(adapter.Text(usage: Some(final), ..)) =
-    anthropic.terminal(reducer)
+  let assert Some(adapter.Text(_)) = reading.terminal(reducer)
+  let assert Some(final) = reading.usage(reducer)
   #(progress, final)
 }
 
@@ -81,7 +79,11 @@ pub fn anthropic_input_adds_cache_reads_and_writes_test() {
       "{\"output_tokens\":40}",
     )
   let expected = usage(2310, 40, Some(2000), Some(300))
-  progress |> should.equal([message.UsageUpdate(expected)])
+  progress
+  |> should.equal([
+    message.UsageUpdate(usage(2310, 1, Some(2000), Some(300))),
+    message.UsageUpdate(expected),
+  ])
   final |> should.equal(expected)
 }
 
@@ -118,13 +120,17 @@ fn anthropic_events(
   events: List(sse.ServerSentEvent),
 ) -> #(List(message.Progress), Option(message.Usage)) {
   let #(reducer, progress) =
-    list.fold(events, #(anthropic.new(limits.default()), []), fn(acc, event) {
-      let #(reducer, seen) = acc
-      let assert Ok(#(reducer, progress)) = anthropic.step(reducer, event).next
-      #(reducer, list.append(seen, progress))
-    })
-  let assert Some(adapter.Text(usage: final, ..)) = anthropic.terminal(reducer)
-  #(progress, final)
+    list.fold(
+      events,
+      #(reading.anthropic(limits.default()), []),
+      fn(acc, event) {
+        let #(reducer, seen) = acc
+        let assert Ok(#(reducer, progress)) = reading.step(reducer, event)
+        #(reducer, list.append(seen, progress))
+      },
+    )
+  let assert Some(adapter.Text(_)) = reading.terminal(reducer)
+  #(progress, reading.usage(reducer))
 }
 
 /// A usage report with a negative cache count is ignored whole, as on every
@@ -159,7 +165,7 @@ pub fn anthropic_negative_cache_count_is_not_usage_test() {
       ),
       stop,
     ])
-  progress |> should.equal([])
+  progress |> should.equal([message.UsageUpdate(usage(15, 1, Some(5), None))])
   final |> should.equal(Some(usage(15, 1, Some(5), None)))
 
   let #(progress, final) =
@@ -228,7 +234,7 @@ pub fn anthropic_negative_counts_are_not_usage_test() {
     fn(report) {
       let #(progress, final) =
         anthropic_events([valid_start, delta(report), stop])
-      progress |> should.equal([])
+      progress |> should.equal([message.UsageUpdate(usage(10, 1, None, None))])
       final |> should.equal(Some(usage(10, 1, None, None)))
     },
   )
@@ -248,15 +254,15 @@ pub fn anthropic_negative_counts_are_not_usage_test() {
 
 fn openai_usage(fields: String) -> List(message.Progress) {
   let assert Ok(#(_, progress)) =
-    openai.step(
-      openai.new(limits.default()),
+    reading.step(
+      reading.openai(limits.default()),
       named(
         "response.completed",
         "{\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"usage\":{\"input_tokens\":2006,\"output_tokens\":300,\"total_tokens\":2306"
           <> fields
           <> "}}}",
       ),
-    ).next
+    )
   progress
 }
 
@@ -282,8 +288,8 @@ pub fn openai_negative_cached_count_is_not_usage_test() {
 pub fn openai_negative_counts_are_not_usage_test() {
   let report = fn(input, output, total) {
     let assert Ok(#(_, progress)) =
-      openai.step(
-        openai.new(limits.default()),
+      reading.step(
+        reading.openai(limits.default()),
         named(
           "response.completed",
           "{\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"usage\":{\"input_tokens\":"
@@ -294,7 +300,7 @@ pub fn openai_negative_counts_are_not_usage_test() {
             <> total
             <> ",\"output_tokens_details\":{\"reasoning_tokens\":0}}}}",
         ),
-      ).next
+      )
     progress
   }
   report("-1", "3", "2") |> should.equal([])
@@ -306,14 +312,14 @@ pub fn openai_negative_counts_are_not_usage_test() {
 
 fn google_usage(fields: String) -> List(message.Progress) {
   let assert Ok(#(_, progress)) =
-    google.step(
-      google.new(limits.default()),
+    reading.step(
+      reading.google(limits.default()),
       data(
         "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Hi\"}]}}],\"usageMetadata\":{\"promptTokenCount\":2006,\"candidatesTokenCount\":300,\"totalTokenCount\":2306"
         <> fields
         <> "}}",
       ),
-    ).next
+    )
   progress
 }
 

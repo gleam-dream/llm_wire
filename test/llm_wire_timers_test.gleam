@@ -5,6 +5,7 @@ import fake_server
 import gleam/bit_array
 import gleam/erlang/process
 import gleam/list
+import gleam/option.{Some}
 import gleam/time/duration
 import gleeunit/should
 import http_gun
@@ -12,6 +13,8 @@ import http_gun/config as http_config
 import http_test_helpers
 import llm_wire
 import llm_wire/error
+import llm_wire/internal/call
+import llm_wire/internal/owner
 import llm_wire/message
 import llm_wire/testing
 import llm_wire_test_client as client
@@ -168,12 +171,32 @@ pub fn next_waits_for_an_event_and_next_within_gives_up_test() {
   use http <- http_test_helpers.with_client
   let assert Ok(stream) =
     client.open_anthropic_stream(http, server.port, fn(c) { c }, [])
+  let assert Ok(llm_wire.Progress(message.UsageUpdate(_))) =
+    llm_wire.next(stream)
   llm_wire.next_within(stream, duration.milliseconds(50))
   |> should.equal(Error(llm_wire.TimedOut))
   // The stream stays readable and `next` blocks until the delta arrives.
   let assert Ok(llm_wire.Progress(message.TextDelta(_, "patient"))) =
     llm_wire.next(stream)
   let assert Ok(llm_wire.Answer(text: "patient", ..)) = llm_wire.collect(stream)
+  fake_server.stop(server)
+}
+
+/// The owner is gone, so only the counts `collect` read are known.
+pub fn collect_keeps_its_counts_when_the_owner_is_lost_test() {
+  let #(start, _) = anthropic_text("lost")
+  let server = serve([#(0, start), #(3000, ping())])
+  use http <- http_test_helpers.with_client
+  let assert Ok(stream) =
+    client.open_anthropic_stream(http, server.port, fn(c) { c }, [])
+  let assert Ok(pid) = owner.owner_pid(call.source(stream))
+  process.spawn_unlinked(fn() {
+    process.sleep(1000)
+    process.kill(pid)
+  })
+  let assert Error(failure) = llm_wire.collect(stream)
+  assert failure.error == error.Stopped
+  let assert Some(_) = failure.usage
   fake_server.stop(server)
 }
 
