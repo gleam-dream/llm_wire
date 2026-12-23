@@ -218,7 +218,8 @@ pub fn response_limits_close_the_body_and_never_accept_truncation_test() -> Nil 
   error.status(failure) |> should.equal(Some(200))
   let assert Error(truncated) =
     run(http_gun.with_body_limit(client, 8, http_gun.Truncate))
-  wire_error.kind(truncated.error) |> should.equal(wire_error.UnusableResponse)
+  truncated.error
+  |> should.equal(wire_error.Protocol("truncated transcription response"))
   truncated.sent |> should.equal(llm_wire.MaybeSent)
   run(client) |> should.equal(Ok(expected_text))
   let assert Ok(stats) = http_gun.stats(client)
