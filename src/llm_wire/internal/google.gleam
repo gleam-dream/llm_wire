@@ -1,4 +1,5 @@
 import gleam/bit_array
+import gleam/dict
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
 import gleam/int
@@ -8,8 +9,6 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import gleam/time/duration.{type Duration}
-import json/blueprint/number
-import json/blueprint/value.{type Value}
 import llm_wire/error
 import llm_wire/internal/adapter
 import llm_wire/internal/ids
@@ -78,21 +77,15 @@ fn handle_json_chunk(
   reducer: Reducer,
   data: String,
 ) -> Result(#(Reducer, List(message.Progress)), error.Error) {
-  // The event is already within `limit.EventBytes`. Blueprint keeps every
-  // number exact and refuses a repeated key.
-  case value.parse(data, value.unlimited()) {
-    Error(problem) ->
-      Error(error.Protocol(
-        "Malformed Google response JSON: "
-        <> value.describe_parse_error(problem),
-      ))
-    Ok(payload) -> process_google_payload(reducer, payload)
+  case json.parse(data, decode.dynamic) {
+    Error(_) -> Error(error.Protocol("Malformed Google response JSON"))
+    Ok(json_val) -> process_google_payload(reducer, json_val)
   }
 }
 
 fn process_google_payload(
   reducer: Reducer,
-  payload: Value,
+  payload: Dynamic,
 ) -> Result(#(Reducer, List(message.Progress)), error.Error) {
   // 1. Check for top-level error object: {"error": {"code": 400, "message": "...", "status": "..."}}
   case get_field(payload, "error") {
@@ -129,7 +122,7 @@ fn process_google_payload(
 
 fn process_candidates(
   reducer: Reducer,
-  payload: Value,
+  payload: Dynamic,
 ) -> Result(#(Reducer, List(message.Progress)), error.Error) {
   let response_id =
     get_field(payload, "responseId")
@@ -201,7 +194,7 @@ fn process_candidates(
 
 fn extract_usage(
   reducer: Reducer,
-  payload: Value,
+  payload: Dynamic,
 ) -> #(Reducer, List(message.Progress)) {
   case get_field(payload, "usageMetadata") {
     Error(Nil) -> #(reducer, [])
@@ -257,7 +250,7 @@ fn extract_usage(
 
 fn process_candidate_content(
   reducer: Reducer,
-  candidate: Value,
+  candidate: Dynamic,
 ) -> Result(#(Reducer, List(message.Progress)), error.Error) {
   case get_field(candidate, "content") {
     Error(Nil) -> Ok(#(reducer, []))
@@ -285,12 +278,18 @@ fn process_candidate_content(
 
 fn process_part(
   reducer: Reducer,
-  part: Value,
+  part: Dynamic,
 ) -> Result(#(Reducer, List(message.Progress)), error.Error) {
   use thought_signature <- result.try(thought_signature(part))
+  use encoded_part <- result.try(
+    dynamic_json(part)
+    |> result.replace_error(error.Protocol(
+      "Gemini model part cannot be retained in the assistant turn",
+    )),
+  )
   let with_provider_part =
     Reducer(..reducer, provider_parts: [
-      value.to_string(part),
+      json.to_string(encoded_part),
       ..reducer.provider_parts
     ])
   case get_field(part, "functionCall") {
@@ -305,7 +304,7 @@ fn process_part(
   }
 }
 
-fn thought_signature(part: Value) -> Result(Option(String), error.Error) {
+fn thought_signature(part: Dynamic) -> Result(Option(String), error.Error) {
   case get_field(part, "thoughtSignature") {
     Error(Nil) -> Ok(None)
     Ok(value) ->
@@ -319,7 +318,7 @@ fn thought_signature(part: Value) -> Result(Option(String), error.Error) {
 
 fn process_part_without_thought_signature(
   reducer: Reducer,
-  part: Value,
+  part: Dynamic,
 ) -> Result(#(Reducer, List(message.Progress)), error.Error) {
   // Check for text
   case get_field(part, "text") {
@@ -367,7 +366,7 @@ fn process_part_without_thought_signature(
 
 fn process_function_call(
   reducer: Reducer,
-  fc: Value,
+  fc: Dynamic,
   provider_state: Option(String),
 ) -> Result(#(Reducer, List(message.Progress)), error.Error) {
   use name_str <- result.try(
@@ -378,7 +377,11 @@ fn process_function_call(
   use tool_name <- result.try(ids.provider_tool_name(name_str))
 
   let args_json = case get_field(fc, "args") {
-    Ok(arguments) -> value.to_string(arguments)
+    Ok(args_val) ->
+      case dynamic_json(args_val) {
+        Ok(encoded) -> json.to_string(encoded)
+        Error(_) -> "{}"
+      }
     Error(Nil) -> "{}"
   }
 
@@ -551,33 +554,89 @@ fn raw_call_id(call: message.ToolCall) -> String {
   option.unwrap(call.provider_id, call.id)
 }
 
-// Helpers for walking JSON values.
+// Helpers for walking standard JSON dynamic values.
 
-fn get_field(value: Value, name: String) -> Result(Value, Nil) {
-  case value {
-    value.Object(members) -> list.key_find(members, name)
-    _ -> Error(Nil)
+fn get_field(val: Dynamic, name: String) -> Result(Dynamic, Nil) {
+  case decode.run(val, decode.dict(decode.string, decode.dynamic)) {
+    Ok(fields) -> dict.get(fields, name)
+    Error(_) -> Error(Nil)
   }
 }
 
-fn get_string(value: Value) -> Result(String, Nil) {
-  case value {
-    value.String(text) -> Ok(text)
-    _ -> Error(Nil)
-  }
+fn get_string(val: Dynamic) -> Result(String, Nil) {
+  decode.run(val, decode.string)
+  |> result.map_error(fn(_) { Nil })
 }
 
-fn get_int(value: Value) -> Result(Int, Nil) {
-  case value {
-    value.Number(count) -> number.to_int(count, 20) |> result.replace_error(Nil)
-    _ -> Error(Nil)
-  }
+fn get_int(val: Dynamic) -> Result(Int, Nil) {
+  decode.run(val, decode.int)
+  |> result.map_error(fn(_) { Nil })
 }
 
-fn get_list(value: Value) -> Result(List(Value), Nil) {
-  case value {
-    value.Array(items) -> Ok(items)
-    _ -> Error(Nil)
+fn get_list(val: Dynamic) -> Result(List(Dynamic), Nil) {
+  decode.run(val, decode.list(decode.dynamic))
+  |> result.map_error(fn(_) { Nil })
+}
+
+/// Re-encodes only a provider argument value using Gleam's ordinary JSON
+/// constructors. This is adapter-local; the wire package exposes no generic
+/// dynamic JSON codec.
+fn dynamic_json(value: Dynamic) -> Result(json.Json, Nil) {
+  case decode.run(value, decode.optional(decode.dynamic)) {
+    Ok(None) -> Ok(json.null())
+    Ok(Some(non_null)) -> {
+      case decode.run(non_null, decode.string) {
+        Ok(string_value) -> Ok(json.string(string_value))
+        Error(_) ->
+          case decode.run(non_null, decode.bool) {
+            Ok(bool_value) -> Ok(json.bool(bool_value))
+            Error(_) ->
+              case decode.run(non_null, decode.int) {
+                Ok(int_value) -> Ok(json.int(int_value))
+                Error(_) ->
+                  case decode.run(non_null, decode.float) {
+                    Ok(float_value) -> Ok(json.float(float_value))
+                    Error(_) ->
+                      case decode.run(non_null, decode.list(decode.dynamic)) {
+                        Ok(items) -> {
+                          // One pass in order. Appending each element to
+                          // the end of a list would copy the list every
+                          // time, and this runs in the call's owner on
+                          // provider-chosen sizes.
+                          use encoded <- result.try(list.try_map(
+                            items,
+                            dynamic_json,
+                          ))
+                          Ok(json.preprocessed_array(encoded))
+                        }
+                        Error(_) ->
+                          case
+                            decode.run(
+                              non_null,
+                              decode.dict(decode.string, decode.dynamic),
+                            )
+                          {
+                            Ok(fields) -> {
+                              use encoded <- result.try(
+                                dict.to_list(fields)
+                                |> list.try_map(fn(entry) {
+                                  use encoded_value <- result.try(dynamic_json(
+                                    entry.1,
+                                  ))
+                                  Ok(#(entry.0, encoded_value))
+                                }),
+                              )
+                              Ok(json.object(encoded))
+                            }
+                            Error(_) -> Error(Nil)
+                          }
+                      }
+                  }
+              }
+          }
+      }
+    }
+    Error(_) -> Error(Nil)
   }
 }
 

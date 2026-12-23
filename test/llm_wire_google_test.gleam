@@ -6,6 +6,7 @@ import gleam/int
 import gleam/json
 import gleam/list
 import gleam/option.{None, Some}
+import gleam/result
 import gleam/string
 import gleeunit/should
 import http_test_helpers
@@ -469,82 +470,90 @@ pub fn google_missing_provider_id_is_omitted_from_next_request_test() {
   string.contains(body, "call_0") |> should.be_false
 }
 
-/// The arguments one Gemini event delivers for a call sent with `args`.
-fn delivered_arguments(args: String) -> Result(String, error.Error) {
-  let payload =
-    "{\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"calc\",\"args\":"
-    <> args
-    <> "}}]}}]}"
-  case google.step(google.new(limits.default()), event(payload)) {
-    Ok(#(_, [message.ToolArgumentsDelta(_, delivered)])) -> Ok(delivered)
-    Ok(_) -> panic as "expected one tool-argument delta"
-    Error(problem) -> Error(problem)
-  }
-}
-
-pub fn google_arguments_keep_every_number_exact_test() {
-  use #(sent, delivered) <- list.each([
-    #("{\"id\":9007199254740993.0}", "{\"id\":9007199254740993}"),
-    #("{\"x\":0.12345678901234567891}", "{\"x\":0.12345678901234567891}"),
-    #("{\"x\":1.50}", "{\"x\":1.5}"),
-    #("{\"x\":1e400}", "{\"x\":1e400}"),
-    #(
-      "{\"x\":123456789012345678901234567890}",
-      "{\"x\":123456789012345678901234567890}",
-    ),
-    #(
-      "{\"b\":[null,true,\"é\\n\"],\"a\":{}}",
-      "{\"a\":{},\"b\":[null,true,\"é\\n\"]}",
-    ),
-  ])
-  delivered_arguments(sent) |> should.equal(Ok(delivered))
-}
-
-/// Keeping one of two values would hand the tool an argument the model may
-/// not have meant.
-pub fn google_event_with_a_repeated_key_is_refused_test() {
-  let assert Error(error.Protocol(detail)) =
-    delivered_arguments("{\"a\":1,\"a\":2}")
-  string.contains(detail, "duplicate object key") |> should.be_true
-}
-
-/// Versions up to 0.7 wrote numbers through a float, so a conversation they
-/// stored spells them differently from this version.
-pub fn google_turn_stored_with_float_spelling_still_replays_test() {
-  let stored = fn(arguments) {
-    llm_wire.request("gemini-3.8-flash", [
-      message.User("double it"),
-      message.Assistant(message.AssistantTurn(
-        provider: Some(message.Google),
-        text: "",
-        calls: [
-          message.ToolCall(
-            id: "call_1",
-            name: "calc",
-            arguments_json: arguments,
-            provider_id: Some("call_1"),
-            provider_state: Some("opaque"),
-          ),
-        ],
-        response_id: None,
-        provider_data: Some(
-          encode_parts([
-            "{\"functionCall\":{\"args\":{\"x\":9.007199254740992e15},\"id\":\"call_1\",\"name\":\"calc\"},\"thoughtSignature\":\"opaque\"}",
-          ]),
+/// Preparing a request that replays one signed Gemini call: `arguments` is
+/// the text the turn stores, `raw` the text its raw part holds.
+fn replay(
+  arguments arguments: String,
+  raw raw: String,
+) -> Result(String, error.PrepareError) {
+  llm_wire.request("gemini-3.8-flash", [
+    message.User("double it"),
+    message.Assistant(message.AssistantTurn(
+      provider: Some(message.Google),
+      text: "",
+      calls: [
+        message.ToolCall(
+          id: "call_1",
+          name: "calc",
+          arguments_json: arguments,
+          provider_id: Some("call_1"),
+          provider_state: Some("opaque"),
         ),
-      )),
-      message.ToolResult("call_1", "14"),
-    ])
+      ],
+      response_id: None,
+      provider_data: Some(encode_parts([signed_part(raw)])),
+    )),
+    message.ToolResult("call_1", "14"),
+  ])
+  |> llm_wire.prepare(google_options.new("k") |> google_options.config, _)
+  |> result.map(llm_wire.request_json)
+}
+
+fn signed_part(arguments: String) -> String {
+  "{\"functionCall\":{\"args\":"
+  <> arguments
+  <> ",\"id\":\"call_1\",\"name\":\"calc\"},\"thoughtSignature\":\"opaque\"}"
+}
+
+/// A turn may hold the arguments as Gemini wrote them. This version writes
+/// them its own way, but it must accept a conversation stored by one that
+/// does not.
+pub fn google_turn_replays_whatever_way_its_arguments_are_written_test() {
+  use arguments <- list.each([
+    "{\"x\":1}", "{\"x\": 1}", "{\"b\":1,\"a\":2}", "{\"x\":20.0}",
+    "{\"x\":1e2}", "{\"x\":1.0e2}", "{\"x\":-0.0}", "{\"x\":1e60}",
+    "{\"x\":1e-7}", "{\"x\":0.0000001}", "{\"x\":1.50}", "{\"x\":1e400}",
+    "{\"x\":0.12345678901234567891}", "{\"x\":9007199254740993.0}",
+    "{\"x\":123456789012345678901234567890}", "{\"x\":\"\\u00e9\\/\"}",
+    "{\"args\":{\"functionCall\":[null,true,{}]}}", "{}", "{ }",
+  ])
+  let assert Ok(body) = replay(arguments:, raw: arguments)
+  // The signed part goes back unchanged.
+  assert string.contains(body, signed_part(arguments))
+}
+
+/// The turn's text and its raw part may be written by different rules.
+pub fn google_turn_replays_when_its_two_copies_are_written_differently_test() {
+  let many = fn(indices) {
+    "{"
+    <> string.join(
+      list.map(indices, fn(i) { "\"k" <> int.to_string(i) <> "\":1" }),
+      ",",
+    )
+    <> "}"
   }
-  let config = google_options.new("k") |> google_options.config
-  let assert Ok(prepared) =
-    llm_wire.prepare(config, stored("{\"x\":9.007199254740992e15}"))
-  llm_wire.request_json(prepared)
-  |> string.contains("{\"x\":9.007199254740992e15}")
-  |> should.be_true
-  // Arguments that mean something else are still refused.
+  let indices = list.repeat(Nil, 40) |> list.index_map(fn(_, i) { i })
+  use #(arguments, raw) <- list.each([
+    #("{\"x\":20}", "{\"x\":20.0}"),
+    #("{\"a\":2,\"b\":100}", "{ \"b\": 1e2, \"a\": 2 }"),
+    #(many(indices), many(list.reverse(indices))),
+  ])
+  let assert Ok(body) = replay(arguments:, raw:)
+  assert string.contains(body, signed_part(raw))
+}
+
+pub fn google_turn_with_other_arguments_than_its_raw_part_is_refused_test() {
+  use #(arguments, raw) <- list.each([
+    #("{\"x\":1}", "{\"x\":2}"),
+    #("{\"x\":1}", "{\"x\":\"1\"}"),
+    #("{\"x\":1}", "{\"x\":1,\"y\":1}"),
+    #("{\"x\":[1,2]}", "{\"x\":[2,1]}"),
+    #("{\"x\":1", "{\"x\":1}"),
+    // One float holds both of these numbers.
+    #("{\"x\":9007199254740992.0}", "{\"x\":9007199254740993.0}"),
+  ])
   let assert Error(error.InvalidRequest(error.InvalidProviderData(_))) =
-    llm_wire.prepare(config, stored("{\"x\":9.007199254740993e15}"))
+    replay(arguments:, raw:)
 }
 
 pub fn google_gemini_thought_signature_is_preserved_in_assistant_data_test() {

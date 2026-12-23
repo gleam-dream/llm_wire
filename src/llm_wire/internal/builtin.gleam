@@ -1616,28 +1616,6 @@ fn google_assistant_turn(
   }
 }
 
-/// Whether two call lists agree, comparing arguments as JSON values. The
-/// text of a number can differ: versions up to 0.7 wrote it through a float.
-fn same_calls(
-  left: List(message.ToolCall),
-  right: List(message.ToolCall),
-) -> Bool {
-  let arguments = fn(call: message.ToolCall) {
-    value.parse(call.arguments_json, replay_limits())
-  }
-  let same = fn(pair: #(message.ToolCall, message.ToolCall)) {
-    let #(a, b) = pair
-    message.ToolCall(..a, arguments_json: "")
-    == message.ToolCall(..b, arguments_json: "")
-    && result.is_ok(arguments(a))
-    && arguments(a) == arguments(b)
-  }
-  case list.strict_zip(left, right) {
-    Ok(pairs) -> list.all(pairs, same)
-    Error(Nil) -> False
-  }
-}
-
 fn google_signed_turn(
   turn: message.AssistantTurn,
   data: String,
@@ -1682,7 +1660,7 @@ fn google_signed_turn(
     Ok(#(reducer, _)) ->
       case google.terminal(reducer) {
         Some(adapter.ToolCalls(text:, calls:, ..)) ->
-          text == turn.text && same_calls(calls, turn.calls)
+          text == turn.text && calls == turn.calls
         _ -> False
       }
     Error(_) -> False
