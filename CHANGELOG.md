@@ -6,6 +6,10 @@ Release notes begin with the first published version ([ADR 0016](docs/adr/0016-r
 
 ### Fixed
 
+- **Gemini's tool-call arguments keep their numbers exact.** A decimal number passed through a float, so a tool could receive another value: `9007199254740993.0` arrived as `9007199254740992`. Arguments on OpenAI and Anthropic were never affected.
+  - The text of a number can differ from before, such as `1e300` where it was `1.0e300`. Its value is the one Gemini sent.
+  - A Gemini event that repeats a key in one object now fails with `error.Protocol`. Before, one of the two values was dropped without a sign.
+  - Conversations stored by earlier versions still replay.
 - **A failed call keeps the usage that arrived with the failure.** `Failure.usage` was `None` when the provider reported usage in the event that ended the response, such as OpenAI's `response.failed`, an Anthropic error after `message_start`, a prompt Google blocked, or a custom adapter's `provider.failed(error, usage)`. It also lost an earlier `UsageUpdate` when the output did not decode (`error.InvalidOutput`) ([#60](https://github.com/gleam-dream/llm_wire/pull/60)).
   - After an Anthropic error that follows `message_start`, the output count is partial: it is what Anthropic had reported by then.
   - An Anthropic stream that ends without an ending event before its first `message_delta`, such as a dropped connection, still reports `usage: None`.
