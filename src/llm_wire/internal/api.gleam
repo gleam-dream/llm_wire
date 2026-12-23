@@ -5,7 +5,6 @@ import gleam/bit_array
 import gleam/float
 import gleam/http
 import gleam/http/request as http_request
-import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/order.{Gt, Lt}
@@ -16,6 +15,7 @@ import llm_wire/cache
 import llm_wire/error.{type PrepareError}
 import llm_wire/internal/adapter.{type Adapter}
 import llm_wire/internal/call_admission
+import llm_wire/internal/endpoint
 import llm_wire/internal/limits.{type Limits}
 import llm_wire/internal/tool_def.{type Tool}
 import llm_wire/limit
@@ -136,9 +136,10 @@ pub fn prepare(
           |> result.map_error(error.UnsupportedSchema(error.Output, _))
       }
   })
-  use #(host, port, base_path, scheme) <- result.try(
-    parse_endpoint(adapter.endpoint(provider_adapter)),
+  use endpoint.Endpoint(scheme:, host:, port:, path:) <- result.try(
+    endpoint.base(adapter.endpoint(provider_adapter)),
   )
+  let base_path = trim_trailing_slashes(path)
   use Nil <- result.try(validate_options(request))
   use Nil <- result.try(validate_provider_options(identity, request))
   use Nil <- result.try(validate_cache_breakpoints(request, tools != []))
@@ -498,100 +499,6 @@ pub fn covered_messages(messages: List(Message), after: Int) -> Int {
 fn in_float_range(value: Float, minimum: Float, maximum: Float) -> Bool {
   float.compare(value, with: minimum) != Lt
   && float.compare(value, with: maximum) != Gt
-}
-
-/// Admits `http://` and `https://` endpoints on any host. Whether plaintext
-/// may reach a resolved address is decided by HTTP Gun's destination policy
-/// at execution, never by matching host names here.
-fn parse_endpoint(
-  raw: String,
-) -> Result(#(String, Int, String, http.Scheme), PrepareError) {
-  let raw = string.trim(raw)
-  use #(scheme_text, after_scheme) <- result.try(
-    case string.split_once(raw, "://") {
-      Ok(parts) -> Ok(parts)
-      Error(Nil) ->
-        invalid_endpoint("the endpoint must start with http:// or https://")
-    },
-  )
-  use #(scheme, default_port) <- result.try(case scheme_text {
-    "https" -> Ok(#(http.Https, 443))
-    "http" -> Ok(#(http.Http, 80))
-    _ -> invalid_endpoint("the endpoint must start with http:// or https://")
-  })
-  let #(authority, suffix) = case string.split_once(after_scheme, "/") {
-    Ok(parts) -> parts
-    Error(Nil) -> #(after_scheme, "")
-  }
-  use Nil <- result.try(
-    case
-      authority == ""
-      || string.contains(authority, "@")
-      || string.contains(suffix, "?")
-      || string.contains(suffix, "#")
-    {
-      True -> invalid_endpoint("the endpoint authority or path is invalid")
-      False -> Ok(Nil)
-    },
-  )
-  use #(host, port_text) <- result.try(split_authority(authority))
-  use port <- result.try(case port_text {
-    None -> Ok(default_port)
-    Some(text) ->
-      case int.parse(text) {
-        Ok(port) if port >= 1 && port <= 65_535 -> Ok(port)
-        _ -> invalid_endpoint("the endpoint port is invalid")
-      }
-  })
-  use Nil <- result.try(
-    case
-      host == ""
-      || string.contains(host, "/")
-      || string.contains(host, " ")
-      || string.contains(host, "\r")
-      || string.contains(host, "\n")
-    {
-      True -> invalid_endpoint("the endpoint host is invalid")
-      False -> Ok(Nil)
-    },
-  )
-  let base_path = case suffix {
-    "" -> ""
-    value -> "/" <> trim_trailing_slashes(value)
-  }
-  Ok(#(host, port, base_path, scheme))
-}
-
-/// Splits `host`, `host:port`, `[v6]` and `[v6]:port`.
-fn split_authority(
-  authority: String,
-) -> Result(#(String, Option(String)), PrepareError) {
-  let invalid =
-    Error(error.InvalidSetting(
-      error.Endpoint,
-      "the endpoint authority is invalid",
-    ))
-  case string.starts_with(authority, "[") {
-    True ->
-      case string.split_once(string.drop_start(authority, 1), "]") {
-        Ok(#(host, "")) -> Ok(#(host, None))
-        Ok(#(host, rest)) ->
-          case string.starts_with(rest, ":") {
-            True -> Ok(#(host, Some(string.drop_start(rest, 1))))
-            False -> invalid
-          }
-        Error(Nil) -> invalid
-      }
-    False ->
-      case string.split_once(authority, ":") {
-        Ok(#(host, port)) -> Ok(#(host, Some(port)))
-        Error(Nil) -> Ok(#(authority, None))
-      }
-  }
-}
-
-fn invalid_endpoint(reason: String) -> Result(a, PrepareError) {
-  Error(error.InvalidSetting(error.Endpoint, reason))
 }
 
 fn trim_trailing_slashes(path: String) -> String {

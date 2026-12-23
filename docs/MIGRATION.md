@@ -4,7 +4,7 @@ These changes are on `main` and not released yet.
 
 ## `provider.Event` has no `id` and `retry`
 
-**What changed.** The event a custom adapter's step receives has two fields, `event` and `data`. `id` and `retry` are gone. A frame that holds only an `id` line no longer reaches the step.
+**What changed.** The event a custom adapter's step receives has two fields, `event` and `data`. `id` and `retry` are gone. A frame that holds only an `id` line no longer reaches the step, so it no longer restarts the idle timer (`IdleGap`) either. A provider that keeps a quiet stream open with such frames alone can now run into that timer.
 
 **Why.** The two fields tell a client how to reconnect to a stream. LLM Wire makes one attempt per call and never reconnects, so nothing used them.
 
@@ -12,9 +12,11 @@ These changes are on `main` and not released yet.
 
 ## Usage in every result
 
-**What changed.** Every result and failure reports the usage of the event that ended the response or, when that event has none, the last `UsageUpdate` before it. `Failure.usage` was `None` when the usage arrived in the event that ended the response, or when the output did not decode after an earlier `UsageUpdate`. It was also `None` when an Anthropic call ended early, such as on a dropped connection or a deadline, when the event that carried the usage was itself refused, and when a classification reply answered no question. A successful result had `usage: None` when a custom adapter sent a `UsageUpdate` and then ended the response without usage.
+**What changed.** Every result and failure reports the usage of the event that ended the response or, when that event has none, the last `UsageUpdate` before it. `Failure.usage` was `None` when the usage arrived in the event that ended the response, or when the output did not decode after an earlier `UsageUpdate`. It was also `None` when an Anthropic call ended early, such as on a dropped connection or a deadline, when an OpenAI or Gemini event with readable usage was refused for another reason, and when the answers of a classification could be read but did not fit the questions. A successful result had `usage: None` when a custom adapter sent a `UsageUpdate` and then ended the response without usage.
 
 **What to do.** Nothing, unless your code reads `usage: None` as "the call cost nothing" or adds the usage of `UsageUpdate` progress to the usage of the result. The result's usage is the last report, not an addition to it. When an Anthropic stream fails after `message_start`, the output count is what Anthropic had reported by then.
+
+**What can still be lost.** The usage in an Anthropic `message_start` or `message_delta` that is itself refused, and in a TypeSafe reply whose answers cannot be parsed. `usage: None` therefore does not prove that a call was free.
 
 # Migrating from LLM Wire 0.6 to 0.7
 
