@@ -2,6 +2,37 @@
 
 These changes are on `main` and not released yet. No signature changes.
 
+## A transcription deadline is `DeadlineExceeded`
+
+**What changed.** When the deadline of a transcription passes, `Failure.error` is `error.DeadlineExceeded(error.WholeCall)`. When the call is cancelled, it is `error.Cancelled`. Both were `error.Http(_)`.
+
+**Why.** Generation and classification already report these errors, so code that handled a deadline once missed it for transcription.
+
+**What to do.** The compiler shows none of this. Search the code that handles a transcription failure for `error.Http(_)`. If it finds a timeout there, keep that arm and add the new one:
+
+```gleam
+// Before
+error.Http(failure) if http_gun_error.kind(failure) == http_gun_error.TimedOut -> ask_again()
+
+// After
+error.DeadlineExceeded(_) -> ask_again()
+error.Http(failure) if http_gun_error.kind(failure) == http_gun_error.TimedOut -> ask_again()
+```
+
+The old arm is still needed: a connect timeout and an idle timeout are still `error.Http(_)`, like every other HTTP failure. Code that looks for a cancellation in `error.Http(_)` matches `error.Cancelled` instead.
+
+Names and kinds change too, in logs, stored records and code that reads them:
+
+|                                   | Before                   | After                          |
+| --------------------------------- | ------------------------ | ------------------------------ |
+| `error.name` of a passed deadline | `http.deadline_exceeded` | `deadline_exceeded.whole_call` |
+| `error.name` of a cancellation    | `http.cancelled`         | `cancelled`                    |
+| `error.kind` of a cancellation    | `Transport`              | `Ended`                        |
+
+**What is lost.** When the deadline passes while the response body is being read, the error no longer holds the response's status and headers. `llm_wire.advise` then cannot see a `Retry-After`: after a 429 with `Retry-After: 9` it gave `ProviderDelay` of 9 seconds, and now gives `Backoff`. In every other case the advice is the same. `Failure.sent` does not change.
+
+## Usage in every result
+
 **What changed.** Every result and failure reports the usage of the event that ended the response or, when that event has none, the last `UsageUpdate` before it. `Failure.usage` was `None` when the usage arrived in the event that ended the response, or when the output did not decode after an earlier `UsageUpdate`. It was also `None` when an Anthropic call ended early, such as on a dropped connection or a deadline, when an OpenAI or Gemini event with readable usage was refused for another reason, and when the answers of a classification could be read but did not fit the questions. A successful result had `usage: None` when a custom adapter sent a `UsageUpdate` and then ended the response without usage.
 
 **What to do.** Nothing, unless your code reads `usage: None` as "the call cost nothing" or adds the usage of `UsageUpdate` progress to the usage of the result. The result's usage is the last report, not an addition to it. When an Anthropic stream fails after `message_start`, the output count is what Anthropic had reported by then.

@@ -184,7 +184,8 @@ pub fn status_and_uncertain_transport_failures_never_retry_test() -> Nil {
   let failure = error.new(error.DeadlineExceeded, error.MaybeSent)
   let client = playback_client([testing.Reject(failure), completed()])
   let assert Error(observed) = run(client)
-  observed.error |> should.equal(wire_error.Http(failure))
+  observed.error
+  |> should.equal(wire_error.DeadlineExceeded(wire_error.WholeCall))
   observed.sent |> should.equal(llm_wire.MaybeSent)
   run(client) |> should.equal(Ok(expected_text))
   http_gun.stop(client)
@@ -197,15 +198,14 @@ pub fn borrowed_view_keeps_cancellation_and_deadline_test() -> Nil {
     cancellation.cancel(token)
     run(http_gun.with_cancellation(client, token))
   }
-  let assert Error(llm_wire.Failure(error: wire_error.Http(failure), ..)) =
-    outcome
-  error.kind(failure) |> should.equal(error.CancelledLocally)
-  error.evidence(failure) |> should.equal(error.NotSent)
+  let assert Error(failure) = outcome
+  failure.error |> should.equal(wire_error.Cancelled)
+  failure.sent |> should.equal(llm_wire.NotSent)
   let expired = deadline.after(duration.milliseconds(0))
-  let assert Error(llm_wire.Failure(error: wire_error.Http(failure), ..)) =
-    run(http_gun.with_deadline(client, expired))
-  error.kind(failure) |> should.equal(error.TimedOut)
-  error.evidence(failure) |> should.equal(error.NotSent)
+  let assert Error(failure) = run(http_gun.with_deadline(client, expired))
+  failure.error
+  |> should.equal(wire_error.DeadlineExceeded(wire_error.WholeCall))
+  failure.sent |> should.equal(llm_wire.NotSent)
   run(client) |> should.equal(Ok(expected_text))
   http_gun.stop(client)
 }

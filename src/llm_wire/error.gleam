@@ -65,7 +65,9 @@ pub type Error {
   /// A bound was exceeded. `limit` names the `llm_wire.with_limit` setting
   /// that raises it.
   LimitExceeded(limit: Limit, limit_value: Int, measured: Int)
-  /// A timer expired; `timeout` names the `llm_wire.with_*_timeout` setter.
+  /// A timer expired. In generation, `timeout` names the
+  /// `llm_wire.with_*_timeout` setter. Classification and transcription have
+  /// only `WholeCall`.
   DeadlineExceeded(timeout: Timeout)
   /// The caller closed the stream or cancelled the call.
   Cancelled
@@ -118,9 +120,13 @@ pub type Kind {
   Ended
 }
 
-/// The three timers of a call.
+/// The timers of a call. Only generation has the last two.
 pub type Timeout {
-  /// From the start of execution to the final event. Default 600 s.
+  /// From the start of execution to the final event, or to the whole
+  /// response in classification and transcription. Default 600 s, set with
+  /// `llm_wire.with_call_timeout` or `classify.with_timeout`. Transcription
+  /// uses the timer of the HTTP client it is given: 30 s unless
+  /// `http_gun.with_timeout` or `http_gun.with_deadline` sets another.
   WholeCall
   /// From the start of execution to the first progress event, covering
   /// admission, the response head and hidden reasoning. Default 180 s.

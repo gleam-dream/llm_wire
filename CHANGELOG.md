@@ -4,6 +4,12 @@ Release notes begin with the first published version ([ADR 0016](docs/adr/0016-r
 
 ## Unreleased
 
+### Breaking
+
+- **A transcription deadline or cancellation has the same error as in the other call types.** It is now `error.DeadlineExceeded(error.WholeCall)` or `error.Cancelled`, where it was `error.Http(_)`. Other HTTP failures, connect and idle timeouts included, are still `error.Http(_)`. The compiler does not show the change. See the [migration note](docs/MIGRATION.md).
+  - When the deadline passes while the response body is being read, the response's status and headers are no longer in the error. `llm_wire.advise` then gives `Backoff` where it gave the provider's `Retry-After` as `ProviderDelay`. In every other case the advice is the same as before.
+  - `error.name` changes from `http.deadline_exceeded` to `deadline_exceeded.whole_call` and from `http.cancelled` to `cancelled`. `error.kind` of a cancellation changes from `Transport` to `Ended`.
+
 ### Changed
 
 - **Every call type reads an endpoint address the same way.** Generation refused `HTTPS://` in upper case, and classification and transcription refused spaces or a line break around the address. All three now accept both. An empty port (`https://host:/v1`) and extra slashes at the end now work for generation too. Every address accepted before is still accepted. Which hosts may be reached without encryption is unchanged for each call type, and classification and transcription still need a path. Some texts of `error.InvalidSetting(error.Endpoint, _)` changed.
