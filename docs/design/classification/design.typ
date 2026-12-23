@@ -53,7 +53,7 @@
         [prepare], [pure wire encode and bounded JSON validation; default bearer key validation after pure admission], [positive live limits at most fixed receipt limits; endpoint/model/timeout valid],
         [custom headers], [replace bearer auth; unused bearer closure is not invoked], [header reveal occurs when building the HTTP request for execution],
         [run], [fresh call id/correlation; HTTP send buffers response under response limit], [600 s default request timeout, always finite; HTTP client idle/connect/pool policies remain],
-        [response], [UTF-8 check, status, bounded JSON, wire decode, candidate admission], [non-200 status has empty retained body and optional Retry-After; response body limit still applies],
+        [response], [status, UTF-8 check, bounded JSON, wire decode, candidate admission], [non-200 status has empty retained body and optional Retry-After, whatever its body holds; response body limit still applies],
         [success], [Outcome includes native answer and original request/response/state], [no tool loop, SSE stream or generation first-progress/idle timers],
       ))
       #points(

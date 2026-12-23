@@ -89,13 +89,9 @@ fn decode_response(raw: String) -> Result(runtime.Decoded, wire.Error) {
   use input <- result.try(
     wire.required(usage, "input_tokens") |> result.try(wire.integer),
   )
-  use output <- result.try(
+  use output <- result.map(
     wire.required(usage, "output_tokens") |> result.try(wire.integer),
   )
-  use Nil <- result.map(wire.require(
-    input >= 0 && output >= 0,
-    "negative classifier token usage",
-  ))
   runtime.Decoded(
     model,
     answers,

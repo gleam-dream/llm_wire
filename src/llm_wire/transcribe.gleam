@@ -12,15 +12,15 @@ import gleam/http/request
 import gleam/http/response
 import gleam/json
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{None}
 import gleam/result
 import gleam/string
-import gleam/uri
 import http_gun
 import http_gun/error as http_error
 import json/blueprint/value
 import llm_wire
 import llm_wire/error
+import llm_wire/internal/endpoint
 import llm_wire/internal/observe
 import llm_wire/internal/retry_after
 import llm_wire/limit
@@ -134,7 +134,10 @@ pub fn prepare(
         "must be positive",
       ))
   })
-  use endpoint <- result.try(admit_endpoint(config.endpoint))
+  // Audio and the key never travel unencrypted, not even to this machine.
+  use endpoint <- result.try(
+    endpoint.complete(config.endpoint, plaintext_hosts: []),
+  )
   let model = string.trim(settings.model)
   use Nil <- result.try(case model == "" {
     True -> Error(error.InvalidSetting(error.Model, "must be nonempty"))
@@ -238,34 +241,6 @@ fn visible_ascii(bytes: BitArray) -> Bool {
     <<>> -> True
     <<byte, rest:bytes>> if byte >= 33 && byte <= 126 -> visible_ascii(rest)
     _ -> False
-  }
-}
-
-fn admit_endpoint(
-  url: String,
-) -> Result(request.Request(String), error.PrepareError) {
-  let refused =
-    error.InvalidSetting(
-      error.Endpoint,
-      "requires an HTTPS host and path without userinfo, query, fragment or controls",
-    )
-  case uri.parse(url) {
-    Ok(uri.Uri(Some("https"), None, Some(host), port, path, None, None)) -> {
-      let valid_port = case port {
-        None -> True
-        Some(p) -> p > 0 && p <= 65_535
-      }
-      case
-        host != ""
-        && path != ""
-        && valid_port
-        && visible_ascii(bit_array.from_string(url))
-      {
-        True -> request.to(url) |> result.replace_error(refused)
-        False -> Error(refused)
-      }
-    }
-    _ -> Error(refused)
   }
 }
 
