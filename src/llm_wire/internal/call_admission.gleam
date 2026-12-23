@@ -118,22 +118,7 @@ pub fn validate_metadata(
   response_id: Option(String),
   provider_data: Option(String),
 ) -> Result(Nil, error.Error) {
-  let response_bytes = case response_id {
-    Some(id) -> bit_array.byte_size(bit_array.from_string(id))
-    None -> 0
-  }
-  let bytes =
-    list.fold(
-      calls,
-      response_bytes + option_string_bytes(provider_data),
-      fn(total, call) {
-        total
-        + bit_array.byte_size(bit_array.from_string(call.id))
-        + bit_array.byte_size(bit_array.from_string(call.name))
-        + option_string_bytes(call.provider_id)
-        + option_string_bytes(call.provider_state)
-      },
-    )
+  let bytes = metadata_bytes(calls, response_id, provider_data)
   case bytes > limits.provider_metadata_bytes_limit {
     True ->
       Error(error.LimitExceeded(
@@ -145,7 +130,24 @@ pub fn validate_metadata(
   }
 }
 
-fn option_string_bytes(value: Option(String)) -> Int {
+/// What `limit.ProviderMetadataBytes` counts, on a turn received or sent.
+pub fn metadata_bytes(
+  calls: List(message.ToolCall),
+  response_id: Option(String),
+  provider_data: Option(String),
+) -> Int {
+  use total, call <- list.fold(
+    calls,
+    option_bytes(response_id) + option_bytes(provider_data),
+  )
+  total
+  + bit_array.byte_size(bit_array.from_string(call.id))
+  + bit_array.byte_size(bit_array.from_string(call.name))
+  + option_bytes(call.provider_id)
+  + option_bytes(call.provider_state)
+}
+
+fn option_bytes(value: Option(String)) -> Int {
   case value {
     Some(text) -> bit_array.byte_size(bit_array.from_string(text))
     None -> 0

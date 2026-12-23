@@ -1,6 +1,3 @@
-import gleam/bit_array
-import gleam/list
-import gleam/string
 import json/blueprint/codec
 import json/blueprint/contract
 import json/blueprint/value
@@ -38,41 +35,6 @@ pub fn description(tool: Tool) -> String {
 
 pub fn schema(tool: Tool) -> codec.Schema {
   tool.schema
-}
-
-/// Why a name falls outside `^[a-zA-Z0-9_-]{1,64}$`.
-pub type NameCheck {
-  NameEmpty
-  NameCharacter(character: String)
-  NameLength(length: Int)
-}
-
-pub fn check_name(raw: String) -> Result(Nil, NameCheck) {
-  case raw {
-    "" -> Error(NameEmpty)
-    _ ->
-      case list.find(string.to_graphemes(raw), fn(c) { !is_name_char(c) }) {
-        Ok(character) -> Error(NameCharacter(character))
-        Error(Nil) ->
-          case bit_array.byte_size(bit_array.from_string(raw)) > 64 {
-            True ->
-              Error(NameLength(bit_array.byte_size(bit_array.from_string(raw))))
-            False -> Ok(Nil)
-          }
-      }
-  }
-}
-
-fn is_name_char(grapheme: String) -> Bool {
-  case <<grapheme:utf8>> {
-    <<c>> ->
-      { c >= 0x61 && c <= 0x7A }
-      || { c >= 0x41 && c <= 0x5A }
-      || { c >= 0x30 && c <= 0x39 }
-      || c == 0x5F
-      || c == 0x2D
-    _ -> False
-  }
 }
 
 /// Parse, schema-validate and natively decode argument text within
