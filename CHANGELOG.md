@@ -10,6 +10,9 @@ Release notes begin with the first published version ([ADR 0016](docs/adr/0016-r
 
 ### Fixed
 
+- **A stored Gemini turn replays however its tool arguments are written.** `prepare` compared the turn's `arguments_json` with Gemini's raw part as text, so it refused the turn when the two wrote the same arguments differently: `1e60` or `1.0e60`, a space after a colon, or the keys in another order. It now compares them as JSON values. Arguments with another value are still refused.
+  - A later version may keep the text of Gemini's arguments as Gemini wrote it. This version can replay the conversations that such a version stores, so you can roll back to it. 0.7.0 refuses many of them.
+  - What a tool receives is unchanged.
 - **A failed call keeps the usage that arrived with the failure.** `Failure.usage` was `None` when the provider reported usage in the event that ended the response, such as OpenAI's `response.failed`, an Anthropic error after `message_start`, a prompt Google blocked, or a custom adapter's `provider.failed(error, usage)`. It also lost an earlier `UsageUpdate` when the output did not decode (`error.InvalidOutput`) ([#60](https://github.com/gleam-dream/llm_wire/pull/60)).
   - After an Anthropic error that follows `message_start`, the output count is partial: it is what Anthropic had reported by then.
   - An Anthropic stream that ends without an ending event before its first `message_delta`, such as a dropped connection, still reports `usage: None`.
