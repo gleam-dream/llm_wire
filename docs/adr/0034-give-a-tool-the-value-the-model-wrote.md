@@ -13,3 +13,9 @@ Proposed with the change that adds it; the pull request's merge accepts it.
 - **A repeated name inside one object is refused.** Blueprint does not read such JSON, and which of the two values the model meant cannot be known.
 - Rejected: keep Gemini's own text. It needs a second JSON reader that finds where the arguments start and end, and no tool can use the difference.
 - A stored turn is still checked against its raw parts by value, because an earlier version may have stored it.
+
+## Side effects and evidence
+
+- The text of a number in `arguments_json` can differ from Gemini's, and a reply with a repeated name fails with `error.Protocol`.
+- Arguments that go back to Gemini or Anthropic as an object are read with the same exact values.
+- `test/llm_wire_google_test.gleam` sends numbers that no float holds through a call, the tool's codec, the raw part and the next request, signed and unsigned, and refuses a repeated name. It also replays turns whose two copies are written differently.
