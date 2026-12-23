@@ -9,7 +9,7 @@ These changes are on `main` and not released yet.
 | [An error reply that breaks off is a `Status`](#an-error-reply-that-breaks-off-is-a-status)              | Code that retries only on `MayHelp`, or reads `error.kind` or `error.name` |
 | [A usage update is a running total](#a-usage-update-is-a-running-total)                                  | Code that adds `UsageUpdate` values together                               |
 | [A transcription deadline is `DeadlineExceeded`](#a-transcription-deadline-is-deadlineexceeded)          | Code that handles a transcription failure                                  |
-| [Gemini's numbers are exact](#geminis-numbers-are-exact)                                                 | Code that parses `arguments_json` itself                                   |
+| [Tool arguments are the same JSON value](#tool-arguments-are-the-same-json-value)                        | Code that reads, compares or hashes the text of `arguments_json`           |
 
 ## A custom adapter's step says what one event showed
 
@@ -144,11 +144,11 @@ Names and kinds change too, in logs, stored records and code that reads them:
 | `error.name` of a cancellation    | `http.cancelled`         | `cancelled`                    |
 | `error.kind` of a cancellation    | `Transport`              | `Ended`                        |
 
-## Gemini's numbers are exact
+## Tool arguments are the same JSON value
 
-**What changed.** The numbers in a Gemini tool call reach the tool exactly as Gemini wrote them. They passed through a float before.
+**What changed.** A tool receives the same JSON value that the model wrote, on every provider. The text of that value is not promised. Gemini's numbers passed through a float before; they are now exact, however long. An argument that Gemini sends as `20.0` can come back as `20` in `ToolCall.arguments_json`.
 
-**What to do.** Nothing, if you read arguments with `tool.decode_arguments` or a Blueprint codec. If you parse `ToolCall.arguments_json` yourself, a whole number that arrived as `1.0` can now arrive as `1`:
+**What to do.** Nothing, if you read arguments with `tool.decode_arguments` or a Blueprint codec. If you compare the text of `arguments_json`, or store a hash of it, compare the value instead. If you parse the text yourself, accept a whole number in both forms:
 
 ```gleam
 // Before

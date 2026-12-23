@@ -8,7 +8,7 @@ Proposed with the change that adds it; the pull request's merge accepts it.
 
 ## Decision
 
-- **A tool gets the same value, not always the same text.** Every number is exact. `1.0` and `1.00` are the same value, and Gemini's come out as `1`. The owner ruled this on 2026-12-23.
+- **A tool gets the same JSON value, not always the same text, on every provider.** Every number is exact. `1.0` and `1.00` are the same value, and Gemini's come out as `1`. JSON Blueprint defines what the same value is. The owner ruled this on 2026-12-23.
 - **The Gemini reducer reads each reply with Blueprint's exact JSON values.** No number passes through a float, neither in the arguments nor in the raw parts that go back to Gemini.
 - **A repeated name inside one object is refused.** Blueprint does not read such JSON, and which of the two values the model meant cannot be known.
 - Rejected: keep Gemini's own text. It needs a second JSON reader that finds where the arguments start and end, and no tool can use the difference.
