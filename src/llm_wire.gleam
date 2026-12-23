@@ -67,7 +67,6 @@ import llm_wire/internal/adapter
 import llm_wire/internal/api
 import llm_wire/internal/call
 import llm_wire/internal/config
-import llm_wire/internal/error_body
 import llm_wire/internal/google
 import llm_wire/internal/http_client
 import llm_wire/internal/limits
@@ -172,6 +171,9 @@ pub type Sent {
   /// (Anthropic `server_tool_use`, or an OpenAI hosted tool item such as
   /// `web_search_call`) is also MaybeSent: that tool may already have had
   /// its effect.
+  /// An error status whose body broke off is MaybeSent as well, also a 401 or
+  /// a 429: this field says that the reply did not arrive whole, and
+  /// `error.Status` says that the provider refused the call.
   MaybeSent
   /// The provider finished its response, with an error status, a reported
   /// error or content that failed admission, and LLM Wire saw no
@@ -781,7 +783,7 @@ pub fn failure(
   provider: message.Provider,
 ) -> Failure {
   Failure(
-    error: stream_types.reported(problem, observed.error_reply),
+    error: problem,
     sent: case observed.hosted_tool, delivery {
       False, stream_types.NoRequestSent -> NotSent
       False, stream_types.ResponseCompleted -> Completed
@@ -859,24 +861,28 @@ pub fn describe_failure(failure: Failure) -> String {
 /// 429, 500, 502, 503 and 504 (and Anthropic's 529) may help. Provider error
 /// codes are matched exactly per provider, in a stream error and in an error
 /// status's `code`, where a known code decides before the status: OpenAI's
-/// `insufficient_quota` 429 will not help. A 429 whose JSON body was cut
-/// before its code could be read is `Unknown`: it may be a passing limit or a
-/// used-up quota. A Google `RESOURCE_EXHAUSTED` status whose `QuotaFailure`
+/// `insufficient_quota` 429 will not help. A 429 whose body was cut
+/// (`error.CutBody`) before its code could be read is `Unknown`: it may be a
+/// passing limit or a used-up quota. A Google `RESOURCE_EXHAUSTED` status whose `QuotaFailure`
 /// details name a per-day quota will not help unchanged, with `Backoff`;
 /// other quota overruns may help. Prose is never parsed. The `delay` is
 /// `ProviderDelay` when the provider sent a readable `Retry-After` (delay
 /// seconds or an HTTP date), or, for a Google quota overrun that may help,
 /// a `RetryInfo` delay, and `Backoff` otherwise. An exhausted Google quota
 /// is always `Backoff`, even with a `Retry-After`: waiting does not clear
-/// it. LLM Wire never retries by itself, and `MayHelp`
-/// does not make a `MaybeSent` call free: it may have spent tokens.
+/// it. LLM Wire never retries by itself.
+///
+/// The advice does not look at `failure.sent`. A `MaybeSent` call may have
+/// spent tokens, and one of the provider's own tools may have had its effect,
+/// so another attempt can do both again. Decide that first:
 ///
 /// ```gleam
-/// case llm_wire.advise(failure) {
-///   RetryAdvice(MayHelp, delay: ProviderDelay(wait)) if snoozes < max_snoozes ->
+/// case failure.sent, llm_wire.advise(failure) {
+///   MaybeSent, _ if !may_repeat -> give_up(llm_wire.describe_failure(failure))
+///   _, RetryAdvice(MayHelp, delay: ProviderDelay(wait)) if snoozes < max_snoozes ->
 ///     snooze(wait)
-///   RetryAdvice(MayHelp, delay: _) -> retry_with_backoff()
-///   RetryAdvice(_, _) -> give_up(llm_wire.describe_failure(failure))
+///   _, RetryAdvice(MayHelp, delay: _) -> retry_with_backoff()
+///   _, RetryAdvice(_, _) -> give_up(llm_wire.describe_failure(failure))
 /// }
 /// ```
 pub fn advise(failure: Failure) -> RetryAdvice {
@@ -901,7 +907,14 @@ pub fn advise(failure: Failure) -> RetryAdvice {
     // structured details tell a per-day quota from a passing rate, and its
     // RetryInfo delay stands in for Retry-After (ADR 0029). An exhausted
     // quota is not worth waiting for, so its delay is not passed on.
-    error.Status(_, Some("RESOURCE_EXHAUSTED"), _, body, after)
+    error.Status(_, Some("RESOURCE_EXHAUSTED"), _, error.WholeBody(body), after)
+      | error.Status(
+        _,
+        Some("RESOURCE_EXHAUSTED"),
+        _,
+        error.CutBody(body),
+        after,
+      )
       if failure.provider == message.Google
     -> {
       let details = google.quota_details(body)
@@ -924,9 +937,9 @@ pub fn advise(failure: Failure) -> RetryAdvice {
               | 429, message.Anthropic
               | 429, message.Google
               ->
-                case error_body.is_cut(body) {
-                  True -> Unknown
-                  False -> MayHelp
+                case body {
+                  error.CutBody(_) -> Unknown
+                  error.WholeBody(_) | error.UnreadBody -> MayHelp
                 }
               _, _ -> assess_status(failure.provider, status)
             }

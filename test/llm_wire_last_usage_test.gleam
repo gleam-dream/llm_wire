@@ -99,12 +99,16 @@ fn ending_config(
     "https://provider.invalid",
     fn(_request, _tools, _format) { Ok(provider.encoded("/events", "{}")) },
     fn() {
-      provider.reducer(0, fn(seen, _event) {
-        case seen {
-          0 -> provider.continue(1, progress)
-          _ -> provider.end(terminal, last)
-        }
-      })
+      provider.reducer(
+        0,
+        fn(seen, _event) {
+          case seen {
+            0 -> provider.continue(1, progress)
+            _ -> provider.end(terminal, None, last)
+          }
+        },
+        starts_hosted_tool: fn(_) { False },
+      )
     },
   )
   |> provider.config

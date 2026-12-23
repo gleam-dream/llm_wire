@@ -30,7 +30,7 @@ fn configured_adapter(
   identity: message.Provider,
 ) -> provider.Adapter {
   provider.new(identity, endpoint, encode_request, fn() {
-    provider.reducer(Turn("", []), step)
+    provider.reducer(Turn("", []), step, starts_hosted_tool: fn(_) { False })
   })
   |> provider.with_headers(fn() { [#("X-Fixture", "fourth")] })
 }
@@ -160,9 +160,9 @@ fn step(turn: Turn, event: provider.Event) -> provider.Step(Turn) {
           )
         Error(problem) -> provider.reject(problem, [])
       }
-    Some("done") -> provider.end(finished(turn), [])
+    Some("done") -> provider.end(finished(turn), None, [])
     Some("oversized_done") ->
-      provider.end(finished(Turn(..turn, text: event.data)), [
+      provider.end(finished(Turn(..turn, text: event.data)), None, [
         message.TextDelta("0", event.data),
       ])
     Some("long_id") ->
@@ -175,14 +175,15 @@ fn step(turn: Turn, event: provider.Event) -> provider.Step(Turn) {
     Some("metadata_tool") -> {
       let call = message.tool_call("call-1", "calc", "{\"x\":7}")
       let calls = [message.ToolCall(..call, provider_state: Some(event.data))]
-      provider.end(finished(Turn(..turn, calls:)), [])
+      provider.end(finished(Turn(..turn, calls:)), None, [])
     }
     Some("limited") ->
-      provider.end(provider.output_limited(turn.text, turn.calls), [])
-    Some("refusal") -> provider.end(provider.refused(event.data), [])
+      provider.end(provider.output_limited(turn.text, turn.calls), None, [])
+    Some("refusal") -> provider.end(provider.refused(event.data), None, [])
     Some("failure") ->
       provider.end(
         provider.failed(error.Provider(Some("fixture"), event.data)),
+        None,
         [],
       )
     Some("extension") ->

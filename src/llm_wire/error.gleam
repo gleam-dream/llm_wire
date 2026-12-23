@@ -48,14 +48,14 @@ pub type Error {
   /// `"insufficient_quota"` or `"context_length_exceeded"`; Anthropic's
   /// `error.type`, such as `"overloaded_error"`; Google's `error.status`,
   /// such as `"RESOURCE_EXHAUSTED"`. Each is `None` when the body does not
-  /// carry it, as with a proxy's page. `body` is what arrived of the body,
-  /// at most `limit.ErrorBodyBytes`. `retry_after` comes from a `Retry-After`
-  /// header in seconds or as an HTTP date.
+  /// carry it, as with a proxy's page, or when the part that holds it did not
+  /// arrive. `body` says how much of the body there is. `retry_after` comes
+  /// from a `Retry-After` header in seconds or as an HTTP date.
   Status(
     status: Int,
     code: Option(String),
     message: Option(String),
-    body: String,
+    body: ErrorBody,
     retry_after: Option(Duration),
   )
   /// The provider reported an error inside the stream.
@@ -118,6 +118,18 @@ pub type Kind {
   OverLimit
   /// `Cancelled` or `Stopped`: the call ended locally before a result.
   Ended
+}
+
+/// The body of a reply with an error status.
+pub type ErrorBody {
+  /// The whole body.
+  WholeBody(text: String)
+  /// The body broke off: a deadline, a dropped connection, or more than
+  /// `limit.ErrorBodyBytes`. `arrived` is the part before that, up to its last
+  /// whole character. The provider's code may have been in the rest.
+  CutBody(arrived: String)
+  /// Classification and transcription do not read the body of an error.
+  UnreadBody
 }
 
 /// The timers of a call. Only generation has the last two.

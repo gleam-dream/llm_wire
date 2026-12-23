@@ -10,19 +10,22 @@ A call that fails must say what it cost, whether something may already have happ
 
 - **A step says three things:** the progress its event showed, usage included; whether a provider-hosted tool started; and what happens next, which is `Continue`, `Ended` or `Rejected`. An event that is refused still states its facts.
 - **An ending carries no facts,** and leaves no state. Nothing can be read after it, so the separate `terminal` function is gone.
-- **The owner keeps the facts,** and one function builds every `Failure` from them. A hosted tool makes `sent` `MaybeSent`, however the call then fails.
-- **`provider` breaks once.** Custom adapters use the same step as the built-in ones: `continue`, `end`, `reject` and `hosted_tool_started`.
+- **The owner keeps the facts,** and one function builds every `Failure` of a stream from them. A hosted tool makes `sent` `MaybeSent`, however the call then fails.
+- **`provider` breaks once.** A custom adapter answers with `continue`, `end` or `reject`.
+- **An author cannot leave a fact out.** `end` takes the final usage, and `None` says that the provider sent none. `reducer` takes `starts_hosted_tool`, which LLM Wire asks about every event. It is not part of the step, because a step that forgets it would say `Completed`, the unsafe answer.
 - **Usage is a running total, and only the newest waits for a reader.** It takes no place in the progress queue, so a full queue cannot fail a call because of it. A slow reader sees fewer updates, and one can come before text that arrived earlier. The owner of the project ruled this on 2026-12-23.
 - **Closing a stream still reports no cost.** `close` answers `Closed` or `AlreadyEnded`. A second function can report it later without a break.
 
 ## Limits
 
-- The types cannot tell "no hosted tool started" from "the adapter did not say". ADR 0030 lists what the built-in reducers recognise. Anthropic's `mcp_tool_use`, Gemini's code execution and grounding, and unknown kinds of tool are documented and not reported, because LLM Wire has no option that turns them on.
+- An adapter whose `starts_hosted_tool` is wrong is still wrong. ADR 0030 lists what the built-in reducers recognise. Anthropic's `mcp_tool_use`, Gemini's code execution and grounding, and unknown kinds of tool are documented and not reported, because LLM Wire has no option that turns them on.
 - A successful outcome does not say that a hosted tool ran.
 - Classification and transcription do not use this step.
 
 ## Rejected
 
+- A usage inside every ending: six places for one fact, and `reject` has no ending.
+- A mark that a step sets, `hosted_tool_started(step)`: the author can forget it, and nothing shows that.
 - Facts beside the ending, with `terminal` kept: it breaks the same authors and leaves two routes for one fact.
 - One more condition in each path that forgets: the next path can forget again.
 - Skip a usage update that meets a full queue: a slow reader sees old counts, and a caller who closes may never see the newest.

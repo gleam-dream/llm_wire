@@ -37,7 +37,7 @@ fn prospect(
 }
 
 fn status(code: Int) -> error.Error {
-  error.Status(code, None, None, "", None)
+  error.Status(code, None, None, error.WholeBody(""), None)
 }
 
 pub fn local_error_causes_have_separate_prospects_test() {
@@ -218,7 +218,7 @@ pub fn status_prospect_reads_the_provider_code_not_the_body_test() {
       status: 429,
       code: Some("insufficient_quota"),
       message: Some("You exceeded your current quota."),
-      body: "{}",
+      body: error.WholeBody("{}"),
       retry_after: Some(duration.seconds(60)),
     ),
   ))
@@ -234,7 +234,7 @@ pub fn status_prospect_reads_the_provider_code_not_the_body_test() {
       status: 429,
       code: None,
       message: None,
-      body: "{\"error\":{\"code\":\"insufficient_quota\"}}",
+      body: error.WholeBody("{\"error\":{\"code\":\"insufficient_quota\"}}"),
       retry_after: None,
     ),
   ))
@@ -246,7 +246,7 @@ pub fn status_prospect_reads_the_provider_code_not_the_body_test() {
       status: 400,
       code: Some("a_new_code"),
       message: None,
-      body: "retry later",
+      body: error.WholeBody("retry later"),
       retry_after: Some(duration.seconds(1)),
     ),
   ))
@@ -363,9 +363,19 @@ pub fn a_provider_delay_and_a_missing_one_are_different_advice_test() {
   let with_header =
     failure(
       message.OpenAI,
-      error.Status(503, None, None, "", Some(duration.seconds(30))),
+      error.Status(
+        503,
+        None,
+        None,
+        error.WholeBody(""),
+        Some(duration.seconds(30)),
+      ),
     )
-  let without = failure(message.OpenAI, error.Status(503, None, None, "", None))
+  let without =
+    failure(
+      message.OpenAI,
+      error.Status(503, None, None, error.WholeBody(""), None),
+    )
   llm_wire.advise(with_header)
   |> should.equal(llm_wire.RetryAdvice(
     llm_wire.MayHelp,
@@ -405,12 +415,21 @@ pub fn a_scheduler_chooses_snooze_backoff_or_discard_from_the_advice_test() {
       llm_wire.RetryAdvice(_, _) -> "discard"
     }
   }
-  let limited = error.Status(429, None, None, "", Some(duration.seconds(2)))
+  let limited =
+    error.Status(
+      429,
+      None,
+      None,
+      error.WholeBody(""),
+      Some(duration.seconds(2)),
+    )
   choose(limited, 0) |> should.equal("snooze")
   // Past the cap, the same advice spends an attempt instead.
   choose(limited, max_snoozes) |> should.equal("backoff")
-  choose(error.Status(529, None, None, "", None), 0) |> should.equal("backoff")
-  choose(error.Status(401, None, None, "", None), 0) |> should.equal("discard")
+  choose(error.Status(529, None, None, error.WholeBody(""), None), 0)
+  |> should.equal("backoff")
+  choose(error.Status(401, None, None, error.WholeBody(""), None), 0)
+  |> should.equal("discard")
 }
 
 // --- Google quota details (ADR 0029) -----------------------------------------
@@ -422,7 +441,13 @@ fn google_quota(details: String, after: Option(duration.Duration)) {
     <> "]}}"
   llm_wire.advise(failure(
     message.Google,
-    error.Status(429, Some("RESOURCE_EXHAUSTED"), None, body, after),
+    error.Status(
+      429,
+      Some("RESOURCE_EXHAUSTED"),
+      None,
+      error.WholeBody(body),
+      after,
+    ),
   ))
 }
 
@@ -574,7 +599,13 @@ pub fn google_malformed_quota_details_change_nothing_test() {
     fn(body) {
       llm_wire.advise(failure(
         message.Google,
-        error.Status(429, Some("RESOURCE_EXHAUSTED"), None, body, None),
+        error.Status(
+          429,
+          Some("RESOURCE_EXHAUSTED"),
+          None,
+          error.WholeBody(body),
+          None,
+        ),
       ))
       |> should.equal(llm_wire.RetryAdvice(llm_wire.MayHelp, llm_wire.Backoff))
     },
@@ -590,7 +621,13 @@ pub fn quota_details_are_read_only_from_google_test() {
     <> "]}}"
   llm_wire.advise(failure(
     message.OpenAI,
-    error.Status(429, Some("RESOURCE_EXHAUSTED"), None, body, None),
+    error.Status(
+      429,
+      Some("RESOURCE_EXHAUSTED"),
+      None,
+      error.WholeBody(body),
+      None,
+    ),
   )).prospect
   |> should.equal(llm_wire.MayHelp)
 }
@@ -598,31 +635,41 @@ pub fn quota_details_are_read_only_from_google_test() {
 const cut_quota =
   "{\"error\": {\"message\": \"Quota \\u00e9 🚀\", \"n\": -1.5e3, \"param\": null, \"code\": \"insufficient_quota\"}}"
 
-/// Wherever a 429's JSON is cut, its code cannot be read, so the advice does
+/// Wherever a 429's body is cut, its code cannot be read, so the advice does
 /// not claim that a retry may help.
 pub fn a_429_cut_anywhere_is_unknown_test() {
   let characters = string.to_graphemes(cut_quota)
   list.take(characters, list.length(characters) - 1)
   |> list.scan("", string.append)
-  |> list.each(fn(body) {
-    let cut = error.Status(429, None, None, body, None)
+  |> list.append(["", "<html>", "slow down", "[1"])
+  |> list.each(fn(arrived) {
+    let cut = error.Status(429, None, None, error.CutBody(arrived), None)
     list.each([message.OpenAI, message.Anthropic, message.Google], fn(provider) {
-      assert prospect(provider, cut) == llm_wire.Unknown as body
+      assert prospect(provider, cut) == llm_wire.Unknown as arrived
     })
     // The code of a custom provider is never judged, cut or whole.
     assert prospect(message.Custom("c"), cut) == llm_wire.MayHelp
     // Only a 429 can be either.
-    assert prospect(message.OpenAI, error.Status(503, None, None, body, None))
-      == llm_wire.MayHelp
+    let busy = error.Status(503, None, None, error.CutBody(arrived), None)
+    assert prospect(message.OpenAI, busy) == llm_wire.MayHelp
   })
 }
 
-pub fn a_429_without_a_cut_object_may_help_test() {
-  list.each(
-    ["", "{}", "{\"error\": {}}", "<html>", "slow down", "[1"],
-    fn(body) {
-      let whole = error.Status(429, None, None, body, None)
-      assert prospect(message.OpenAI, whole) == llm_wire.MayHelp as body
-    },
-  )
+/// The text does not decide: the same one in a whole body may help.
+pub fn a_429_with_a_whole_or_unread_body_may_help_test() {
+  let bodies = ["", "{}", "{\"error\": {}}", "{\"err", "<html>", "[1"]
+  [error.UnreadBody, ..list.map(bodies, error.WholeBody)]
+  |> list.each(fn(body) {
+    let limited = error.Status(429, None, None, body, None)
+    assert prospect(message.OpenAI, limited) == llm_wire.MayHelp
+      as string.inspect(body)
+  })
+}
+
+/// All of the JSON can arrive before the connection breaks. What it says then
+/// counts.
+pub fn a_cut_body_with_a_readable_code_is_judged_by_it_test() {
+  let code = Some("insufficient_quota")
+  let cut = error.Status(429, code, None, error.CutBody(cut_quota), None)
+  assert prospect(message.OpenAI, cut) == llm_wire.WillNotHelpUnchanged
 }

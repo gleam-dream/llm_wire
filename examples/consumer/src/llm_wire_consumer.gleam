@@ -314,7 +314,9 @@ pub fn acme_config(api_key: String) -> llm_wire.Config {
     message.Custom("acme"),
     "https://llm.acme.test/v1",
     acme_encode,
-    fn() { provider.reducer("", acme_step) },
+    fn() {
+      provider.reducer("", acme_step, starts_hosted_tool: fn(_) { False })
+    },
   )
   |> provider.with_headers(fn() { [#("authorization", "Bearer " <> api_key)] })
   |> provider.config
@@ -351,16 +353,11 @@ fn acme_step(text: String, event: provider.Event) -> provider.Step(String) {
     Some("done") ->
       case int.parse(event.data) {
         Ok(tokens) ->
-          provider.end(provider.text(text), [
-            message.UsageUpdate(message.Usage(
-              0,
-              tokens,
-              tokens,
-              None,
-              None,
-              None,
-            )),
-          ])
+          provider.end(
+            provider.text(text),
+            Some(message.Usage(0, tokens, tokens, None, None, None)),
+            [],
+          )
         Error(Nil) ->
           provider.reject(error.Protocol("done carries a token count"), [])
       }

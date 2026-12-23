@@ -40,7 +40,7 @@ fn unread(
       "https://provider.invalid",
       fn(_, _, _) { Ok(provider.encoded("/events", "{}")) },
       fn() {
-        provider.reducer(0, fn(seen, _) {
+        adapter.reducer(0, fn(seen, _) {
           let assert [step, ..] = list.drop(steps, seen)
           case step.next {
             adapter.Continue(_) ->
@@ -118,7 +118,7 @@ pub fn unread_counts_are_handed_over_once_test() {
       [
         provider.continue(0, [counts(1), counts(2)]),
         provider.continue(0, [text("a")]),
-        provider.end(provider.text("a"), []),
+        provider.end(provider.text("a"), None, []),
       ],
       [],
     )
@@ -135,7 +135,7 @@ pub fn a_queue_full_by_bytes_has_nothing_to_do_with_counts_test() {
     unread(
       [
         provider.continue(0, [text("a")]),
-        provider.end(provider.text("a"), [counts(7)]),
+        provider.end(provider.text("a"), None, [counts(7)]),
       ],
       [#(limit.QueueBytes, 34)],
     )
@@ -152,7 +152,7 @@ pub fn counts_take_no_place_from_output_test() {
     unread(
       [
         provider.continue(0, [counts(1)]),
-        provider.end(provider.text("a"), [text("a")]),
+        provider.end(provider.text("a"), None, [text("a")]),
       ],
       [#(limit.QueueCount, 1)],
     )
@@ -207,8 +207,8 @@ pub fn a_hosted_tool_is_known_after_every_ending_test() {
   let stream =
     unread(
       [
-        provider.continue(0, []) |> provider.hosted_tool_started,
-        provider.end(terminal, []),
+        provider.continue(0, []) |> adapter.hosted_tool_started,
+        provider.end(terminal, None, []),
       ],
       [],
     )
@@ -223,8 +223,7 @@ pub fn a_late_response_head_does_not_change_the_ending_test() {
   let failure = error.DeadlineExceeded(error.WholeCall)
   owner.feed_failure(stream, failure, stream_types.MayHaveReachedProvider)
   owner.request_was_sent(stream, Some(stream_types.ErrorReply(429, None, <<>>)))
-  let #(outcome, observed) = ending(stream)
+  let #(outcome, _) = ending(stream)
   assert outcome
     == stream_types.StreamFailed(failure, stream_types.MayHaveReachedProvider)
-  assert observed.error_reply == None
 }

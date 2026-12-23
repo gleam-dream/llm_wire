@@ -150,7 +150,7 @@ pub fn scripted_status_fails_after_the_request_was_sent_test() {
     429,
     None,
     None,
-    "{\"error\":\"slow down\"}",
+    error.WholeBody("{\"error\":\"slow down\"}"),
     None,
   ))
   // A finished response with an error status is `Completed` (it was
@@ -360,7 +360,8 @@ pub fn events_for_status_still_fails_with_the_status_test() {
       request([llm_wire.user("Hi")]),
       testing.http_status(message.Custom("scripted"), 503, "busy"),
     )
-  failure.error |> should.equal(error.Status(503, None, None, "busy", None))
+  failure.error
+  |> should.equal(error.Status(503, None, None, error.WholeBody("busy"), None))
   failure.provider |> should.equal(provider)
 }
 
@@ -439,7 +440,8 @@ pub fn interrupted_on_the_scripted_wire_fails_the_call_test() {
 pub fn rate_limited_is_a_429_status_in_every_wire_test() {
   use #(provider, config) <- list.each(wires())
   let assert Error(failure) = run_in(config, testing.rate_limited(provider))
-  let assert error.Status(429, _, _, body, None) = failure.error
+  let assert error.Status(429, _, _, error.WholeBody(body), None) =
+    failure.error
   string.contains(body, "Rate limit reached") |> should.be_true
   failure.provider |> should.equal(provider)
   failure.sent |> should.equal(llm_wire.Completed)
@@ -560,7 +562,8 @@ pub fn http_status_fails_with_that_status_in_every_wire_test() {
   use #(provider, config) <- list.each(wires())
   let assert Error(failure) =
     run_in(config, testing.http_status(provider, 400, "bad request"))
-  let assert error.Status(400, _, _, body, None) = failure.error
+  let assert error.Status(400, _, _, error.WholeBody(body), None) =
+    failure.error
   string.contains(body, "bad request") |> should.be_true
   llm_wire.advise(failure).prospect
   |> should.equal(llm_wire.WillNotHelpUnchanged)
@@ -640,7 +643,10 @@ pub fn http_response_of_an_interrupted_reply_has_the_chunks_so_far_test() {
 
 pub fn failure_builds_what_a_failed_call_returns_test() {
   let built =
-    testing.failure(message.OpenAI, error.Status(429, None, None, "slow", None))
+    testing.failure(
+      message.OpenAI,
+      error.Status(429, None, None, error.WholeBody("slow"), None),
+    )
   built.provider |> should.equal(message.OpenAI)
   built.sent |> should.equal(llm_wire.Completed)
   built.partial_output |> should.be_false
@@ -682,7 +688,10 @@ pub fn failure_follows_the_error_for_what_was_sent_test() {
 
 pub fn a_built_failure_feeds_advise_and_describe_test() {
   let built =
-    testing.failure(message.Anthropic, error.Status(529, None, None, "", None))
+    testing.failure(
+      message.Anthropic,
+      error.Status(529, None, None, error.WholeBody(""), None),
+    )
   llm_wire.advise(built).prospect |> should.equal(llm_wire.MayHelp)
   llm_wire.describe_failure(built)
   |> string.contains("anthropic")

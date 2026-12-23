@@ -279,7 +279,7 @@ pub fn real_http_error_response_test() {
     429,
     None,
     None,
-    "{\"error\": \"rate_limited\"}",
+    error.WholeBody("{\"error\": \"rate_limited\"}"),
     Some(duration.seconds(3)),
   ))
 
@@ -302,7 +302,7 @@ pub fn buffered_http_status_failure_records_response_bytes_test() {
       llm_wire.request("gpt-test", [llm_wire.user("hello")]),
     )
   let assert Error(failure) = llm_wire.run(owned_http, prepared)
-  let assert error.Status(429, _, _, "busy", _) = failure.error
+  let assert error.Status(429, _, _, error.WholeBody("busy"), _) = failure.error
   // Completed means the provider finished its response, including an error status.
   failure.sent |> should.equal(llm_wire.Completed)
   fake_server.stop(server)
@@ -318,7 +318,8 @@ pub fn gun_refuses_redirects_instead_of_following_them_test() {
   let result =
     client.open_openai_stream(owned_http, server.port, fn(c) { c }, [])
   let assert Error(failure) = opening_failure(result)
-  failure.error |> should.equal(error.Status(302, None, None, "", None))
+  failure.error
+  |> should.equal(error.Status(302, None, None, error.WholeBody(""), None))
   fake_server.stop(server)
 }
 
@@ -602,8 +603,11 @@ pub fn an_error_body_past_its_bound_keeps_the_status_test() {
       [],
     )
   let assert Error(failure) = opening_failure(result)
-  let assert error.Status(status: 500, body: "xxxxxxxxxxxxxxxx", ..) =
-    failure.error
+  let assert error.Status(
+    status: 500,
+    body: error.CutBody("xxxxxxxxxxxxxxxx"),
+    ..,
+  ) = failure.error
   assert failure.sent == llm_wire.MaybeSent
   fake_server.stop(server)
 }

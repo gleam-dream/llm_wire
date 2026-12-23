@@ -171,9 +171,13 @@ fn final_text_config() -> llm_wire.Config {
       ))
     },
     fn() {
-      provider.reducer(Nil, fn(_, event: provider.Event) {
-        provider.end(provider.text(event.data), [])
-      })
+      provider.reducer(
+        Nil,
+        fn(_, event: provider.Event) {
+          provider.end(provider.text(event.data), None, [])
+        },
+        starts_hosted_tool: fn(_) { False },
+      )
     },
   )
   |> provider.config
@@ -677,7 +681,13 @@ fn custom_path_config(path: String) -> llm_wire.Config {
     message.Custom("path-check"),
     "https://custom.example.test/v1",
     fn(_request, _tools, _format) { Ok(provider.encoded(path, "{}")) },
-    fn() { provider.reducer(Nil, fn(s, _) { provider.continue(s, []) }) },
+    fn() {
+      provider.reducer(
+        Nil,
+        fn(s, _) { provider.continue(s, []) },
+        starts_hosted_tool: fn(_) { False },
+      )
+    },
   )
   |> provider.config
 }

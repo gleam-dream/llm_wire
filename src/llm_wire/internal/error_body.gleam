@@ -15,7 +15,6 @@ import gleam/bit_array
 import gleam/dynamic/decode
 import gleam/json
 import gleam/option.{type Option, None, Some}
-import gleam/string
 
 /// The body as text. A body cut inside a character keeps the ones before it.
 pub fn text(body: BitArray) -> String {
@@ -30,13 +29,6 @@ fn whole_characters(body: BitArray, may_drop: Int) -> String {
       whole_characters(rest, may_drop - 1)
     Error(Nil), _ -> "Invalid UTF-8 error response"
   }
-}
-
-/// Whether the body is a JSON object that broke off, so that a code it may
-/// have carried cannot be read.
-pub fn is_cut(body: String) -> Bool {
-  string.starts_with(string.trim_start(body), "{")
-  && json.parse(body, decode.success(Nil)) == Error(json.UnexpectedEndOfInput)
 }
 
 /// The provider's error code and message, each `None` when the body does

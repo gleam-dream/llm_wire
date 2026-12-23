@@ -175,7 +175,7 @@ pub fn status_and_uncertain_transport_failures_never_retry_test() -> Nil {
     429,
     None,
     None,
-    "",
+    wire_error.UnreadBody,
     Some(duration.seconds(30)),
   ))
   failure.sent |> should.equal(llm_wire.Completed)
@@ -383,7 +383,13 @@ pub fn an_error_reply_cut_short_keeps_its_status_and_wait_test() -> Nil {
   let client = playback_client([testing.Respond(refused, ending)])
   let assert Error(failure) = run(client)
   assert failure.error
-    == wire_error.Status(429, None, None, "", Some(duration.seconds(9)))
+    == wire_error.Status(
+      429,
+      None,
+      None,
+      wire_error.UnreadBody,
+      Some(duration.seconds(9)),
+    )
   assert failure.sent == llm_wire.MaybeSent
   http_gun.stop(client)
 }
@@ -399,7 +405,13 @@ pub fn a_truncated_error_reply_keeps_its_status_and_wait_test() -> Nil {
   let assert Error(failure) =
     run(http_gun.with_body_limit(client, 8, http_gun.Truncate))
   assert failure.error
-    == wire_error.Status(429, None, None, "", Some(duration.seconds(9)))
+    == wire_error.Status(
+      429,
+      None,
+      None,
+      wire_error.UnreadBody,
+      Some(duration.seconds(9)),
+    )
   assert failure.sent == llm_wire.MaybeSent
   assert llm_wire.advise(failure)
     == llm_wire.RetryAdvice(

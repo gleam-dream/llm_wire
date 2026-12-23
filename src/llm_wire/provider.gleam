@@ -13,7 +13,7 @@
 ////
 //// let config =
 ////   provider.new(message.Custom("acme"), "https://llm.acme.test/v1", encode, fn() {
-////     provider.reducer(initial_state, step)
+////     provider.reducer(initial_state, step, starts_hosted_tool: fn(_) { False })
 ////   })
 ////   |> provider.with_headers(fn() { [#("authorization", "Bearer " <> key())] })
 ////   |> provider.config
@@ -42,14 +42,15 @@
 //// with the adapter or a configuration.
 
 import gleam/json
-import gleam/option.{type Option, None}
+import gleam/list
+import gleam/option.{type Option, None, Some}
 import json/blueprint/codec
 import llm_wire
 import llm_wire/error.{type Error, type PrepareError}
 import llm_wire/internal/adapter
 import llm_wire/internal/config
 import llm_wire/internal/schema
-import llm_wire/message.{type Progress, type Provider, type ToolCall}
+import llm_wire/message.{type Progress, type Provider, type ToolCall, type Usage}
 
 /// An HTTP/SSE provider adapter.
 pub type Adapter =
@@ -153,8 +154,18 @@ pub fn blueprint_schema(schema: codec.Schema) -> Result(json.Json, String) {
 }
 
 /// A reducer from an initial state and a function that reads one event.
-pub fn reducer(state: state, step: fn(state, Event) -> Step(state)) -> Reducer {
-  adapter.reducer(state, step)
+///
+/// `starts_hosted_tool` says whether an event shows that the provider started
+/// a tool of its own, such as a web search. LLM Wire asks it about every event,
+/// also one that `step` rejects, and every failure after such an event is
+/// `MaybeSent`. For a provider that runs no tools, pass `fn(_) { False }`.
+pub fn reducer(
+  state: state,
+  step: fn(state, Event) -> Step(state),
+  starts_hosted_tool starts_hosted_tool: fn(Event) -> Bool,
+) -> Reducer {
+  use state, event <- adapter.reducer(state)
+  adapter.Step(..step(state, event), hosted_tool: starts_hosted_tool(event))
 }
 
 /// The event was read and the reply goes on.
@@ -163,13 +174,21 @@ pub fn continue(state: state, progress: List(Progress)) -> Step(state) {
 }
 
 /// The provider finished its reply. An error it reports as the end is
-/// `end(failed(error), progress)`, and the call's `sent` is `Completed`.
+/// `end(failed(error), usage, progress)`, and the call's `sent` is `Completed`,
+/// unless a hosted tool started or `progress` exceeds a limit.
 ///
-/// Send the final counts here as a `message.UsageUpdate` in `progress`. The
-/// call reports the last counts it was sent, so without them it reports a
-/// partial count, or none.
-pub fn end(terminal: Terminal, progress: List(Progress)) -> Step(state) {
-  adapter.end(terminal, progress)
+/// `usage` is the final count. Pass `None` when the provider sent none with
+/// its ending: the call then reports the last `message.UsageUpdate` before it,
+/// or no usage when there was none.
+pub fn end(
+  terminal: Terminal,
+  usage: Option(Usage),
+  progress: List(Progress),
+) -> Step(state) {
+  adapter.end(terminal, case usage {
+    Some(usage) -> list.append(progress, [message.UsageUpdate(usage)])
+    None -> progress
+  })
 }
 
 /// The event is not acceptable, so the call fails before the provider
@@ -177,12 +196,6 @@ pub fn end(terminal: Terminal, progress: List(Progress)) -> Step(state) {
 /// showed, such as its counts.
 pub fn reject(error: Error, progress: List(Progress)) -> Step(state) {
   adapter.reject(error, progress)
-}
-
-/// The event also started a tool that the provider runs itself. A failure
-/// after it is `MaybeSent`, however the call ends.
-pub fn hosted_tool_started(step: Step(state)) -> Step(state) {
-  adapter.hosted_tool_started(step)
 }
 
 pub fn encoded(path: String, body: String) -> Encoded {

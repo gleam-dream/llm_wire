@@ -193,7 +193,7 @@ type State {
 /// replays that data after checking it against the turn.
 fn replaying_adapter(identity: message.Provider) -> llm_wire.Config {
   provider.new(identity, "https://custom.example/v1", encode, fn() {
-    provider.reducer(State("", []), step)
+    provider.reducer(State("", []), step, starts_hosted_tool: fn(_) { False })
   })
   |> provider.with_headers(fn() { [#("X-Fixture", "fourth")] })
   |> provider.config
@@ -315,7 +315,7 @@ fn step(state: State, event: provider.Event) -> provider.Step(State) {
         }
         _ -> provider.reject(error.Protocol("Malformed fixture tool event"), [])
       }
-    Some("done") -> provider.end(terminal(state), [])
+    Some("done") -> provider.end(terminal(state), None, [])
     _ -> provider.continue(state, [])
   }
 }

@@ -70,16 +70,20 @@ fn adapter(endpoint: String, path: String) -> provider.Adapter {
       ))
     },
     fn() {
-      provider.reducer("", fn(text, event: provider.Event) {
-        case event.event {
-          Some("text") ->
-            provider.continue(text <> event.data, [
-              message.TextDelta("0", event.data),
-            ])
-          Some("done") -> provider.end(provider.text(text), [])
-          _ -> provider.continue(text, [])
-        }
-      })
+      provider.reducer(
+        "",
+        fn(text, event: provider.Event) {
+          case event.event {
+            Some("text") ->
+              provider.continue(text <> event.data, [
+                message.TextDelta("0", event.data),
+              ])
+            Some("done") -> provider.end(provider.text(text), None, [])
+            _ -> provider.continue(text, [])
+          }
+        },
+        starts_hosted_tool: fn(_) { False },
+      )
     },
   )
 }

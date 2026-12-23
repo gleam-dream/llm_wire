@@ -323,7 +323,7 @@ pub fn buffered_error(failure: http_error.Failure) -> error.Error {
   let refusal =
     http_error.status(failure)
     |> option.then(error_reply(_, http_error.headers(failure)))
-  stream_types.reported(wire_error(failure), refusal)
+  stream_types.reported(wire_error(failure), refusal, unread)
 }
 
 /// The error of a buffered reply, from its head alone: classification and
@@ -334,8 +334,12 @@ pub fn check_status(
 ) -> Result(Nil, error.Error) {
   case error_reply(status, headers) {
     None -> Ok(Nil)
-    Some(reply) -> Error(stream_types.status_error(reply))
+    Some(reply) -> Error(stream_types.status_error(reply, unread))
   }
+}
+
+fn unread(_nothing: String) -> error.ErrorBody {
+  error.UnreadBody
 }
 
 fn error_reply(

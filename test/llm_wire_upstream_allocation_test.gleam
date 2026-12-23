@@ -285,9 +285,11 @@ pub fn custom_reducer_never_receives_an_event_over_its_bound_test() {
       "http://127.0.0.1:" <> int.to_string(server.port),
       fn(_request, _tools, _format) { Ok(provider.encoded("/events", "{}")) },
       fn() {
-        provider.reducer(Nil, fn(_, _) {
-          panic as "the reducer received an oversized event"
-        })
+        provider.reducer(
+          Nil,
+          fn(_, _) { panic as "the reducer received an oversized event" },
+          starts_hosted_tool: fn(_) { False },
+        )
       },
     )
     |> provider.config

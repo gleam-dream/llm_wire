@@ -55,7 +55,6 @@ pub type Observed {
     hosted_tool: Bool,
     /// The first piece of output was accepted.
     output_started: Bool,
-    error_reply: Option(ErrorReply),
   )
 }
 
@@ -66,12 +65,7 @@ pub type ErrorReply {
 }
 
 pub const nothing_observed =
-  Observed(
-    usage: None,
-    hosted_tool: False,
-    output_started: False,
-    error_reply: None,
-  )
+  Observed(usage: None, hosted_tool: False, output_started: False)
 
 /// Adds the counts in `progress`: each update replaces the last.
 pub fn with_counts(observed: Observed, progress: List(Progress)) -> Observed {
@@ -85,21 +79,35 @@ pub fn with_counts(observed: Observed, progress: List(Progress)) -> Observed {
   Observed(..observed, usage:)
 }
 
-/// What a failed call reports. The provider's refusal says what to do next,
-/// so it outranks what then broke its body off. A caller who cancelled knows
-/// why the call ended.
-pub fn reported(problem: Error, error_reply: Option(ErrorReply)) -> Error {
+/// What a call reports that failed while an error reply was read. The
+/// provider's refusal says what to do next, so it outranks what then broke its
+/// body off. A caller who cancelled knows why the call ended.
+pub fn reported(
+  problem: Error,
+  error_reply: Option(ErrorReply),
+  body: fn(String) -> error.ErrorBody,
+) -> Error {
   case problem, error_reply {
     error.Cancelled, _ | _, None -> problem
-    _, Some(reply) -> status_error(reply)
+    _, Some(reply) -> status_error(reply, body)
   }
 }
 
-pub fn status_error(reply: ErrorReply) -> Error {
-  let ErrorReply(status:, retry_after:, body:) = reply
-  let body = error_body.text(body)
-  let #(code, message) = error_body.read(body)
-  error.Status(status:, code:, message:, body:, retry_after:)
+/// `body` says whether the reply's body is whole, cut or was not read. Only
+/// the code that reads the body knows.
+pub fn status_error(
+  reply: ErrorReply,
+  body: fn(String) -> error.ErrorBody,
+) -> Error {
+  let text = error_body.text(reply.body)
+  let #(code, message) = error_body.read(text)
+  error.Status(
+    status: reply.status,
+    code:,
+    message:,
+    body: body(text),
+    retry_after: reply.retry_after,
+  )
 }
 
 pub type ReadError {

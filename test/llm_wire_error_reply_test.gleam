@@ -71,24 +71,32 @@ fn waits_nine_seconds(failure: llm_wire.Failure) -> Nil {
     )
 }
 
-fn refused() -> error.Error {
-  error.Status(429, None, None, "", Some(duration.seconds(9)))
-}
-
 pub fn a_whole_error_body_test() {
   let failure =
     generation(fn(c) { c }, reply(["{}"], http_testing.Finished([])))
   assert failure.error
-    == error.Status(429, None, None, "{}", Some(duration.seconds(9)))
+    == error.Status(
+      429,
+      None,
+      None,
+      error.WholeBody("{}"),
+      Some(duration.seconds(9)),
+    )
   assert failure.sent == llm_wire.Completed
   waits_nine_seconds(failure)
 }
 
 /// A quota that is used up and a passing rate limit are both a 429. The code
 /// that tells them apart was in the part that did not arrive.
-fn is_refused_unread(failure: llm_wire.Failure, body: String) -> Nil {
+fn is_refused_and_cut(failure: llm_wire.Failure, body: String) -> Nil {
   assert failure.error
-    == error.Status(429, None, None, body, Some(duration.seconds(9)))
+    == error.Status(
+      429,
+      None,
+      None,
+      error.CutBody(body),
+      Some(duration.seconds(9)),
+    )
   assert failure.sent == llm_wire.MaybeSent
   assert llm_wire.advise(failure)
     == llm_wire.RetryAdvice(
@@ -97,8 +105,17 @@ fn is_refused_unread(failure: llm_wire.Failure, body: String) -> Nil {
     )
 }
 
-fn is_refused(failure: llm_wire.Failure) -> Nil {
-  assert failure.error == refused()
+/// Classification and transcription read no error body, so the advice goes by
+/// the status alone.
+fn is_refused_unread(failure: llm_wire.Failure) -> Nil {
+  assert failure.error
+    == error.Status(
+      429,
+      None,
+      None,
+      error.UnreadBody,
+      Some(duration.seconds(9)),
+    )
   assert failure.sent == llm_wire.MaybeSent
   waits_nine_seconds(failure)
 }
@@ -106,28 +123,28 @@ fn is_refused(failure: llm_wire.Failure) -> Nil {
 pub fn an_error_body_cut_by_the_deadline_test() {
   let ending = cut(http_error.DeadlineExceeded)
   generation(fn(c) { c }, reply(["{\"err", "or\": {"], ending))
-  |> is_refused_unread("{\"error\": {")
+  |> is_refused_and_cut("{\"error\": {")
 }
 
 pub fn an_error_body_cut_before_its_first_byte_test() {
-  generation(fn(c) { c }, reply([], dropped())) |> is_refused_unread("")
+  generation(fn(c) { c }, reply([], dropped())) |> is_refused_and_cut("")
 }
 
 pub fn an_error_body_cut_by_a_dropped_connection_test() {
-  generation(fn(c) { c }, reply(["{"], dropped())) |> is_refused_unread("{")
+  generation(fn(c) { c }, reply(["{"], dropped())) |> is_refused_and_cut("{")
 }
 
 pub fn an_error_body_over_the_limit_test() {
   // Over HTTP Gun's buffer, then over LLM Wire's own limit.
   let big = string.repeat("x", 3_000_000)
   generation(fn(c) { c }, reply([big], http_testing.Finished([])))
-  |> is_refused_unread("")
+  |> is_refused_and_cut("")
   // The part within the limit is kept, up to its last whole character.
   generation(
     fn(c) { c |> llm_wire.with_limit(limit.ErrorBodyBytes, 6) },
     reply(["{\"a", "é🚀\"}"], http_testing.Finished([])),
   )
-  |> is_refused_unread("{\"aé")
+  |> is_refused_and_cut("{\"aé")
 }
 
 pub fn a_buffered_error_body_cut_short_test() {
@@ -146,7 +163,7 @@ pub fn a_buffered_error_body_cut_short_test() {
     let client = play(http_testing.exchange(request, reply(["{"], ending)))
     let assert Error(failure) = classify.run(client, prepared)
     http_gun.stop(client)
-    is_refused(failure)
+    is_refused_unread(failure)
   })
 }
 
@@ -163,16 +180,22 @@ pub fn the_owner_timer_keeps_the_error_reply_test() {
   owner.feed_error_body(stream, <<"{\"err":utf8>>)
   let assert Ok(stream_types.StreamTerminal(
     stream_types.StreamFailed(problem, _),
-    observed,
+    _,
   )) = owner.next(stream, Some(1000))
-  assert problem == error.DeadlineExceeded(error.WholeCall)
-  assert stream_types.reported(problem, observed.error_reply)
-    == error.Status(429, None, None, "{\"err", Some(duration.seconds(9)))
+  assert problem
+    == error.Status(
+      429,
+      None,
+      None,
+      error.CutBody("{\"err"),
+      Some(duration.seconds(9)),
+    )
 }
 
 pub fn a_cancelled_call_stays_cancelled_test() {
   let reply = stream_types.ErrorReply(429, Some(duration.seconds(9)), <<>>)
-  assert stream_types.reported(error.Cancelled, Some(reply)) == error.Cancelled
+  assert stream_types.reported(error.Cancelled, Some(reply), error.CutBody)
+    == error.Cancelled
 }
 
 /// A break in a successful reply is not an error status.

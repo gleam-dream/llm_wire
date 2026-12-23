@@ -641,7 +641,13 @@ pub fn config() -> llm_wire.Config {
     message.Custom("scripted"),
     "https://scripted.llm-wire.invalid",
     encode_request,
-    fn() { provider.reducer(Turn(text: "", calls: []), step) },
+    fn() {
+      provider.reducer(
+        Turn(text: "", calls: []),
+        step,
+        starts_hosted_tool: fn(_) { False },
+      )
+    },
   )
   |> provider.config
 }

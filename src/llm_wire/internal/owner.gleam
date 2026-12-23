@@ -119,6 +119,8 @@ type State {
     progress_blocks: List(#(String, Int)),
     outstanding_read_credit: Bool,
     observed: stream_types.Observed,
+    /// An error status whose body is still being read.
+    error_reply: Option(stream_types.ErrorReply),
     /// No read has been given the counts in `observed` yet. They replace each
     /// other, so they wait here and never in the queue. A waiting reader gets
     /// them at once, so while one waits this is `False`.
@@ -213,6 +215,7 @@ pub fn start(
           progress_blocks: [],
           outstanding_read_credit: True,
           observed: stream_types.nothing_observed,
+          error_reply: None,
           counts_unread: False,
           consumer_monitor: consumer_monitor,
         )
@@ -404,7 +407,7 @@ fn handle_message(state: State, msg: Message) -> actor.Next(State, Message) {
         }
       }
     FeedErrorBody(bytes) ->
-      case state.ending, state.observed.error_reply {
+      case state.ending, state.error_reply {
         Open, Some(reply) -> {
           let error_reply =
             Some(
@@ -413,18 +416,18 @@ fn handle_message(state: State, msg: Message) -> actor.Next(State, Message) {
                 bytes:bits,
               >>),
             )
-          let observed = stream_types.Observed(..state.observed, error_reply:)
-          actor.continue(State(..state, observed:))
+          actor.continue(State(..state, error_reply:))
         }
         _, _ -> actor.continue(state)
       }
     ErrorReplyEnded ->
-      case state.ending, state.observed.error_reply {
+      case state.ending, state.error_reply {
         Open, Some(reply) ->
+          // The reply is whole, so it is no longer one that can be cut.
           finish(
-            perform_cleanup(state),
+            perform_cleanup(State(..state, error_reply: None)),
             stream_types.StreamFailed(
-              stream_types.status_error(reply),
+              stream_types.status_error(reply, error.WholeBody),
               stream_types.ResponseCompleted,
             ),
           )
@@ -436,17 +439,7 @@ fn handle_message(state: State, msg: Message) -> actor.Next(State, Message) {
         telemetry.RequestSent,
         telemetry.ResponseStarted,
       )
-      case state.ending {
-        // The end was reported, so a head that arrives later changes nothing.
-        ReadingToEnd(..) | Ended(_) -> actor.continue(state)
-        Open ->
-          actor.continue(
-            State(
-              ..state,
-              observed: stream_types.Observed(..state.observed, error_reply:),
-            ),
-          )
-      }
+      actor.continue(State(..state, error_reply:))
     }
     TimerFired(timeout) -> handle_timer(state, timeout)
     DownMessage(down) -> handle_down(state, down)
@@ -833,6 +826,14 @@ fn finish(
   state: State,
   terminal: TerminalOutcome,
 ) -> actor.Next(State, Message) {
+  let terminal = case terminal {
+    stream_types.StreamFailed(problem, delivery) ->
+      problem
+      |> stream_types.reported(state.error_reply, error.CutBody)
+      |> stream_types.StreamFailed(delivery)
+    stream_types.StreamFinished(_) | stream_types.StreamCancelledLocally ->
+      terminal
+  }
   observe_terminal(state, terminal)
   settle(state, terminal)
 }

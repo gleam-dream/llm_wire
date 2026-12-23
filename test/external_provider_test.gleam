@@ -325,7 +325,13 @@ fn adapter_with_encoder(
     message.Custom("encoder-only"),
     "http://127.0.0.1:1",
     encode,
-    fn() { provider.reducer(Nil, fn(s, _) { provider.continue(s, []) }) },
+    fn() {
+      provider.reducer(
+        Nil,
+        fn(s, _) { provider.continue(s, []) },
+        starts_hosted_tool: fn(_) { False },
+      )
+    },
   )
 }
 

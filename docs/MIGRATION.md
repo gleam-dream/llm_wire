@@ -2,26 +2,28 @@
 
 These changes are on `main` and not released yet.
 
-| Change                                                                                                   | Who must act                                                               |
-| -------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| [A custom adapter's step says what one event showed](#a-custom-adapters-step-says-what-one-event-showed) | Everyone who wrote an adapter with `llm_wire/provider`                     |
-| [`provider.Event` has no `id` and `retry`](#providerevent-has-no-id-and-retry)                           | Custom adapters that read them                                             |
-| [An error reply that breaks off is a `Status`](#an-error-reply-that-breaks-off-is-a-status)              | Code that retries only on `MayHelp`, or reads `error.kind` or `error.name` |
-| [A usage update is a running total](#a-usage-update-is-a-running-total)                                  | Code that adds `UsageUpdate` values together                               |
-| [A transcription deadline is `DeadlineExceeded`](#a-transcription-deadline-is-deadlineexceeded)          | Code that handles a transcription failure                                  |
-| [Tool arguments are the same JSON value](#tool-arguments-are-the-same-json-value)                        | Code that reads, compares or hashes the text of `arguments_json`           |
+| Change                                                                                                   | Who must act                                                                                          |
+| -------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| [A custom adapter's step says what one event showed](#a-custom-adapters-step-says-what-one-event-showed) | Everyone who wrote an adapter with `llm_wire/provider`                                                |
+| [`provider.Event` has no `id` and `retry`](#providerevent-has-no-id-and-retry)                           | Custom adapters that read them                                                                        |
+| [An error reply that breaks off is a `Status`](#an-error-reply-that-breaks-off-is-a-status)              | Code that reads `error.Status.body`, retries only on `MayHelp`, or reads `error.kind` or `error.name` |
+| [A usage update is a running total](#a-usage-update-is-a-running-total)                                  | Code that adds `UsageUpdate` values together                                                          |
+| [A transcription deadline is `DeadlineExceeded`](#a-transcription-deadline-is-deadlineexceeded)          | Code that handles a transcription failure                                                             |
+| [Tool arguments are the same JSON value](#tool-arguments-are-the-same-json-value)                        | Code that reads, compares or hashes the text of `arguments_json`                                      |
 
 ## A custom adapter's step says what one event showed
 
-**What changed.** `provider.reducer` takes a state and one function. That function reads an event and answers with one of three steps. There is no second function that is asked for the ending.
+**What changed.** `provider.reducer` takes a state, a function that reads an event, and `starts_hosted_tool`. The function that reads an event answers with one of three steps. There is no second function that is asked for the ending.
 
-| The step returns                     | It means                                                                        | `Failure.sent` |
-| ------------------------------------ | ------------------------------------------------------------------------------- | -------------- |
-| `provider.continue(state, progress)` | the reply goes on                                                               |                |
-| `provider.end(terminal, progress)`   | the provider finished; with `provider.failed(error)`, it finished with an error | `Completed`    |
-| `provider.reject(error, progress)`   | the event is not acceptable, and the provider had not finished                  | `MaybeSent`    |
+| The step returns                          | It means                                                                        | `Failure.sent` |
+| ----------------------------------------- | ------------------------------------------------------------------------------- | -------------- |
+| `provider.continue(state, progress)`      | the reply goes on                                                               |                |
+| `provider.end(terminal, usage, progress)` | the provider finished; with `provider.failed(error)`, it finished with an error | `Completed`    |
+| `provider.reject(error, progress)`        | the event is not acceptable, and the provider had not finished                  | `MaybeSent`    |
 
-`provider.text`, `tool_calls`, `output_limited`, `refused`, `unrecognized_stop` and `failed` take no usage. `provider.step`, `provider.terminal` and `provider.event` are gone.
+`sent` is `MaybeSent` after `end` too when a hosted tool had started, or when the `progress` of that step exceeds a limit, such as a full queue.
+
+`provider.text`, `tool_calls`, `output_limited`, `refused`, `unrecognized_stop` and `failed` take no usage; `provider.end` does. `starts_hosted_tool` is a function that says for each event whether it shows that the provider started a tool of its own. `provider.step`, `provider.terminal` and `provider.event` are gone.
 
 **Why.** Usage could travel in two ways, and an ending could lose what an earlier event had shown ([ADR 0035](https://github.com/gleam-dream/llm_wire/blob/main/docs/adr/0035-let-a-step-state-what-its-event-showed.md)).
 
@@ -52,7 +54,7 @@ fn terminal(state: State) {
   }
 }
 
-// After: provider.reducer("", step)
+// After: provider.reducer("", step, starts_hosted_tool: fn(_) { False })
 fn step(text: String, event: provider.Event) -> provider.Step(String) {
   case event.event {
     Some("delta") ->
@@ -60,7 +62,7 @@ fn step(text: String, event: provider.Event) -> provider.Step(String) {
     Some("done") ->
       case read_usage(event.data) {
         Ok(usage) ->
-          provider.end(provider.text(text), [message.UsageUpdate(usage)])
+          provider.end(provider.text(text), Some(usage), [])
         Error(Nil) ->
           provider.reject(error.Protocol("done carries a token count"), [])
       }
@@ -69,12 +71,12 @@ fn step(text: String, event: provider.Event) -> provider.Step(String) {
 }
 ```
 
-**The compiler does not catch these four.** Check them by hand:
+Two arguments ask for a fact that used to be easy to forget:
 
-1. **A final count that is not sent.** Send it as a `UsageUpdate` in the step that ends the reply. Without it the call reports no usage.
-2. **A partial count that stands as the final one.** This happens when you send partial counts and drop the last.
-3. **A hosted tool that is not marked.** If your provider runs tools itself, pass the step that sees one start through `provider.hosted_tool_started`. Without it a failure can say `Completed`, although the tool may have done something.
-4. **`reject` where you mean `end(failed(..))`,** or the other way round. The table above shows what each says in `sent`.
+- **`usage`** is the final count. Pass `None` only when the provider sent none with its ending. The call then reports the last `UsageUpdate` before it.
+- **`starts_hosted_tool`** is `fn(_) { False }` for a provider that runs no tools itself. Otherwise read the event, for example `fn(event) { event.event == Some("web_search") }`. LLM Wire asks about every event, also one that the step rejects.
+
+**The compiler does not catch one thing:** `reject` where you mean `end(failed(..), ..)`, or the other way round. The table above shows what each says in `sent`.
 
 Tests that called `provider.step` or `provider.terminal` run the adapter through a scripted client instead, with `llm_wire/testing`.
 
@@ -88,11 +90,35 @@ Tests that called `provider.step` or `provider.terminal` run the adapter through
 
 ## An error reply that breaks off is a `Status`
 
-**What changed.** A provider can answer with an error status, and a deadline, a dropped connection or a size limit can then cut the body. The error was `DeadlineExceeded`, `Http` or `LimitExceeded`. It is now `error.Status`, with the status, the `Retry-After` and the part of the body that arrived. This holds for generation, classification and transcription.
+**What changed.** A provider can answer with an error status, and a deadline, a dropped connection or a size limit can then cut the body. The error was `DeadlineExceeded`, `Http` or `LimitExceeded`. It is now `error.Status`, with the status and the `Retry-After`. This holds for generation, classification and transcription.
+
+The `body` of `error.Status` is no longer a `String`. It says how much there is:
+
+| `body`                   | When                                                                |
+| ------------------------ | ------------------------------------------------------------------- |
+| `error.WholeBody(text)`  | generation, the whole body arrived                                  |
+| `error.CutBody(arrived)` | generation, the body broke off; `arrived` can be `""`               |
+| `error.UnreadBody`       | classification and transcription, which do not read it; it was `""` |
+
+`Failure.sent` is `MaybeSent` when the body broke off, as before, also for a 401 or a 429. It says that the reply did not arrive whole. That the provider refused the call is in the status.
 
 **Why.** The status and the wait say what to do next, and they were lost ([ADR 0036](https://github.com/gleam-dream/llm_wire/blob/main/docs/adr/0036-report-an-error-reply-from-its-head.md)).
 
-**What to do.** Decide what your code does with `Unknown`. For a 429 whose JSON body was cut, `llm_wire.advise` now answers `Unknown`: the lost part may say that a quota is used up. If you retry only on `MayHelp`, you stop retrying there. To go on as before, for a limited number of attempts:
+**What to do.** Where your code reads the body, choose what to do with each form:
+
+```gleam
+// Before
+error.Status(status:, body:, ..) -> log(status, body)
+
+// After
+error.Status(status:, body: error.WholeBody(text), ..)
+| error.Status(status:, body: error.CutBody(text), ..) -> log(status, text)
+error.Status(status:, body: error.UnreadBody, ..) -> log(status, "")
+```
+
+A test that builds the error writes `error.Status(429, None, None, error.WholeBody("slow"), None)`.
+
+Then decide what your code does with `Unknown`. For a 429 of generation whose body was cut, also before its first byte, `llm_wire.advise` now answers `Unknown`: the lost part may say that a quota is used up. If you retry only on `MayHelp`, you stop retrying there. To go on as before, for a limited number of attempts:
 
 ```gleam
 // Before
