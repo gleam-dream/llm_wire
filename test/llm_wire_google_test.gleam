@@ -554,31 +554,25 @@ pub fn google_turn_with_another_call_than_its_raw_part_is_refused_test() {
     replay(arguments:, part:)
 }
 
-/// What the reducer stores for a call without usual arguments replays.
+/// A caller appends the turn it received, whatever the call's arguments were.
 pub fn google_turn_replays_a_call_with_no_or_null_arguments_test() {
   use args <- list.each(["", "\"args\":null,", "\"args\":{},", "\"args\":[1],"])
-  let part =
-    "{\"functionCall\":{"
-    <> args
-    <> "\"id\":\"call_1\",\"name\":\"calc\"},\"thoughtSignature\":\"opaque\"}"
-  let assert Ok(#(reducer, _)) =
-    google.step(
-      google.new(limits.default()),
-      event(
-        "{\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":["
-        <> part
-        <> "]}}]}",
-      ),
-    )
-  let assert Some(adapter.ToolCalls(calls: [call], ..)) =
-    google.terminal(reducer)
-  let turn =
-    message.AssistantTurn(
-      provider: Some(message.Google),
-      text: "",
-      calls: [call],
-      response_id: None,
-      provider_data: Some(encode_parts([part])),
+  let config =
+    google_options.new("k")
+    |> google_options.config
+    |> llm_wire.with_tool_call_checks(tool.ReportInvalidToolCalls)
+  let request =
+    llm_wire.request("gemini-3.8-flash", [message.User("double it")])
+    |> llm_wire.with_tools([tool_fixtures.int_field_tool("calc", "x")])
+  let assert Ok(prepared) = llm_wire.prepare(config, request)
+  let assert Ok(llm_wire.NeedsTools(turn:, ..)) =
+    http_test_helpers.run_reply(
+      prepared,
+      testing.events([
+        "data: {\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"functionCall\":{"
+        <> args
+        <> "\"id\":\"call_1\",\"name\":\"calc\"},\"thoughtSignature\":\"opaque\"}]}}]}\n\n",
+      ]),
     )
   let assert Ok(_) =
     llm_wire.request("gemini-3.8-flash", [
@@ -586,7 +580,7 @@ pub fn google_turn_replays_a_call_with_no_or_null_arguments_test() {
       message.Assistant(turn),
       message.ToolResult("call_1", "14"),
     ])
-    |> llm_wire.prepare(google_options.new("k") |> google_options.config, _)
+    |> llm_wire.prepare(config, _)
 }
 
 pub fn google_turn_with_other_arguments_than_its_raw_part_is_refused_test() {
