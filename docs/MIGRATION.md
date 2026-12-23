@@ -10,8 +10,6 @@ These changes are on `main` and not released yet.
 
 **What to do.** Nothing, unless a custom adapter reads `event.id` or `event.retry`, or matches the event without `..`. Remove those reads. `provider.event(name, data)` is unchanged. If your provider sends a value you need, read it from `event.data`.
 
-## Usage in every result
-
 ## A transcription deadline is `DeadlineExceeded`
 
 **What changed.** When the deadline of a transcription passes, `Failure.error` is `error.DeadlineExceeded(error.WholeCall)`. When the call is cancelled, it is `error.Cancelled`. Both were `error.Http(_)`.
