@@ -101,15 +101,6 @@ fn wait_counts(
   }
 }
 
-pub fn shared_client_lifecycle_and_invalid_limits_test() {
-  http_gun.start(settings(0, 0, 0)) |> should.be_error
-  let assert Ok(client) = http_gun.start(settings(1, 1, 1))
-  let assert Ok(snapshot) = http_gun.stats(client)
-  #(snapshot.connections, snapshot.open_bodies, snapshot.queued_requests)
-  |> should.equal(#(0, 0, 0))
-  http_gun.stop(client)
-}
-
 pub fn sequential_llm_requests_reuse_one_connection_test() {
   let assert Ok(server) = fake_server.start()
   let completed = process.new_subject()

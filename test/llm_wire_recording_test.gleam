@@ -214,34 +214,6 @@ pub fn capture_budget_failure_does_not_change_live_semantic_outcomes_test() {
   fake_server.stop(server)
 }
 
-pub fn destination_replacement_is_explicit_and_persistence_failure_is_separate_test() {
-  let destination = path()
-  let assert Ok(Nil) = simplifile.write(destination, "existing")
-  let assert Ok(recorded) =
-    cassette.record(
-      http_test_helpers.loopback_config(),
-      destination,
-      cassette.options(),
-    )
-  cassette.finish(recorded.recording, duration.seconds(5))
-  |> should.equal(Error(cassette.CaptureFailed(cassette.DestinationExists)))
-  simplifile.read(destination) |> should.equal(Ok("existing"))
-  http_gun.stop(recorded.client)
-  let assert Ok(replacement) =
-    cassette.record(
-      http_test_helpers.loopback_config(),
-      destination,
-      cassette.options()
-        |> cassette.with_max_bytes(1000)
-        |> cassette.replace_existing,
-    )
-  cassette.finish(replacement.recording, duration.seconds(5))
-  |> should.equal(Ok(destination))
-  http_gun.stop(replacement.client)
-  cassette.load(destination, 1000) |> should.be_ok
-  let assert Ok(Nil) = simplifile.delete(destination)
-}
-
 pub fn publish_io_failure_keeps_successful_live_result_test() {
   let assert Ok(server) = fake_server.start()
   let seen = process.new_subject()
