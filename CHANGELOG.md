@@ -8,6 +8,7 @@ Release notes begin with the first published version ([ADR 0016](docs/adr/0016-r
 
 - **`provider.Event` has no `id` and `retry`.** They serve a client that reconnects to a stream, and a provider call never reconnects. A custom adapter that read them must stop. See the [migration note](docs/MIGRATION.md).
   - A frame with only an `id` line is no longer an event, as in the server-sent events standard.
+- **A transcription deadline or cancellation has the same error as in the other call types.** It is now `error.DeadlineExceeded(error.WholeCall)` or `error.Cancelled`, where it was `error.Http(_)`. Other HTTP failures are still `error.Http(_)`, and the retry advice is the same as before. See the [migration note](docs/MIGRATION.md).
 
 ### Changed
 
