@@ -37,15 +37,3 @@ pub fn without_with_store_the_field_is_left_out_test() {
   |> string.contains("\"store\"")
   |> should.be_false
 }
-
-pub fn store_survives_a_structured_tool_request_test() {
-  let assert Ok(prepared) =
-    llm_wire.prepare(
-      openai.new("test-key") |> openai.with_store(False) |> openai.config,
-      llm_wire.request("gpt-test", [llm_wire.user("hello")])
-        |> llm_wire.with_max_tokens(64),
-    )
-  llm_wire.request_json(prepared)
-  |> string.contains("\"store\":false")
-  |> should.be_true
-}

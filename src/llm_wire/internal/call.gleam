@@ -3,7 +3,6 @@
 
 import gleam/option.{type Option}
 import json/blueprint/codec
-import json/blueprint/contract
 import llm_wire/cache
 import llm_wire/error.{type ValueFailure}
 import llm_wire/internal/adapter
@@ -18,16 +17,13 @@ import llm_wire/message
 /// reports, which structured output may have cleaned (ADR 0021). A failure
 /// carries the reported text too.
 pub type Decode(o) =
-  fn(Option(contract.Contract), String, Int) ->
-    Result(#(o, String), #(ValueFailure, String))
+  fn(String, Int) -> Result(#(o, String), #(ValueFailure, String))
 
 /// How a request's final text becomes its output.
 pub type Output(o) {
   Output(
     /// The output name and its schema, or why the codec has none usable.
-    format: Option(
-      #(String, Result(#(codec.Schema, contract.Contract), String)),
-    ),
+    format: Option(#(String, Result(codec.Schema, String))),
     decode: Decode(o),
   )
 }
@@ -115,21 +111,15 @@ pub fn with_tools(request: Request(o), tools: List(Tool)) -> Request(o) {
 }
 
 pub opaque type Prepared(o) {
-  Prepared(
-    call: api.PreparedCall,
-    config: Config,
-    contract: Option(contract.Contract),
-    decode: Decode(o),
-  )
+  Prepared(call: api.PreparedCall, config: Config, decode: Decode(o))
 }
 
 pub fn prepared(
   call: api.PreparedCall,
   config: Config,
-  contract: Option(contract.Contract),
   decode: Decode(o),
 ) -> Prepared(o) {
-  Prepared(call:, config:, contract:, decode:)
+  Prepared(call:, config:, decode:)
 }
 
 pub fn prepared_call(prepared: Prepared(o)) -> api.PreparedCall {
@@ -138,10 +128,6 @@ pub fn prepared_call(prepared: Prepared(o)) -> api.PreparedCall {
 
 pub fn prepared_config(prepared: Prepared(o)) -> Config {
   prepared.config
-}
-
-pub fn prepared_contract(prepared: Prepared(o)) -> Option(contract.Contract) {
-  prepared.contract
 }
 
 pub fn prepared_decode(prepared: Prepared(o)) -> Decode(o) {

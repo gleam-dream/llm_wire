@@ -1,4 +1,5 @@
 import gleam/bit_array
+import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode
 import gleam/json
@@ -27,9 +28,8 @@ pub opaque type Reducer {
     thought_tokens: Option(Int),
     stop_reason: Option(String),
     response_id: Option(String),
-    blocks: Dict(Int, BlockState),
+    blocks: Dict(Int, Block),
     block_order: List(Int),
-    active_blocks_count: Int,
     total_text_bytes: Int,
     total_argument_bytes: Int,
     server_tool_observed: Bool,
@@ -38,34 +38,30 @@ pub opaque type Reducer {
   )
 }
 
-type BlockState {
-  TextBlock(text: String, is_closed: Bool)
-  ToolUseBlock(
-    call_id: String,
-    name: String,
-    arguments: String,
-    is_closed: Bool,
-  )
-  ServerToolBlock(is_closed: Bool)
+/// A block and whether its stop arrived. A block follows one set of rules
+/// whatever its kind: one start per index, no delta after its stop, closed
+/// before the message ends.
+type Block {
+  Block(kind: BlockKind, is_closed: Bool)
+}
+
+type BlockKind {
+  TextBlock(text: String)
+  ToolUseBlock(call_id: String, name: String, arguments: String)
+  ServerToolBlock
   /// A block of a type this reducer does not know. Anthropic adds block
   /// types over time, so its start, deltas and stop are accepted. It is not
   /// interpreted: `raw` is its `content_block` exactly as its start event
   /// sent it, which replay sends back unchanged and in place; its deltas
-  /// are skipped. It still follows the block rules: one start per index, no
-  /// delta after its stop, closed before the message ends.
-  UnknownBlock(raw: String, is_closed: Bool)
+  /// are skipped.
+  UnknownBlock(raw: String)
   /// A thinking block: its text is reasoning progress, never answer text.
   /// Its text and signature are kept, because a tool round must send the
   /// block back unchanged (ADR 0024).
-  ThinkingBlock(
-    thinking: String,
-    signature: String,
-    bytes: Int,
-    is_closed: Bool,
-  )
+  ThinkingBlock(thinking: String, signature: String, bytes: Int)
   /// A redacted thinking block. Its encrypted data arrives whole in its
   /// start and is kept for the same reason.
-  RedactedThinkingBlock(data: String, is_closed: Bool)
+  RedactedThinkingBlock(data: String)
 }
 
 pub fn new(limits: limits.Limits) -> Reducer {
@@ -81,7 +77,6 @@ pub fn new(limits: limits.Limits) -> Reducer {
     response_id: None,
     blocks: dict.new(),
     block_order: [],
-    active_blocks_count: 0,
     total_text_bytes: 0,
     total_argument_bytes: 0,
     server_tool_observed: False,
@@ -359,175 +354,98 @@ fn handle_content_block_start(
   reducer: Reducer,
   data: String,
 ) -> Result(#(Reducer, List(message.Progress)), error.Error) {
-  case json.parse(data, decode_content_block_start()) {
-    Error(_) -> Error(error.Protocol("Malformed content_block_start payload"))
-    Ok(payload) -> {
-      case reducer.active_blocks_count >= reducer.limits.active_blocks_limit {
-        True ->
-          Error(error.LimitExceeded(
-            limit.ActiveBlocks,
-            reducer.limits.active_blocks_limit,
-            reducer.active_blocks_count + 1,
-          ))
-        False -> {
-          case dict.has_key(reducer.blocks, payload.index) {
-            True ->
-              Error(error.Protocol(
-                "Duplicate content block index: "
-                <> string.inspect(payload.index),
-              ))
-            False -> {
-              let updated_order =
-                list.append(reducer.block_order, [payload.index])
-              case payload.block_type {
-                "text" -> {
-                  let updated_blocks =
-                    dict.insert(
-                      reducer.blocks,
-                      payload.index,
-                      TextBlock("", False),
-                    )
-                  Ok(
-                    #(
-                      Reducer(
-                        ..reducer,
-                        blocks: updated_blocks,
-                        block_order: updated_order,
-                        active_blocks_count: reducer.active_blocks_count + 1,
-                      ),
-                      [],
-                    ),
-                  )
-                }
-                "tool_use" -> {
-                  case payload.id, payload.name {
-                    Some(id_str), Some(name_str) -> {
-                      case list.contains(reducer.seen_call_ids, id_str) {
-                        True ->
-                          Error(error.Protocol(
-                            "Duplicate tool call id: " <> id_str,
-                          ))
-                        False -> {
-                          case
-                            ids.call_id(id_str),
-                            ids.provider_tool_name(name_str)
-                          {
-                            Ok(call_id), Ok(tool_name) -> {
-                              let updated_blocks =
-                                dict.insert(
-                                  reducer.blocks,
-                                  payload.index,
-                                  ToolUseBlock(call_id, tool_name, "", False),
-                                )
-                              let updated_seen_calls = [
-                                id_str,
-                                ..reducer.seen_call_ids
-                              ]
-                              Ok(
-                                #(
-                                  Reducer(
-                                    ..reducer,
-                                    blocks: updated_blocks,
-                                    block_order: updated_order,
-                                    seen_call_ids: updated_seen_calls,
-                                    active_blocks_count: reducer.active_blocks_count
-                                      + 1,
-                                  ),
-                                  [],
-                                ),
-                              )
-                            }
-                            Error(error), _ | _, Error(error) -> Error(error)
-                          }
-                        }
-                      }
-                    }
-                    _, _ ->
-                      Error(error.Protocol(
-                        "tool_use content block missing id or name",
-                      ))
-                  }
-                }
-                "thinking" | "redacted_thinking" -> {
-                  let block = case payload.block_type {
-                    "thinking" ->
-                      ThinkingBlock(
-                        "",
-                        option.unwrap(payload.signature, ""),
-                        0,
-                        False,
-                      )
-                    _ ->
-                      RedactedThinkingBlock(
-                        option.unwrap(payload.data, ""),
-                        False,
-                      )
-                  }
-                  let updated_blocks =
-                    dict.insert(reducer.blocks, payload.index, block)
-                  Ok(
-                    #(
-                      Reducer(
-                        ..reducer,
-                        blocks: updated_blocks,
-                        block_order: updated_order,
-                        active_blocks_count: reducer.active_blocks_count + 1,
-                      ),
-                      [],
-                    ),
-                  )
-                }
-                "server_tool_use" -> {
-                  let updated_blocks =
-                    dict.insert(
-                      reducer.blocks,
-                      payload.index,
-                      ServerToolBlock(False),
-                    )
-                  Ok(
-                    #(
-                      Reducer(
-                        ..reducer,
-                        blocks: updated_blocks,
-                        block_order: updated_order,
-                        active_blocks_count: reducer.active_blocks_count + 1,
-                        server_tool_observed: True,
-                      ),
-                      [],
-                    ),
-                  )
-                }
-                unknown -> {
-                  use raw <- result.try(
-                    raw_content_block(data)
-                    |> result.replace_error(error.Protocol(
-                      "Malformed content_block_start payload",
-                    )),
-                  )
-                  use progress <- result.try(extension(
-                    reducer,
-                    "content_block_start:" <> unknown,
-                  ))
-                  Ok(#(
-                    Reducer(
-                      ..reducer,
-                      blocks: dict.insert(
-                        reducer.blocks,
-                        payload.index,
-                        UnknownBlock(raw, False),
-                      ),
-                      block_order: updated_order,
-                      active_blocks_count: reducer.active_blocks_count + 1,
-                    ),
-                    progress,
-                  ))
-                }
-              }
-            }
-          }
+  use payload <- result.try(
+    json.parse(data, decode_content_block_start())
+    |> result.replace_error(error.Protocol(
+      "Malformed content_block_start payload",
+    )),
+  )
+  // The limit counts every block of the response, closed ones included.
+  let started = dict.size(reducer.blocks)
+  use <- bool.guard(
+    started >= reducer.limits.active_blocks_limit,
+    Error(error.LimitExceeded(
+      limit.ActiveBlocks,
+      reducer.limits.active_blocks_limit,
+      started + 1,
+    )),
+  )
+  use <- bool.guard(
+    dict.has_key(reducer.blocks, payload.index),
+    Error(error.Protocol(
+      "Duplicate content block index: " <> string.inspect(payload.index),
+    )),
+  )
+  let open = fn(reducer, kind) {
+    Reducer(
+      ..put_block(reducer, payload.index, Block(kind, False)),
+      block_order: list.append(reducer.block_order, [payload.index]),
+    )
+  }
+  case payload.block_type {
+    "text" -> Ok(#(open(reducer, TextBlock("")), []))
+    "tool_use" -> {
+      case payload.id, payload.name {
+        Some(id), Some(name) -> {
+          use <- bool.guard(
+            list.contains(reducer.seen_call_ids, id),
+            Error(error.Protocol("Duplicate tool call id: " <> id)),
+          )
+          use call_id <- result.try(ids.call_id(id))
+          use tool_name <- result.try(ids.provider_tool_name(name))
+          let reducer =
+            Reducer(..reducer, seen_call_ids: [id, ..reducer.seen_call_ids])
+          Ok(#(open(reducer, ToolUseBlock(call_id, tool_name, "")), []))
         }
+        _, _ ->
+          Error(error.Protocol("tool_use content block missing id or name"))
       }
     }
+    "thinking" -> {
+      let signature = option.unwrap(payload.signature, "")
+      Ok(#(open(reducer, ThinkingBlock("", signature, 0)), []))
+    }
+    "redacted_thinking" -> {
+      let data = option.unwrap(payload.data, "")
+      Ok(#(open(reducer, RedactedThinkingBlock(data)), []))
+    }
+    "server_tool_use" -> {
+      let reducer = Reducer(..reducer, server_tool_observed: True)
+      Ok(#(open(reducer, ServerToolBlock), []))
+    }
+    unknown -> {
+      use raw <- result.try(
+        raw_content_block(data)
+        |> result.replace_error(error.Protocol(
+          "Malformed content_block_start payload",
+        )),
+      )
+      use progress <- result.try(extension(
+        reducer,
+        "content_block_start:" <> unknown,
+      ))
+      Ok(#(open(reducer, UnknownBlock(raw)), progress))
+    }
+  }
+}
+
+fn put_block(reducer: Reducer, index: Int, block: Block) -> Reducer {
+  Reducer(..reducer, blocks: dict.insert(reducer.blocks, index, block))
+}
+
+/// The block a delta or stop names, while it is open.
+fn open_block(
+  reducer: Reducer,
+  index: Int,
+  closed closed: String,
+) -> Result(BlockKind, error.Error) {
+  case dict.get(reducer.blocks, index) {
+    Error(Nil) ->
+      Error(error.Protocol(
+        "Unknown content block index: " <> string.inspect(index),
+      ))
+    Ok(Block(is_closed: True, ..)) -> Error(error.Protocol(closed))
+    Ok(Block(kind:, is_closed: False)) -> Ok(kind)
   }
 }
 
@@ -637,289 +555,129 @@ fn handle_content_block_delta(
   reducer: Reducer,
   data: String,
 ) -> Result(#(Reducer, List(message.Progress)), error.Error) {
-  case json.parse(data, decode_content_block_delta()) {
-    Error(_) -> Error(error.Protocol("Malformed content_block_delta payload"))
-    Ok(payload) -> {
-      case dict.get(reducer.blocks, payload.index) {
-        Error(Nil) ->
-          Error(error.Protocol(
-            "Unknown content block index: " <> string.inspect(payload.index),
-          ))
-        Ok(block) -> {
-          case block {
-            TextBlock(existing, is_closed) -> {
-              case is_closed {
-                True ->
-                  Error(error.Protocol(
-                    "Delta received after content_block_stop",
-                  ))
-                False -> {
-                  case payload.delta_type {
-                    "text_delta" -> {
-                      let fragment = option.unwrap(payload.text, "")
-                      let frag_bytes =
-                        bit_array.byte_size(bit_array.from_string(fragment))
-                      let block_bytes =
-                        bit_array.byte_size(bit_array.from_string(existing))
-                        + frag_bytes
-                      let total_bytes = reducer.total_text_bytes + frag_bytes
-
-                      case
-                        block_bytes > reducer.limits.text_bytes_per_block_limit
-                      {
-                        True ->
-                          Error(error.LimitExceeded(
-                            limit.TextBytesPerBlock,
-                            reducer.limits.text_bytes_per_block_limit,
-                            block_bytes,
-                          ))
-                        False ->
-                          case
-                            total_bytes > reducer.limits.total_text_bytes_limit
-                          {
-                            True ->
-                              Error(error.LimitExceeded(
-                                limit.TotalTextBytes,
-                                reducer.limits.total_text_bytes_limit,
-                                total_bytes,
-                              ))
-                            False -> {
-                              let updated_block =
-                                TextBlock(existing <> fragment, False)
-                              let updated_blocks =
-                                dict.insert(
-                                  reducer.blocks,
-                                  payload.index,
-                                  updated_block,
-                                )
-                              let progress = [
-                                message.TextDelta(
-                                  block_id: string.inspect(payload.index),
-                                  text: fragment,
-                                ),
-                              ]
-                              Ok(#(
-                                Reducer(
-                                  ..reducer,
-                                  blocks: updated_blocks,
-                                  total_text_bytes: total_bytes,
-                                ),
-                                progress,
-                              ))
-                            }
-                          }
-                      }
-                    }
-                    other -> foreign_delta(reducer, "text", other)
-                  }
-                }
-              }
-            }
-            ThinkingBlock(thinking, signature, bytes, is_closed) ->
-              thinking_delta(
-                reducer,
-                payload,
-                thinking,
-                signature,
-                bytes,
-                is_closed,
-              )
-            // Redacted thinking arrives whole: every known delta type is a
-            // mismatch, and a type this reducer does not know is skipped.
-            RedactedThinkingBlock(_, is_closed) ->
-              case is_closed {
-                True ->
-                  Error(error.Protocol(
-                    "Delta received after content_block_stop",
-                  ))
-                False ->
-                  foreign_delta(
-                    reducer,
-                    "redacted_thinking",
-                    payload.delta_type,
-                  )
-              }
-            ToolUseBlock(call_id, name, existing_args, is_closed) -> {
-              case is_closed {
-                True ->
-                  Error(error.Protocol(
-                    "Delta received after content_block_stop",
-                  ))
-                False -> {
-                  case payload.delta_type {
-                    "input_json_delta" -> {
-                      let fragment = case payload.partial_json {
-                        Some(pj) -> pj
-                        None -> ""
-                      }
-                      let frag_bytes =
-                        bit_array.byte_size(bit_array.from_string(fragment))
-                      let tool_bytes =
-                        bit_array.byte_size(bit_array.from_string(existing_args))
-                        + frag_bytes
-                      let total_bytes =
-                        reducer.total_argument_bytes + frag_bytes
-
-                      case
-                        tool_bytes
-                        > reducer.limits.argument_bytes_per_call_limit
-                      {
-                        True ->
-                          Error(error.LimitExceeded(
-                            limit.ArgumentBytesPerCall,
-                            reducer.limits.argument_bytes_per_call_limit,
-                            tool_bytes,
-                          ))
-                        False ->
-                          case
-                            total_bytes
-                            > reducer.limits.total_argument_bytes_limit
-                          {
-                            True ->
-                              Error(error.LimitExceeded(
-                                limit.TotalArgumentBytes,
-                                reducer.limits.total_argument_bytes_limit,
-                                total_bytes,
-                              ))
-                            False -> {
-                              let updated_block =
-                                ToolUseBlock(
-                                  call_id,
-                                  name,
-                                  existing_args <> fragment,
-                                  False,
-                                )
-                              let updated_blocks =
-                                dict.insert(
-                                  reducer.blocks,
-                                  payload.index,
-                                  updated_block,
-                                )
-                              Ok(
-                                #(
-                                  Reducer(
-                                    ..reducer,
-                                    blocks: updated_blocks,
-                                    total_argument_bytes: total_bytes,
-                                  ),
-                                  case fragment {
-                                    "" -> []
-                                    _ -> [
-                                      message.ToolArgumentsDelta(
-                                        call_id,
-                                        fragment,
-                                      ),
-                                    ]
-                                  },
-                                ),
-                              )
-                            }
-                          }
-                      }
-                    }
-                    other -> foreign_delta(reducer, "tool_use", other)
-                  }
-                }
-              }
-            }
-            ServerToolBlock(is_closed) | UnknownBlock(_, is_closed) -> {
-              case is_closed {
-                True ->
-                  Error(error.Protocol(
-                    "Delta received after content_block_stop",
-                  ))
-                False -> Ok(#(reducer, []))
-              }
-            }
-          }
-        }
-      }
+  use payload <- result.try(
+    json.parse(data, decode_content_block_delta())
+    |> result.replace_error(error.Protocol(
+      "Malformed content_block_delta payload",
+    )),
+  )
+  use block <- result.try(open_block(
+    reducer,
+    payload.index,
+    closed: "Delta received after content_block_stop",
+  ))
+  let block_id = string.inspect(payload.index)
+  let update = fn(reducer, kind) {
+    put_block(reducer, payload.index, Block(kind, False))
+  }
+  case block, payload.delta_type {
+    TextBlock(existing), "text_delta" -> {
+      let fragment = option.unwrap(payload.text, "")
+      use #(reducer, _) <- result.try(add_text_bytes(
+        reducer,
+        string_bytes(existing),
+        fragment,
+      ))
+      Ok(
+        #(update(reducer, TextBlock(existing <> fragment)), [
+          message.TextDelta(block_id:, text: fragment),
+        ]),
+      )
     }
+    TextBlock(_), other -> foreign_delta(reducer, "text", other)
+    // Thinking is reasoning progress under the text limits; a signature
+    // delta extends the block's signature. Both are kept for replay; the
+    // turn's replay data is bounded by `ProviderMetadataBytes` at the
+    // terminal.
+    ThinkingBlock(thinking, signature, bytes), "thinking_delta" -> {
+      let fragment = option.unwrap(payload.thinking, "")
+      use #(reducer, bytes) <- result.try(add_text_bytes(
+        reducer,
+        bytes,
+        fragment,
+      ))
+      Ok(
+        #(
+          update(reducer, ThinkingBlock(thinking <> fragment, signature, bytes)),
+          [message.ReasoningDelta(block_id:, text: fragment)],
+        ),
+      )
+    }
+    ThinkingBlock(thinking, signature, bytes), "signature_delta" -> {
+      let signature = signature <> option.unwrap(payload.signature, "")
+      Ok(#(update(reducer, ThinkingBlock(thinking, signature, bytes)), []))
+    }
+    ThinkingBlock(..), other -> foreign_delta(reducer, "thinking", other)
+    // Redacted thinking arrives whole: every known delta type is a
+    // mismatch, and a type this reducer does not know is skipped.
+    RedactedThinkingBlock(_), other ->
+      foreign_delta(reducer, "redacted_thinking", other)
+    ToolUseBlock(call_id, name, existing), "input_json_delta" -> {
+      let fragment = option.unwrap(payload.partial_json, "")
+      let call_bytes = string_bytes(existing) + string_bytes(fragment)
+      let total_bytes = reducer.total_argument_bytes + string_bytes(fragment)
+      use <- bool.guard(
+        call_bytes > reducer.limits.argument_bytes_per_call_limit,
+        Error(error.LimitExceeded(
+          limit.ArgumentBytesPerCall,
+          reducer.limits.argument_bytes_per_call_limit,
+          call_bytes,
+        )),
+      )
+      use <- bool.guard(
+        total_bytes > reducer.limits.total_argument_bytes_limit,
+        Error(error.LimitExceeded(
+          limit.TotalArgumentBytes,
+          reducer.limits.total_argument_bytes_limit,
+          total_bytes,
+        )),
+      )
+      let reducer = Reducer(..reducer, total_argument_bytes: total_bytes)
+      Ok(
+        #(
+          update(reducer, ToolUseBlock(call_id, name, existing <> fragment)),
+          case fragment {
+            "" -> []
+            _ -> [message.ToolArgumentsDelta(call_id, fragment)]
+          },
+        ),
+      )
+    }
+    ToolUseBlock(..), other -> foreign_delta(reducer, "tool_use", other)
+    ServerToolBlock, _ | UnknownBlock(_), _ -> Ok(#(reducer, []))
   }
 }
 
-/// A thinking delta is reasoning progress under the text limits; a signature
-/// delta extends the block's signature. Both are kept for replay; the turn's
-/// replay data is bounded by `ProviderMetadataBytes` at the terminal.
-fn thinking_delta(
+fn string_bytes(text: String) -> Int {
+  bit_array.byte_size(bit_array.from_string(text))
+}
+
+/// Count a text or thinking fragment against the block and response text
+/// limits, and return the block's new size.
+fn add_text_bytes(
   reducer: Reducer,
-  payload: ContentBlockDeltaPayload,
-  thinking: String,
-  signature: String,
-  bytes: Int,
-  is_closed: Bool,
-) -> Result(#(Reducer, List(message.Progress)), error.Error) {
-  case is_closed, payload.delta_type {
-    True, _ -> Error(error.Protocol("Delta received after content_block_stop"))
-    False, "signature_delta" ->
-      Ok(
-        #(
-          Reducer(
-            ..reducer,
-            blocks: dict.insert(
-              reducer.blocks,
-              payload.index,
-              ThinkingBlock(
-                thinking,
-                signature <> option.unwrap(payload.signature, ""),
-                bytes,
-                False,
-              ),
-            ),
-          ),
-          [],
-        ),
-      )
-    False, "thinking_delta" -> {
-      let fragment = option.unwrap(payload.thinking, "")
-      let fragment_bytes = bit_array.byte_size(bit_array.from_string(fragment))
-      let block_bytes = bytes + fragment_bytes
-      let total_bytes = reducer.total_text_bytes + fragment_bytes
-      case
-        block_bytes > reducer.limits.text_bytes_per_block_limit,
-        total_bytes > reducer.limits.total_text_bytes_limit
-      {
-        True, _ ->
-          Error(error.LimitExceeded(
-            limit.TextBytesPerBlock,
-            reducer.limits.text_bytes_per_block_limit,
-            block_bytes,
-          ))
-        _, True ->
-          Error(error.LimitExceeded(
-            limit.TotalTextBytes,
-            reducer.limits.total_text_bytes_limit,
-            total_bytes,
-          ))
-        False, False ->
-          Ok(
-            #(
-              Reducer(
-                ..reducer,
-                blocks: dict.insert(
-                  reducer.blocks,
-                  payload.index,
-                  ThinkingBlock(
-                    thinking <> fragment,
-                    signature,
-                    block_bytes,
-                    False,
-                  ),
-                ),
-                total_text_bytes: total_bytes,
-              ),
-              [
-                message.ReasoningDelta(
-                  block_id: string.inspect(payload.index),
-                  text: fragment,
-                ),
-              ],
-            ),
-          )
-      }
-    }
-    False, other -> foreign_delta(reducer, "thinking", other)
-  }
+  block_bytes: Int,
+  fragment: String,
+) -> Result(#(Reducer, Int), error.Error) {
+  let block_bytes = block_bytes + string_bytes(fragment)
+  let total_bytes = reducer.total_text_bytes + string_bytes(fragment)
+  use <- bool.guard(
+    block_bytes > reducer.limits.text_bytes_per_block_limit,
+    Error(error.LimitExceeded(
+      limit.TextBytesPerBlock,
+      reducer.limits.text_bytes_per_block_limit,
+      block_bytes,
+    )),
+  )
+  use <- bool.guard(
+    total_bytes > reducer.limits.total_text_bytes_limit,
+    Error(error.LimitExceeded(
+      limit.TotalTextBytes,
+      reducer.limits.total_text_bytes_limit,
+      total_bytes,
+    )),
+  )
+  Ok(#(Reducer(..reducer, total_text_bytes: total_bytes), block_bytes))
 }
 
 type ContentBlockStopPayload {
@@ -935,112 +693,20 @@ fn handle_content_block_stop(
   reducer: Reducer,
   data: String,
 ) -> Result(#(Reducer, List(message.Progress)), error.Error) {
-  case json.parse(data, decode_content_block_stop()) {
-    Error(_) -> Error(error.Protocol("Malformed content_block_stop payload"))
-    Ok(payload) -> {
-      case dict.get(reducer.blocks, payload.index) {
-        Error(Nil) ->
-          Error(error.Protocol(
-            "Unknown content block index: " <> string.inspect(payload.index),
-          ))
-        Ok(block) -> {
-          case block {
-            TextBlock(text, is_closed) -> {
-              case is_closed {
-                True -> Error(error.Protocol("Duplicate content_block_stop"))
-                False -> {
-                  let updated_blocks =
-                    dict.insert(
-                      reducer.blocks,
-                      payload.index,
-                      TextBlock(text, True),
-                    )
-                  Ok(#(Reducer(..reducer, blocks: updated_blocks), []))
-                }
-              }
-            }
-            ToolUseBlock(call_id, name, args, is_closed) -> {
-              case is_closed {
-                True -> Error(error.Protocol("Duplicate content_block_stop"))
-                False -> {
-                  // Catalog and schema admission belong to the runtime's
-                  // terminal check, which may report rather than reject.
-                  let updated_blocks =
-                    dict.insert(
-                      reducer.blocks,
-                      payload.index,
-                      ToolUseBlock(call_id, name, args, True),
-                    )
-                  Ok(#(Reducer(..reducer, blocks: updated_blocks), []))
-                }
-              }
-            }
-            ServerToolBlock(is_closed) -> {
-              case is_closed {
-                True -> Error(error.Protocol("Duplicate content_block_stop"))
-                False -> {
-                  let updated_blocks =
-                    dict.insert(
-                      reducer.blocks,
-                      payload.index,
-                      ServerToolBlock(True),
-                    )
-                  Ok(#(Reducer(..reducer, blocks: updated_blocks), []))
-                }
-              }
-            }
-            UnknownBlock(raw, is_closed) -> {
-              case is_closed {
-                True -> Error(error.Protocol("Duplicate content_block_stop"))
-                False ->
-                  Ok(
-                    #(
-                      Reducer(
-                        ..reducer,
-                        blocks: dict.insert(
-                          reducer.blocks,
-                          payload.index,
-                          UnknownBlock(raw, True),
-                        ),
-                      ),
-                      [],
-                    ),
-                  )
-              }
-            }
-            ThinkingBlock(thinking, signature, bytes, is_closed) -> {
-              case is_closed {
-                True -> Error(error.Protocol("Duplicate content_block_stop"))
-                False -> {
-                  let updated_blocks =
-                    dict.insert(
-                      reducer.blocks,
-                      payload.index,
-                      ThinkingBlock(thinking, signature, bytes, True),
-                    )
-                  Ok(#(Reducer(..reducer, blocks: updated_blocks), []))
-                }
-              }
-            }
-            RedactedThinkingBlock(data, is_closed) -> {
-              case is_closed {
-                True -> Error(error.Protocol("Duplicate content_block_stop"))
-                False -> {
-                  let updated_blocks =
-                    dict.insert(
-                      reducer.blocks,
-                      payload.index,
-                      RedactedThinkingBlock(data, True),
-                    )
-                  Ok(#(Reducer(..reducer, blocks: updated_blocks), []))
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-  }
+  use payload <- result.try(
+    json.parse(data, decode_content_block_stop())
+    |> result.replace_error(error.Protocol(
+      "Malformed content_block_stop payload",
+    )),
+  )
+  // Catalog and schema admission of a tool call belong to the runtime's
+  // terminal check, which may report rather than reject.
+  use kind <- result.try(open_block(
+    reducer,
+    payload.index,
+    closed: "Duplicate content_block_stop",
+  ))
+  Ok(#(put_block(reducer, payload.index, Block(kind, True)), []))
 }
 
 type MessageDeltaPayload {
@@ -1193,7 +859,7 @@ fn handle_message_stop(
       let all_text =
         list.filter_map(reducer.block_order, fn(idx) {
           case dict.get(reducer.blocks, idx) {
-            Ok(TextBlock(t, _)) -> Ok(t)
+            Ok(Block(kind: TextBlock(t), ..)) -> Ok(t)
             _ -> Error(Nil)
           }
         })
@@ -1202,7 +868,7 @@ fn handle_message_stop(
       let all_calls =
         list.filter_map(reducer.block_order, fn(idx) {
           case dict.get(reducer.blocks, idx) {
-            Ok(ToolUseBlock(cid, name, args, _)) ->
+            Ok(Block(kind: ToolUseBlock(cid, name, args), ..)) ->
               Ok(message.ToolCall(
                 id: cid,
                 name: name,
@@ -1286,8 +952,8 @@ fn handle_message_stop(
 fn replay_data(reducer: Reducer) -> Option(String) {
   let blocks =
     list.filter_map(reducer.block_order, fn(index) {
-      case dict.get(reducer.blocks, index) {
-        Ok(ThinkingBlock(thinking, signature, _, _)) ->
+      case dict.get(reducer.blocks, index) |> result.map(fn(b) { b.kind }) {
+        Ok(ThinkingBlock(thinking, signature, _)) ->
           Ok(#(
             True,
             json.object([
@@ -1297,7 +963,7 @@ fn replay_data(reducer: Reducer) -> Option(String) {
             ])
               |> json.to_string,
           ))
-        Ok(RedactedThinkingBlock(data, _)) ->
+        Ok(RedactedThinkingBlock(data)) ->
           Ok(#(
             True,
             json.object([
@@ -1306,9 +972,9 @@ fn replay_data(reducer: Reducer) -> Option(String) {
             ])
               |> json.to_string,
           ))
-        Ok(UnknownBlock(raw, _)) -> Ok(#(True, raw))
-        Ok(TextBlock("", _)) -> Error(Nil)
-        Ok(TextBlock(text, _)) ->
+        Ok(UnknownBlock(raw)) -> Ok(#(True, raw))
+        Ok(TextBlock("")) -> Error(Nil)
+        Ok(TextBlock(text)) ->
           Ok(#(
             False,
             json.object([
@@ -1317,7 +983,7 @@ fn replay_data(reducer: Reducer) -> Option(String) {
             ])
               |> json.to_string,
           ))
-        Ok(ToolUseBlock(call_id, name, _, _)) ->
+        Ok(ToolUseBlock(call_id, name, _)) ->
           Ok(#(
             False,
             json.object([
@@ -1327,7 +993,7 @@ fn replay_data(reducer: Reducer) -> Option(String) {
             ])
               |> json.to_string,
           ))
-        Ok(ServerToolBlock(_)) | Error(Nil) -> Error(Nil)
+        Ok(ServerToolBlock) | Error(Nil) -> Error(Nil)
       }
     })
   case list.any(blocks, fn(block) { block.0 }) {
@@ -1455,29 +1121,16 @@ fn handle_error_event(
 }
 
 fn check_all_blocks_closed(
-  blocks: Dict(Int, BlockState),
+  blocks: Dict(Int, Block),
 ) -> Result(Nil, error.Error) {
-  dict.fold(blocks, Ok(Nil), fn(acc, idx, block) {
-    case acc {
-      Error(e) -> Error(e)
-      Ok(Nil) -> {
-        let is_closed = case block {
-          TextBlock(_, closed) -> closed
-          ToolUseBlock(_, _, _, closed) -> closed
-          ServerToolBlock(closed) -> closed
-          ThinkingBlock(_, _, _, closed) -> closed
-          RedactedThinkingBlock(_, closed) -> closed
-          UnknownBlock(_, closed) -> closed
-        }
-        case is_closed {
-          True -> Ok(Nil)
-          False ->
-            Error(error.Protocol(
-              "Content block incomplete at message_stop: index "
-              <> string.inspect(idx),
-            ))
-        }
-      }
+  dict.fold(blocks, Ok(Nil), fn(acc, index, block) {
+    case acc, block.is_closed {
+      Error(_), _ | _, True -> acc
+      Ok(Nil), False ->
+        Error(error.Protocol(
+          "Content block incomplete at message_stop: index "
+          <> string.inspect(index),
+        ))
     }
   })
 }

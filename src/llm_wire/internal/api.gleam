@@ -15,18 +15,19 @@ import json/blueprint/codec
 import llm_wire/cache
 import llm_wire/error.{type PrepareError}
 import llm_wire/internal/adapter.{type Adapter}
+import llm_wire/internal/call_admission
 import llm_wire/internal/limits.{type Limits}
 import llm_wire/internal/tool_def.{type Tool}
 import llm_wire/limit
 import llm_wire/message.{type Message}
 import llm_wire/thinking
+import llm_wire/tool
 
 /// A provider-bound request whose options, messages and schemas were
 /// admitted locally. The body is encoded once and never re-encoded.
 pub opaque type PreparedCall {
   PreparedCall(
     adapter: Adapter,
-    request: adapter.Request,
     tools: List(Tool),
     host: String,
     port: Int,
@@ -49,10 +50,6 @@ pub fn adapter(prepared: PreparedCall) -> Adapter {
 
 pub fn tools(prepared: PreparedCall) -> List(Tool) {
   prepared.tools
-}
-
-pub fn request(prepared: PreparedCall) -> adapter.Request {
-  prepared.request
 }
 
 pub fn path(prepared: PreparedCall) -> String {
@@ -166,7 +163,6 @@ pub fn prepare(
     False ->
       Ok(PreparedCall(
         adapter: provider_adapter,
-        request:,
         tools:,
         host:,
         port:,
@@ -659,16 +655,10 @@ fn admit_turn(
     False -> Ok(Nil)
   })
   let metadata =
-    list.fold(
+    call_admission.metadata_bytes(
       turn.calls,
-      option_bytes(turn.response_id) + option_bytes(turn.provider_data),
-      fn(total, call) {
-        total
-        + bit_array.byte_size(bit_array.from_string(call.id))
-        + bit_array.byte_size(bit_array.from_string(call.name))
-        + option_bytes(call.provider_id)
-        + option_bytes(call.provider_state)
-      },
+      turn.response_id,
+      turn.provider_data,
     )
   use Nil <- result.try(case metadata > limits.provider_metadata_bytes_limit {
     True -> too_large(limits, limit.ProviderMetadataBytes, metadata)
@@ -690,7 +680,7 @@ fn admit_turn(
           False -> Ok(Nil)
         },
       )
-      use Nil <- result.try(case tool_def.check_name(call.name) {
+      use Nil <- result.try(case tool.check_name(call.name) {
         Ok(Nil) -> Ok(Nil)
         Error(_) ->
           Error(error.InvalidRequest(error.InvalidToolName(call.name)))
@@ -714,13 +704,6 @@ fn too_large(
   measured: Int,
 ) -> Result(a, PrepareError) {
   Error(error.RequestTooLarge(which, limits.get(limits, which), measured))
-}
-
-fn option_bytes(value: Option(String)) -> Int {
-  case value {
-    Some(text) -> bit_array.byte_size(bit_array.from_string(text))
-    None -> 0
-  }
 }
 
 fn consecutive_results(

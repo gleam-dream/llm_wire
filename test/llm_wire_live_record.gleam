@@ -17,6 +17,7 @@ import http_gun/cassette
 import live_scenarios.{type Scenario}
 import llm_wire
 import llm_wire/error
+import llm_wire/message
 import simplifile
 
 @external(erlang, "llm_wire_live_ffi", "getenv")
@@ -50,13 +51,10 @@ pub fn main() -> Nil {
 }
 
 fn key(scenario: Scenario) -> Result(String, Nil) {
-  let variable = case
-    live_scenarios.is_google(scenario),
-    live_scenarios.is_anthropic(scenario)
-  {
-    True, _ -> "GEMINI_API_KEY"
-    _, True -> "ANTHROPIC_API_KEY"
-    False, False -> "OPENAI_API_KEY"
+  let variable = case live_scenarios.provider(scenario) {
+    message.Google -> "GEMINI_API_KEY"
+    message.Anthropic -> "ANTHROPIC_API_KEY"
+    _ -> "OPENAI_API_KEY"
   }
   getenv(variable)
   |> result.map_error(fn(_) {
@@ -146,19 +144,12 @@ fn run_scenario(
     live_scenarios.OpenAiStoreFalse ->
       llm_wire.run(client, live_scenarios.store_call(key))
       |> result.map(summary)
-    live_scenarios.OpenAiToolRound | live_scenarios.OpenAiToolRoundHigh ->
-      live_scenarios.tool_round(scenario, client, key)
-      |> result.map(fn(round) {
-        case round {
-          #(first, Some(second)) ->
-            "then " <> summary(first) <> "\n  then " <> summary(second)
-          #(first, None) -> "no tool call, so no follow-up: " <> summary(first)
-        }
-      })
-    live_scenarios.OpenAiToolResultMedia
+    live_scenarios.OpenAiToolRound
+    | live_scenarios.OpenAiToolRoundHigh
+    | live_scenarios.OpenAiToolResultMedia
     | live_scenarios.GoogleToolResultMedia
     | live_scenarios.AnthropicToolResultMedia ->
-      live_scenarios.tool_result_media_round(scenario, client, key)
+      live_scenarios.tool_round(scenario, client, key)
       |> result.map(fn(round) {
         case round {
           #(first, Some(second)) ->

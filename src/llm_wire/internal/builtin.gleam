@@ -25,36 +25,37 @@ fn encode_openai_request(
   tools: List(json.Json),
   structured_format: Option(adapter.OutputFormat),
   store: Option(Bool),
-) -> Result(json.Json, error.PrepareError) {
-  let empty: Result(List(json.Json), error.PrepareError) = Ok([])
-  use input_items <- result.try(
-    list.fold(request.messages, empty, fn(acc, msg) {
-      use prior <- result.try(acc)
-      Ok(list.append(prior, openai_message_items(msg)))
-    }),
-  )
+) -> json.Json {
+  let input_items = list.flat_map(request.messages, openai_message_items)
   let base = [
     #("model", json.string(request.model)),
-    #("input", json.array(input_items, fn(value) { value })),
+    #("input", json.preprocessed_array(input_items)),
     #("stream", json.bool(True)),
   ]
-  let store_fields = case store {
-    Some(value) -> [#("store", json.bool(value))]
-    None -> []
-  }
+  // ADR 0020 tables each thinking level's value; preparation has refused the
+  // levels a provider has no value for.
   let options =
-    list.append(store_fields, request_option_fields(request, message.OpenAI))
+    list.flatten([
+      given("store", store, json.bool),
+      given("max_output_tokens", request.max_tokens, json.int),
+      given("temperature", request.temperature, json.float),
+      given("top_p", request.top_p, json.float),
+      case request.prompt_cache {
+        Some(adapter.OpenAiPromptCacheKey(key)) -> [
+          #("prompt_cache_key", json.string(key)),
+        ]
+        _ -> []
+      },
+      given("reasoning", request.thinking_level, fn(level) {
+        json.object([#("effort", json.string(thinking.name(level)))])
+      }),
+    ])
   let tool_fields = case tools {
     [] -> []
-    _ -> [#("tools", json.array(tools, fn(value) { value }))]
+    _ -> [#("tools", json.preprocessed_array(tools))]
   }
   let format_fields = openai_output_format(structured_format)
-  Ok(
-    json.object(list.append(
-      base,
-      list.append(options, list.append(tool_fields, format_fields)),
-    )),
-  )
+  json.object(list.flatten([base, options, tool_fields, format_fields]))
 }
 
 /// The encoded body and the digest of its system prompt and messages, which
@@ -138,12 +139,19 @@ fn encode_anthropic_request(
   }
   let tool_fields = case tools {
     [] -> []
-    _ -> [#("tools", json.to_string(json.array(tools, fn(value) { value })))]
+    _ -> [#("tools", json.to_string(json.preprocessed_array(tools)))]
   }
   let options =
-    list.map(request_option_fields(request, message.Anthropic), fn(field) {
-      #(field.0, json.to_string(field.1))
-    })
+    list.flatten([
+      given("temperature", request.temperature, json.float),
+      given("top_p", request.top_p, json.float),
+      given_list("stop_sequences", request.stop_sequences),
+      // The level itself joins `output_config`.
+      given("thinking", request.thinking_level, fn(_) {
+        json.object([#("type", json.string("adaptive"))])
+      }),
+    ])
+    |> list.map(fn(field) { #(field.0, json.to_string(field.1)) })
   let format_fields =
     list.map(anthropic_output_config(structured_format, request), fn(field) {
       #(field.0, json.to_string(field.1))
@@ -237,14 +245,11 @@ fn encode_google_request(
       #(
         "tools",
         json.to_string(
-          json.array(
-            [
-              json.object([
-                #("functionDeclarations", json.array(tools, fn(t) { t })),
-              ]),
-            ],
-            fn(v) { v },
-          ),
+          json.preprocessed_array([
+            json.object([
+              #("functionDeclarations", json.preprocessed_array(tools)),
+            ]),
+          ]),
         ),
       ),
     ]
@@ -272,7 +277,21 @@ fn google_generation_config(
   request: adapter.Request,
   structured_format: Option(adapter.OutputFormat),
 ) -> Option(json.Json) {
-  let option_fields = request_option_fields(request, message.Google)
+  let option_fields =
+    list.flatten([
+      given("maxOutputTokens", request.max_tokens, json.int),
+      given("temperature", request.temperature, json.float),
+      given("topP", request.top_p, json.float),
+      given_list("stopSequences", request.stop_sequences),
+      given("thinkingConfig", request.thinking_level, fn(level) {
+        json.object([
+          #(
+            "thinkingLevel",
+            json.string(string.uppercase(thinking.name(level))),
+          ),
+        ])
+      }),
+    ])
   let format_fields = case structured_format {
     Some(adapter.OutputFormat(_, schema_json)) -> [
       #("responseMimeType", json.string("application/json")),
@@ -769,7 +788,7 @@ fn anthropic_tool_result(
   json.to_string(
     json.object([
       #("role", json.string("user")),
-      #("content", json.array([json.object(block)], fn(value) { value })),
+      #("content", json.preprocessed_array([json.object(block)])),
     ]),
   )
 }
@@ -1073,80 +1092,26 @@ fn anthropic_output_config(
   }
 }
 
-fn request_option_fields(
-  request: adapter.Request,
-  provider: message.Provider,
+/// The member `name` when the caller set its value.
+fn given(
+  name: String,
+  value: Option(a),
+  encode: fn(a) -> json.Json,
 ) -> List(#(String, json.Json)) {
-  let max_tokens = case request.max_tokens {
-    Some(value) ->
-      case provider {
-        message.OpenAI -> [#("max_output_tokens", json.int(value))]
-        message.Anthropic -> []
-        message.Google -> [#("maxOutputTokens", json.int(value))]
-        message.Custom(_) -> []
-      }
+  case value {
+    Some(value) -> [#(name, encode(value))]
     None -> []
   }
-  let temperature = case request.temperature {
-    Some(value) -> [#("temperature", json.float(value))]
-    None -> []
+}
+
+fn given_list(
+  name: String,
+  values: List(String),
+) -> List(#(String, json.Json)) {
+  case values {
+    [] -> []
+    _ -> [#(name, json.array(values, json.string))]
   }
-  let top_p = case request.top_p {
-    Some(value) ->
-      case provider {
-        message.Google -> [#("topP", json.float(value))]
-        _ -> [#("top_p", json.float(value))]
-      }
-    None -> []
-  }
-  let stop = case request.stop_sequences, provider {
-    [], _ -> []
-    values, message.Anthropic -> [
-      #("stop_sequences", json.array(values, json.string)),
-    ]
-    values, message.Google -> [
-      #("stopSequences", json.array(values, json.string)),
-    ]
-    _, _ -> []
-  }
-  let cache = case request.prompt_cache, provider {
-    Some(adapter.OpenAiPromptCacheKey(key)), message.OpenAI -> [
-      #("prompt_cache_key", json.string(key)),
-    ]
-    _, _ -> []
-  }
-  // ADR 0020 tables each level's value; preparation has refused the levels
-  // a provider has no value for. Anthropic's effort joins `output_config`.
-  let thinking_fields = case request.thinking_level, provider {
-    Some(level), message.OpenAI -> [
-      #(
-        "reasoning",
-        json.object([#("effort", json.string(thinking.name(level)))]),
-      ),
-    ]
-    Some(level), message.Google -> [
-      #(
-        "thinkingConfig",
-        json.object([
-          #(
-            "thinkingLevel",
-            json.string(string.uppercase(thinking.name(level))),
-          ),
-        ]),
-      ),
-    ]
-    Some(_), message.Anthropic -> [
-      #("thinking", json.object([#("type", json.string("adaptive"))])),
-    ]
-    _, _ -> []
-  }
-  list.append(
-    max_tokens,
-    list.append(
-      temperature,
-      list.append(top_p, list.append(stop, list.append(cache, thinking_fields))),
-    ),
-  )
 }
 
 fn openai_message_items(msg: message.Message) -> List(json.Json) {
@@ -1168,9 +1133,7 @@ fn openai_message_items(msg: message.Message) -> List(json.Json) {
         #("role", json.string("user")),
         #(
           "content",
-          json.array(openai_content_parts(parts, "input_text"), fn(value) {
-            value
-          }),
+          json.preprocessed_array(openai_content_parts(parts, "input_text")),
         ),
       ]),
     ]
@@ -1179,9 +1142,7 @@ fn openai_message_items(msg: message.Message) -> List(json.Json) {
         #("role", json.string("assistant")),
         #(
           "content",
-          json.array(openai_content_parts(parts, "output_text"), fn(value) {
-            value
-          }),
+          json.preprocessed_array(openai_content_parts(parts, "output_text")),
         ),
       ]),
     ]
@@ -1220,9 +1181,7 @@ fn openai_message_items(msg: message.Message) -> List(json.Json) {
         #("call_id", json.string(call_id)),
         #(
           "output",
-          json.array(openai_content_parts(parts, "input_text"), fn(value) {
-            value
-          }),
+          json.preprocessed_array(openai_content_parts(parts, "input_text")),
         ),
       ]),
     ]
@@ -1378,12 +1337,13 @@ pub fn openai_adapter(
           }
         }),
       )
-      use body <- result.try(encode_openai_request(
-        request,
-        projected_tool_json(message.OpenAI, tools),
-        format,
-        store,
-      ))
+      let body =
+        encode_openai_request(
+          request,
+          list.map(tools, openai_tool_json),
+          format,
+          store,
+        )
       Ok(adapter.Encoded("/responses", json.to_string(body), None))
     },
     project_tool_schema: schema.provider_schema,
@@ -1441,7 +1401,7 @@ pub fn google_adapter(
         adapter.Request(..request, messages: images_as_images(request.messages))
       use body <- result.try(encode_google_request(
         request,
-        projected_tool_json(message.Google, tools),
+        list.map(tools, google_tool_json),
         format,
       ))
       Ok(adapter.Encoded(google_path(request), body, None))
@@ -1501,37 +1461,25 @@ fn google_path(request: adapter.Request) -> String {
   "/models/" <> request.model <> ":streamGenerateContent?alt=sse"
 }
 
-fn projected_tool_json(
-  identity: message.Provider,
-  tools: List(adapter.ProjectedTool),
-) -> List(json.Json) {
-  list.map(tools, fn(tool) {
-    let common = [
-      #("name", json.string(tool.name)),
-      #("description", json.string(tool.description)),
-    ]
-    case identity {
-      message.OpenAI ->
-        // Without `strict`, OpenAI normalizes a schema into strict mode
-        // when it can, which would make optional arguments required. The
-        // caller's schema is sent as given and the arguments are checked
-        // against it locally (ADR 0021).
-        json.object([
-          #("type", json.string("function")),
-          ..list.append(common, [
-            #("parameters", tool.schema),
-            #("strict", json.bool(False)),
-          ])
-        ])
-      message.Anthropic ->
-        json.object(list.append(common, [#("input_schema", tool.schema)]))
-      message.Google ->
-        json.object(
-          list.append(common, [#("parametersJsonSchema", tool.schema)]),
-        )
-      message.Custom(_) -> json.object(common)
-    }
-  })
+/// Without `strict`, OpenAI normalizes a schema into strict mode when it
+/// can, which would make optional arguments required. The caller's schema is
+/// sent as given and the arguments are checked against it locally (ADR 0021).
+fn openai_tool_json(tool: adapter.ProjectedTool) -> json.Json {
+  json.object([
+    #("type", json.string("function")),
+    #("name", json.string(tool.name)),
+    #("description", json.string(tool.description)),
+    #("parameters", tool.schema),
+    #("strict", json.bool(False)),
+  ])
+}
+
+fn google_tool_json(tool: adapter.ProjectedTool) -> json.Json {
+  json.object([
+    #("name", json.string(tool.name)),
+    #("description", json.string(tool.description)),
+    #("parametersJsonSchema", tool.schema),
+  ])
 }
 
 fn openai_reducer(limits: limits.Limits, _: Option(String)) -> adapter.Reducer {

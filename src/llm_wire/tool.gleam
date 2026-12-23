@@ -39,8 +39,11 @@
 //// with `describe_issue(issue)` as its result. `decode_arguments` turns a
 //// call's arguments into your value.
 
+import gleam/bit_array
 import gleam/json
+import gleam/list
 import gleam/result
+import gleam/string
 import json/blueprint/codec
 import json/blueprint/contract
 import json/blueprint/value
@@ -152,9 +155,9 @@ pub fn from_json_schema(
   )
   let document = case document {
     value.Object(members) ->
-      case has_member(members, "$schema") {
-        True -> document
-        False ->
+      case list.key_find(members, "$schema") {
+        Ok(_) -> document
+        Error(Nil) ->
           value.Object([
             #(
               "$schema",
@@ -172,13 +175,6 @@ pub fn from_json_schema(
     }),
   )
   from_contract(name, description, input)
-}
-
-fn has_member(members: List(#(String, value.Value)), key: String) -> Bool {
-  case members {
-    [] -> False
-    [#(found, _), ..rest] -> found == key || has_member(rest, key)
-  }
 }
 
 pub fn name(tool: Tool) -> String {
@@ -222,12 +218,24 @@ pub fn decode_arguments(
 /// Check a name against the tool-name rule every built-in provider
 /// accepts.
 pub fn check_name(name: String) -> Result(Nil, NameProblem) {
-  case tool_def.check_name(name) {
-    Ok(Nil) -> Ok(Nil)
-    Error(tool_def.NameEmpty) -> Error(EmptyName)
-    Error(tool_def.NameCharacter(character)) ->
-      Error(InvalidCharacter(character))
-    Error(tool_def.NameLength(length)) -> Error(NameTooLong(length))
+  let length = bit_array.byte_size(bit_array.from_string(name))
+  case list.find(string.to_graphemes(name), fn(c) { !is_name_char(c) }) {
+    _ if name == "" -> Error(EmptyName)
+    Ok(character) -> Error(InvalidCharacter(character))
+    Error(Nil) if length > 64 -> Error(NameTooLong(length))
+    Error(Nil) -> Ok(Nil)
+  }
+}
+
+fn is_name_char(grapheme: String) -> Bool {
+  case <<grapheme:utf8>> {
+    <<c>> ->
+      { c >= 0x61 && c <= 0x7A }
+      || { c >= 0x41 && c <= 0x5A }
+      || { c >= 0x30 && c <= 0x39 }
+      || c == 0x5F
+      || c == 0x2D
+    _ -> False
   }
 }
 

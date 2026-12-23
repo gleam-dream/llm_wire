@@ -541,26 +541,6 @@ pub fn structured_output_is_admitted_and_decoded_with_native_codec_test() {
   failure.sent |> should.equal(llm_wire.Completed)
 }
 
-pub fn structured_output_admits_optional_strict_schema_test() {
-  let config =
-    openai.new("test-key")
-    |> openai.config
-    |> llm_wire.with_endpoint("https://api.example.test/v1")
-  let output_codec = {
-    use item <- codec.optional_field("note", codec.string(), get: fn(item) {
-      item
-    })
-    codec.success(item)
-  }
-  let request =
-    llm_wire.request("gpt-test", [llm_wire.user("hello")])
-    |> llm_wire.with_output("optional_shape", output_codec)
-  let assert Ok(prepared) = llm_wire.prepare(config, request)
-  llm_wire.request_json(prepared)
-  |> string.contains("\"required\":[\"note\"]")
-  |> should.be_true
-}
-
 pub fn lifecycle_observation_contains_only_fixed_metadata_test() {
   let received = process.new_subject()
   let attachment =

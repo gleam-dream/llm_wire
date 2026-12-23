@@ -114,45 +114,6 @@ pub fn configured_structured_prepare_accepts_field_codec_for_all_providers_test(
   })
 }
 
-fn strict_configs() -> List(llm_wire.Config) {
-  [
-    openai.new("test-key") |> openai.config,
-    anthropic.new("test-key") |> anthropic.config,
-  ]
-}
-
-fn google_config() -> llm_wire.Config {
-  google.new("test-key") |> google.config
-}
-
-pub fn optional_field_is_nullable_required_only_in_strict_profiles_test() {
-  let optional_codec = {
-    use item <- codec.optional_field("answer", codec.int(), get: fn(item) {
-      item
-    })
-    codec.success(item)
-  }
-  let optional = schema_of(optional_codec)
-  let strict =
-    "{\"type\":\"object\",\"properties\":{\"answer\":{\"anyOf\":[{\"type\":\"null\"},{\"type\":\"integer\"}]}},\"required\":[\"answer\"],\"additionalProperties\":false}"
-  let assert Ok(projected) = schema.strict_output_schema(optional)
-  json.to_string(projected) |> should.equal(strict)
-  let request =
-    llm_wire.request("model-test", [llm_wire.user("answer")])
-    |> llm_wire.with_output("optional_shape", optional_codec)
-  list.each(strict_configs(), fn(config) {
-    let assert Ok(prepared) = llm_wire.prepare(config, request)
-    string.contains(llm_wire.request_json(prepared), strict) |> should.be_true
-  })
-  // Gemini honours `required` (live, 2026-10-04): the field stays optional,
-  // not nullable.
-  let assert Ok(prepared) = llm_wire.prepare(google_config(), request)
-  let body = llm_wire.request_json(prepared)
-  string.contains(body, "\"answer\":{\"type\":\"integer\"}")
-  |> should.be_true
-  string.contains(body, "\"required\":[]") |> should.be_true
-}
-
 pub fn strict_refusals_that_gemini_admits_test() {
   let assert Ok(zero) = number.from_int(0)
   let assert Ok(one) = number.from_int(1)

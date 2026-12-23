@@ -8,11 +8,7 @@ import json/blueprint/value
 /// Converts Blueprint's canonical schema projection to ordinary provider JSON.
 /// Blueprint owns the schema semantics and the exact number conversion.
 pub fn codec_schema_to_json(schema: codec.Schema) -> Result(json.Json, String) {
-  codec.schema_value(schema)
-  |> value.to_json
-  |> result.replace_error(
-    "Number schema bound cannot be represented exactly as a JSON number",
-  )
+  codec.schema_value(schema) |> provider_json
 }
 
 /// Converts only the provider schema subset this adapter currently admits.
@@ -89,15 +85,14 @@ pub fn google_function_parameters_schema(
 /// because OpenAI's strict mode rejects an `anyOf` root and the other
 /// providers share the object-root rule.
 pub fn strict_output_schema(schema: codec.Schema) -> Result(json.Json, String) {
-  case object_root(schema) {
-    True -> strict_schema(schema)
-    False -> Error("Structured output requires an object root schema")
-  }
+  use Nil <- result.try(require_object_root(schema))
+  use Nil <- result.try(validate_strict_schema(schema))
+  codec.schema_value(schema) |> require_all |> strict_unions |> provider_json
 }
 
-fn object_root(schema: codec.Schema) -> Bool {
+fn require_object_root(schema: codec.Schema) -> Result(Nil, String) {
   case codec.view(schema) {
-    codec.ObjectSchema(_) -> True
+    codec.ObjectSchema(_) -> Ok(Nil)
     codec.StringSchema
     | codec.StringEnumSchema(_)
     | codec.IntSchema
@@ -110,18 +105,9 @@ fn object_root(schema: codec.Schema) -> Bool {
     | codec.NullableSchema(_)
     | codec.UnionSchema(_)
     | codec.AnySchema
-    | codec.OtherSchema(_) -> False
+    | codec.OtherSchema(_) ->
+      Error("Structured output requires an object root schema")
   }
-}
-
-fn strict_schema(schema: codec.Schema) -> Result(json.Json, String) {
-  use Nil <- result.try(validate_strict_schema(schema))
-  codec.schema_value(schema) |> require_all |> strict_unions |> provider_json
-}
-
-fn google_strict_schema(schema: codec.Schema) -> Result(json.Json, String) {
-  use Nil <- result.try(validate_google_strict_schema(schema))
-  codec.schema_value(schema) |> strict_unions |> provider_json
 }
 
 fn provider_json(document: value.Value) -> Result(json.Json, String) {
@@ -388,10 +374,9 @@ fn validate_variants(
 pub fn google_strict_output_schema(
   schema: codec.Schema,
 ) -> Result(json.Json, String) {
-  case object_root(schema) {
-    True -> google_strict_schema(schema)
-    False -> Error("Structured output requires an object root schema")
-  }
+  use Nil <- result.try(require_object_root(schema))
+  use Nil <- result.try(validate_google_strict_schema(schema))
+  codec.schema_value(schema) |> strict_unions |> provider_json
 }
 
 /// Gemini's `responseJsonSchema` takes JSON Schema with `required`,

@@ -1,6 +1,54 @@
+# Changes after LLM Wire 0.7.0
+
+These changes are on `main` and not released yet. No signature changes.
+
+**What changed.** Every result and failure reports the usage of the event that ended the response or, when that event has none, the last `UsageUpdate` before it. `Failure.usage` was `None` when the usage arrived in the event that ended the response, or when the output did not decode after an earlier `UsageUpdate`. A successful result had `usage: None` when a custom adapter sent a `UsageUpdate` and then ended the response without usage.
+
+**What to do.** Nothing, unless your code reads `usage: None` as "the call cost nothing" or adds the usage of `UsageUpdate` progress to the usage of the result. The result's usage is the last report, not an addition to it. After an Anthropic `error` event, the output count is what Anthropic had reported by then.
+
+**What still reports no usage.** `Failure.usage` stays `None` when an Anthropic stream ends without an ending event before its first `message_delta`, for example when the connection drops. Anthropic has counted the input by then, so `None` does not mean the call was free.
+
+# Migrating from LLM Wire 0.6 to 0.7
+
+LLM Wire 0.7.0 breaks only code that matches `message.Message` without a `_` arm. Change the dependency to `llm_wire >= 0.7.0 and < 0.8.0` in `gleam.toml`, run `gleam deps update llm_wire` and commit `manifest.toml`. The dependency ranges are the same as in 0.6.1.
+
+## A tool result can hold content parts
+
+**What changed.** `message.Message` gains `ToolResultParts(call_id:, parts:)`, the result of a tool call made of text, images and files. `ToolResult` stays, and its requests are unchanged ([ADR 0033](https://github.com/gleam-dream/llm_wire/blob/main/docs/adr/0033-carry-content-parts-in-a-tool-result.md)).
+
+**What to do.** Add an arm where a `case` over `Message` has no `_` arm. A custom adapter that cannot carry parts refuses them from its encoder:
+
+```gleam
+message.ToolResultParts(..) ->
+  Error(
+    error.InvalidRequest(error.InvalidProviderData(
+      "Acme takes text tool results only",
+    )),
+  )
+```
+
+To answer a call with an image, build the result from parts:
+
+```gleam
+llm_wire.tool_result_parts(call, [
+  message.TextPart("clicked (412, 230)"),
+  message.inline_image(mime_type: "image/png", bytes: png),
+])
+```
+
+Images and files are sent again with every later request of the conversation. Raise `limit.RequestBytes`, 1 MiB by default, with `llm_wire.with_limit` when you send them. Deploy 0.7 everywhere that reads stored messages before anything stores a `ToolResultParts`, because earlier versions cannot decode one.
+
+# Migrating from LLM Wire 0.5 to 0.6
+
+LLM Wire's own API is unchanged. Change the dependency to `llm_wire >= 0.6.0 and < 0.7.0` in `gleam.toml`, run `gleam deps update llm_wire` and commit `manifest.toml`.
+
+**What changed.** 0.6.0 requires `json_blueprint >= 4.0.0 and < 5.0.0`. 0.6.1 also accepts `http_gun` 0.5: its range is `>= 0.4.0 and < 0.6.0`.
+
+**What to do.** An application that uses JSON Blueprint directly moves to 4.0 with this release; read the [JSON Blueprint migration guide](https://github.com/gleam-dream/json_blueprint/blob/main/docs/MIGRATION.md). Moving to HTTP Gun 0.5 is optional. HTTP Gun's migration guide does not cover that step yet; its breaking change, to `testing.Script`, is described in the [HTTP Gun changelog](https://github.com/gleam-dream/http_gun/blob/main/CHANGELOG.md).
+
 # Migrating from LLM Wire 0.4 to 0.5
 
-LLM Wire 0.5.0 will be a breaking release. Change the dependency to `llm_wire >= 0.5.0 and < 0.6.0` in `gleam.toml`, run `gleam deps update llm_wire` and commit `manifest.toml`. The ranges of `http_gun`, `sinal` and `json_blueprint` are unchanged.
+LLM Wire 0.5.0 is a breaking release. Change the dependency to `llm_wire >= 0.5.0 and < 0.6.0` in `gleam.toml`, run `gleam deps update llm_wire` and commit `manifest.toml`. The ranges of `http_gun`, `sinal` and `json_blueprint` are unchanged.
 
 | Change                                                                                     | Who must act                                                           |
 | ------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------- |

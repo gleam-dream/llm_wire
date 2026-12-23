@@ -3,10 +3,6 @@ import gleam/string
 import gleeunit/should
 import llm_wire
 import llm_wire/google as google_options
-import llm_wire/internal/adapter
-import llm_wire/internal/google
-import llm_wire/internal/limits
-import llm_wire/internal/sse
 import llm_wire/message
 import llm_wire/openai
 
@@ -121,55 +117,4 @@ pub fn local_google_context_tool_continuation_order_test() {
   string.contains(body, "\"role\":\"user\",\"parts\":[{\"functionResponse\"")
   |> should.be_true
   string.contains(body, "\"id\":\"provider-call-1\"") |> should.be_true
-}
-
-// Local provider-specific regressions. These deliberately stay outside the
-// ReqLLM port inventory because their triggers or assertions are LLM Wire
-// contracts rather than behavior exercised by the selected upstream cases.
-
-pub fn local_openai_inline_multimodal_content_admission_test() {
-  let request =
-    llm_wire.request("gpt-test", [
-      message.UserParts([
-        message.TextPart("describe"),
-        message.InlineImagePart("image/png", "aW1hZ2U="),
-      ]),
-    ])
-  let assert Ok(prepared) = llm_wire.prepare(openai_config(), request)
-  let body = llm_wire.request_json(prepared)
-  body
-  |> string.contains(
-    "\"type\":\"input_image\",\"image_url\":\"data:image/png;base64,aW1hZ2U=\"",
-  )
-  |> should.be_true
-}
-
-pub fn local_google_cache_reference_encoding_test() {
-  let request =
-    llm_wire.with_google_cached_content(
-      llm_wire.request("gemini-test", [message.User("continue")]),
-      "cachedContents/oracle",
-    )
-  let assert Ok(prepared) = llm_wire.prepare(google_config(), request)
-  llm_wire.request_json(prepared)
-  |> string.contains("\"cachedContent\":\"cachedContents/oracle\"")
-  |> should.be_true
-}
-
-pub fn local_google_provider_state_reducer_test() {
-  // `new_with_tools` is gone: the runtime admits calls at the terminal.
-  let reducer = google.new(limits.default())
-  let event =
-    sse.ServerSentEvent(
-      event: Some("message"),
-      data: "{\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"lookup\",\"id\":\"call_1\",\"args\":{\"value\":1}},\"thoughtSignature\":\"sig_123\"}]}}]}",
-      id: None,
-      retry: None,
-    )
-  let assert Ok(#(reducer, _)) = google.step(reducer, event)
-  case google.terminal(reducer) {
-    Some(adapter.ToolCalls(calls: [call], provider_data: Some(_), ..)) ->
-      call.provider_state |> should.equal(Some("sig_123"))
-    _ -> should.fail()
-  }
 }

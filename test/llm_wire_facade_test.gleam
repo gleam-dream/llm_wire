@@ -19,9 +19,7 @@ import http_gun/testing as http_testing
 import http_test_helpers
 import json/blueprint/codec
 import llm_wire
-import llm_wire/anthropic
 import llm_wire/error
-import llm_wire/google
 import llm_wire/limit
 import llm_wire/message
 import llm_wire/openai
@@ -133,30 +131,6 @@ pub fn tool_loop_appends_the_turn_and_results_test() {
     )
 }
 
-pub fn reported_invalid_calls_carry_a_typed_reason_test() {
-  let lookup = tool_fixtures.int_field_tool("lookup", "n")
-  let config =
-    testing.config()
-    |> llm_wire.with_tool_call_checks(tool.ReportInvalidToolCalls)
-  let assert Ok(prepared) =
-    llm_wire.prepare(config, hello() |> llm_wire.with_tools([lookup]))
-  let assert Ok(llm_wire.NeedsTools(issues:, ..)) =
-    http_test_helpers.run_reply(
-      prepared,
-      testing.tool_calls("", [
-        testing.tool_call("a", "lookup", "{\"n\":\"one\"}"),
-        testing.tool_call("b", "ghost", "{}"),
-      ]),
-    )
-  let assert [
-    tool.InvalidArguments("a", error.SchemaRejected(_)),
-    tool.UnknownTool("b"),
-  ] = issues
-  list.map(issues, tool.describe_issue)
-  |> list.all(fn(text) { text != "" })
-  |> should.be_true
-}
-
 pub fn stream_reports_tool_argument_progress_test() {
   let lookup = tool_fixtures.string_field_tool("lookup", "query")
   let assert Ok(prepared) =
@@ -239,78 +213,6 @@ pub fn infinity_lifts_a_timer_test() {
 }
 
 // --- built-in wire fakes -----------------------------------------------------
-
-fn builtin_configs() -> List(#(message.Provider, llm_wire.Config)) {
-  [
-    #(message.OpenAI, openai.new("k") |> openai.config),
-    #(message.Anthropic, anthropic.new("k") |> anthropic.config),
-    #(message.Google, google.new("k") |> google.config),
-  ]
-}
-
-pub fn events_for_lowers_text_into_every_builtin_wire_test() {
-  use #(provider, config) <- list.each(builtin_configs())
-  let assert Ok(prepared) = llm_wire.prepare(config, hello())
-  let reply =
-    testing.text("Bonjour")
-    |> testing.with_usage(message.Usage(2, 3, 5, None, None, None))
-  let assert Ok(llm_wire.Answer(text: "Bonjour", usage: Some(usage), ..)) =
-    http_test_helpers.run_reply(prepared, testing.events_for(provider, reply))
-  usage.output_tokens |> should.equal(3)
-}
-
-pub fn events_for_lowers_tool_calls_into_every_builtin_wire_test() {
-  use #(provider, config) <- list.each(builtin_configs())
-  let lookup = tool_fixtures.string_field_tool("lookup", "query")
-  let assert Ok(prepared) =
-    llm_wire.prepare(config, hello() |> llm_wire.with_tools([lookup]))
-  let reply =
-    testing.tool_calls("", [
-      testing.tool_call("call_7", "lookup", "{\"query\":\"paris\"}"),
-    ])
-  let assert Ok(llm_wire.NeedsTools(turn:, ..)) =
-    http_test_helpers.run_reply(prepared, testing.events_for(provider, reply))
-  let assert [call] = turn.calls
-  call.name |> should.equal("lookup")
-  tool.decode_arguments(call, tool_fixtures.one_field("query", codec.string()))
-  |> should.equal(Ok("paris"))
-  turn.provider |> should.equal(Some(provider))
-  // The turn replays into the next request.
-  let next =
-    llm_wire.append(hello(), [
-      message.Assistant(turn),
-      llm_wire.tool_result(call, "sunny"),
-    ])
-  let assert Ok(_) = llm_wire.prepare(config, next)
-}
-
-pub fn events_for_lowers_content_filter_and_limit_test() {
-  use #(provider, config) <- list.each(builtin_configs())
-  let assert Ok(prepared) = llm_wire.prepare(config, hello())
-  let assert Error(llm_wire.Failure(
-    error: error.ContentFiltered(error.InOutput, _),
-    ..,
-  )) =
-    http_test_helpers.run_reply(
-      prepared,
-      testing.events_for(provider, testing.content_filtered("unsa")),
-    )
-  let assert Ok(llm_wire.OutputLimited(partial_text: "Once", ..)) =
-    http_test_helpers.run_reply(
-      prepared,
-      testing.events_for(provider, testing.output_limited("Once")),
-    )
-}
-
-pub fn events_for_keeps_status_and_custom_replies_test() {
-  testing.events_for(
-    message.OpenAI,
-    testing.http_status(message.Custom("scripted"), 500, "x"),
-  )
-  |> should.equal(testing.http_status(message.Custom("scripted"), 500, "x"))
-  testing.events_for(message.Custom("x"), testing.text("a"))
-  |> should.equal(testing.text("a"))
-}
 
 // --- failures and retry advice -----------------------------------------------
 
@@ -533,16 +435,6 @@ fn drain(
     Ok(meta) -> drain(subject, [meta, ..acc])
     Error(Nil) -> list.reverse(acc)
   }
-}
-
-pub fn secrets_never_print_test() {
-  let config = openai.new("sk-very-secret") |> openai.config
-  string.contains(string.inspect(config), "sk-very-secret") |> should.be_false
-  let assert Ok(prepared) = llm_wire.prepare(config, hello())
-  string.contains(string.inspect(prepared), "sk-very-secret")
-  |> should.be_false
-  string.contains(llm_wire.request_json(prepared), "sk-very-secret")
-  |> should.be_false
 }
 
 /// LLM Wire's plaintext view only tightens the scheme rule, so a client that

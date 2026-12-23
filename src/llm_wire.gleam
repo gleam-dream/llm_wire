@@ -51,6 +51,7 @@
 //// supplied client remains a ceiling. The client's connect and pool
 //// timeouts, destination policy and trust still apply.
 
+import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -329,7 +330,7 @@ pub fn request(model: String, messages: List(Message)) -> Request(String) {
     messages,
     generation.default(),
     [],
-    call.Output(format: None, decode: fn(_, text, _) { Ok(#(text, text)) }),
+    call.Output(format: None, decode: fn(text, _) { Ok(#(text, text)) }),
     [],
   )
 }
@@ -360,20 +361,22 @@ pub fn with_output(
   name: String,
   output: codec.Codec(o),
 ) -> Request(o) {
-  let admitted = case codec.schema(output) {
-    Error(_) -> Error("the output codec has no schema")
-    Ok(schema) -> Ok(#(schema, contract.from_schema(schema)))
-  }
+  let schema = codec.schema(output)
+  let admitted =
+    result.map(schema, fn(schema) { #(schema, contract.from_schema(schema)) })
   call.request(
     call.model(request),
     call.messages(request),
     call.settings(request),
     call.tools(request),
     call.Output(
-      format: Some(#(name, admitted)),
-      decode: fn(output_contract, text, max_bytes) {
-        case output_contract, admitted {
-          Some(output_contract), Ok(#(schema, _)) ->
+      format: Some(#(
+        name,
+        result.replace_error(schema, "the output codec has no schema"),
+      )),
+      decode: fn(text, max_bytes) {
+        case admitted {
+          Ok(#(schema, output_contract)) ->
             tool_def.decode_output(
               output_contract,
               schema,
@@ -382,25 +385,15 @@ pub fn with_output(
               max_bytes,
             )
           // `prepare` refuses a request whose codec has no usable schema.
-          _, _ ->
+          Error(_) ->
             codec.decode_json(output, text)
-            |> map_decode_error
             |> result.map(fn(decoded) { #(decoded, text) })
-            |> result.map_error(fn(failure) { #(failure, text) })
+            |> result.map_error(fn(e) { #(error.DecodeRejected(e), text) })
         }
       },
     ),
     call.cache_breakpoints(request),
   )
-}
-
-fn map_decode_error(
-  result: Result(o, codec.DecodeError),
-) -> Result(o, error.ValueFailure) {
-  case result {
-    Ok(value) -> Ok(value)
-    Error(problem) -> Error(error.DecodeRejected(problem))
-  }
 }
 
 pub fn with_tools(request: Request(o), tools: List(Tool)) -> Request(o) {
@@ -594,8 +587,7 @@ pub fn prepare(
     Ok(Nil) -> {
       let output = case call.output(request).format {
         None -> Ok(None)
-        Some(#(name, Ok(#(schema, output_contract)))) ->
-          Ok(Some(#(name, schema, output_contract)))
+        Some(#(name, Ok(schema))) -> Ok(Some(#(name, schema)))
         Some(#(_, Error(reason))) ->
           Error(error.UnsupportedSchema(error.Output, reason))
       }
@@ -607,18 +599,13 @@ pub fn prepare(
               config.adapter(config),
               call.view(request),
               call.tools(request),
-              option.map(output, fn(o) { #(o.0, o.1) }),
+              output,
               config.limits(config),
             )
           {
             Error(problem) -> Error(problem)
             Ok(prepared) ->
-              Ok(call.prepared(
-                prepared,
-                config,
-                option.map(output, fn(o) { o.2 }),
-                call.output(request).decode,
-              ))
+              Ok(call.prepared(prepared, config, call.output(request).decode))
           }
       }
     }
@@ -648,7 +635,8 @@ pub fn stream(
   client: http_gun.Client,
   prepared: Prepared(o),
 ) -> Result(Stream(o), Failure) {
-  let provider = api.provider(call.prepared_call(prepared))
+  let admitted = call.prepared_call(prepared)
+  let provider = api.provider(admitted)
   let context =
     observe.Context(
       call: observe.new_call_id(),
@@ -660,34 +648,26 @@ pub fn stream(
   let setup =
     owner.Setup(
       context:,
-      reducer: adapter.Reducer(fn(_) { Error(error.Stopped) }, fn() { None }),
+      reducer: adapter.new_reducer(
+        api.adapter(admitted),
+        config.limits(config),
+        api.binding(admitted),
+      ),
       limits: config.limits(config),
       timeouts: config.timeouts(config),
-      tools: api.tools(call.prepared_call(prepared)),
+      tools: api.tools(admitted),
       checks: config.checks(config),
     )
   let max_bytes =
-    int_min(
+    int.min(
       config.limits(config).text_bytes_per_block_limit,
       config.limits(config).total_text_bytes_limit,
     )
-  let contract = call.prepared_contract(prepared)
   let decode = call.prepared_decode(prepared)
-  case http_client.open(client, call.prepared_call(prepared), setup) {
+  case http_client.open(client, admitted, setup) {
     Ok(source) ->
-      Ok(
-        call.stream(source, provider, fn(text) {
-          decode(contract, text, max_bytes)
-        }),
-      )
+      Ok(call.stream(source, provider, fn(text) { decode(text, max_bytes) }))
     Error(Nil) -> Error(Failure(error.Stopped, NotSent, False, provider, None))
-  }
-}
-
-fn int_min(a: Int, b: Int) -> Int {
-  case a < b {
-    True -> a
-    False -> b
   }
 }
 

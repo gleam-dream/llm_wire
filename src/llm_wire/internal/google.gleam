@@ -1,5 +1,5 @@
 import gleam/bit_array
-import gleam/dict.{type Dict}
+import gleam/dict
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
 import gleam/int
@@ -21,9 +21,8 @@ pub opaque type Reducer {
   Reducer(
     limits: limits.Limits,
     text_buffer: String,
-    tool_buffers: Dict(String, ToolBuffer),
-    tool_order: List(String),
-    seen_call_ids: List(String),
+    /// Newest first.
+    calls: List(message.ToolCall),
     total_text_bytes: Int,
     total_argument_bytes: Int,
     terminal_outcome: Option(adapter.Terminal),
@@ -33,23 +32,11 @@ pub opaque type Reducer {
   )
 }
 
-pub type ToolBuffer {
-  ToolBuffer(
-    call_id: String,
-    provider_id: Option(String),
-    name: String,
-    arguments: String,
-    provider_state: Option(String),
-  )
-}
-
 pub fn new(limits: limits.Limits) -> Reducer {
   Reducer(
     limits: limits,
     text_buffer: "",
-    tool_buffers: dict.new(),
-    tool_order: [],
-    seen_call_ids: [],
+    calls: [],
     total_text_bytes: 0,
     total_argument_bytes: 0,
     terminal_outcome: None,
@@ -416,7 +403,7 @@ fn process_function_call(
             new_total_args,
           ))
         False -> {
-          let call_count = list.length(reducer.tool_order)
+          let call_count = list.length(reducer.calls)
           case call_count >= reducer.limits.active_blocks_limit {
             True ->
               Error(error.LimitExceeded(
@@ -436,30 +423,25 @@ fn process_function_call(
                 Some(id) -> id
                 None -> "call_" <> int.to_string(call_count)
               }
-              case list.contains(reducer.seen_call_ids, raw_id) {
+              case
+                list.any(reducer.calls, fn(call) { raw_id == raw_call_id(call) })
+              {
                 True ->
                   Error(error.Protocol("Duplicate tool call id: " <> raw_id))
                 False -> {
                   use call_id <- result.try(ids.call_id(raw_id))
-                  let buffer =
-                    ToolBuffer(
-                      call_id,
-                      provider_id,
-                      tool_name,
-                      args_json,
-                      provider_state,
+                  let call =
+                    message.ToolCall(
+                      id: call_id,
+                      name: tool_name,
+                      arguments_json: args_json,
+                      provider_id:,
+                      provider_state:,
                     )
-                  let updated_buffers =
-                    dict.insert(reducer.tool_buffers, raw_id, buffer)
-                  let updated_order = list.append(reducer.tool_order, [raw_id])
-                  let updated_seen =
-                    list.append(reducer.seen_call_ids, [raw_id])
                   let updated =
                     Reducer(
                       ..reducer,
-                      tool_buffers: updated_buffers,
-                      tool_order: updated_order,
-                      seen_call_ids: updated_seen,
+                      calls: [call, ..reducer.calls],
                       total_argument_bytes: new_total_args,
                     )
                   // Arguments arrive whole; report them as progress, never as
@@ -483,17 +465,16 @@ fn apply_finish_reason(
 ) -> Result(Reducer, error.Error) {
   case reason {
     "STOP" -> {
-      case reducer.tool_order {
+      case reducer.calls {
         [] -> {
           let outcome = adapter.Text(reducer.text_buffer, reducer.usage)
           Ok(Reducer(..reducer, terminal_outcome: Some(outcome)))
         }
         _ -> {
-          use calls <- result.try(build_tool_calls(reducer))
           let outcome =
             adapter.ToolCalls(
               reducer.text_buffer,
-              calls,
+              list.reverse(reducer.calls),
               reducer.response_id,
               Some(
                 json.array(list.reverse(reducer.provider_parts), json.string)
@@ -508,7 +489,7 @@ fn apply_finish_reason(
     // `CONTINUATION`: the per-request token budget ran out before the answer
     // finished, which is the output limit for one request.
     "MAX_TOKENS" | "CONTINUATION" -> {
-      let calls = build_unvalidated_tool_calls(reducer)
+      let calls = list.reverse(reducer.calls)
       let outcome =
         adapter.OutputLimited(reducer.text_buffer, calls, reducer.usage)
       Ok(Reducer(..reducer, terminal_outcome: Some(outcome)))
@@ -554,7 +535,7 @@ fn apply_finish_reason(
     // `OTHER` is Gemini's own unknown reason, and any other value was added
     // after this version: the caller decides what it means.
     other -> {
-      let calls = build_unvalidated_tool_calls(reducer)
+      let calls = list.reverse(reducer.calls)
       let outcome =
         adapter.UnrecognizedStop(
           other,
@@ -567,41 +548,10 @@ fn apply_finish_reason(
   }
 }
 
-/// Catalog and schema admission belong to the runtime's terminal check, which
-/// may report rather than reject.
-fn build_tool_calls(
-  reducer: Reducer,
-) -> Result(List(message.ToolCall), error.Error) {
-  list.try_map(reducer.tool_order, fn(raw_id) {
-    case dict.get(reducer.tool_buffers, raw_id) {
-      Error(Nil) ->
-        Error(error.Protocol("Missing tool buffer for ID: " <> raw_id))
-      Ok(buf) ->
-        Ok(message.ToolCall(
-          buf.call_id,
-          buf.name,
-          buf.arguments,
-          buf.provider_id,
-          buf.provider_state,
-        ))
-    }
-  })
-}
-
-fn build_unvalidated_tool_calls(reducer: Reducer) -> List(message.ToolCall) {
-  list.filter_map(reducer.tool_order, fn(raw_id) {
-    case dict.get(reducer.tool_buffers, raw_id) {
-      Ok(buf) ->
-        Ok(message.ToolCall(
-          buf.call_id,
-          buf.name,
-          buf.arguments,
-          buf.provider_id,
-          buf.provider_state,
-        ))
-      Error(Nil) -> Error(Nil)
-    }
-  })
+/// The id Google sent, or the one made for a call it sent without an id.
+/// `call.id` is the same id trimmed.
+fn raw_call_id(call: message.ToolCall) -> String {
+  option.unwrap(call.provider_id, call.id)
 }
 
 // Helpers for walking standard JSON dynamic values.
@@ -657,7 +607,7 @@ fn dynamic_json(value: Dynamic) -> Result(json.Json, Nil) {
                             items,
                             dynamic_json,
                           ))
-                          Ok(json.array(encoded, fn(item) { item }))
+                          Ok(json.preprocessed_array(encoded))
                         }
                         Error(_) ->
                           case

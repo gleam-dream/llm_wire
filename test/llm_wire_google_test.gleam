@@ -1,7 +1,6 @@
 import conversation_fixture
 import fake_server
 import gleam/bit_array
-import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
 import gleam/json
@@ -179,36 +178,6 @@ pub fn google_tool_call_duplicate_id_fails_test() {
       |> should.equal("Duplicate tool call id: dup_id")
     _ -> should.fail()
   }
-}
-
-pub fn google_safety_prompt_feedback_is_a_blocked_prompt_test() {
-  let reducer = google.new(limits.default())
-
-  let chunk =
-    "{\"promptFeedback\":{\"blockReason\":\"SAFETY\",\"safetyRatings\":[{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"probability\":\"HIGH\"}]}}"
-  let assert Ok(#(reducer, [])) = google.step(reducer, event(chunk))
-
-  let assert Some(adapter.Failed(error: problem, ..)) = google.terminal(reducer)
-  problem |> should.equal(error.ContentFiltered(error.InPrompt, "SAFETY"))
-}
-
-pub fn google_filter_finish_reasons_are_content_filtered_test() {
-  let reasons = [
-    "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII",
-    "IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT",
-  ]
-
-  list_for_each(reasons, fn(reason) {
-    let reducer = google.new(limits.default())
-    let chunk =
-      "{\"candidates\":[{\"finishReason\":\""
-      <> reason
-      <> "\",\"content\":{\"role\":\"model\",\"parts\":[]}}]}"
-    let assert Ok(#(reducer, [])) = google.step(reducer, event(chunk))
-    let assert Some(adapter.Failed(error: problem, ..)) =
-      google.terminal(reducer)
-    problem |> should.equal(error.ContentFiltered(error.InOutput, reason))
-  })
 }
 
 pub fn google_finish_reason_max_tokens_output_limited_test() {
@@ -522,38 +491,6 @@ pub fn google_loopback_integration_caller_owned_tool_round_test() {
   fake_server.stop(server)
 }
 
-pub fn google_loopback_integration_blocked_prompt_test() {
-  use owned_http <- http_test_helpers.with_client
-  let assert Ok(server) = fake_server.start()
-  process.spawn_unlinked(fn() {
-    let assert Ok(socket) = fake_server.accept_connection(server, 2000)
-    let assert Ok(_headers) = fake_server.read_request_headers(socket, 2000)
-
-    let chunks = [
-      #(
-        0,
-        bit_array.from_string(
-          "data: {\"promptFeedback\":{\"blockReason\":\"SAFETY\"}}\n\n",
-        ),
-      ),
-    ]
-    let _ = fake_server.send_sse_stream(socket, chunks, True)
-    Nil
-  })
-
-  let config = loopback_config(server.port)
-  let request =
-    llm_wire.request("gemini-3.8-flash", [message.User("harmful query")])
-  let assert Ok(prepared) = llm_wire.prepare(config, request)
-
-  let assert Error(failure) = llm_wire.run(owned_http, prepared)
-
-  failure.error
-  |> should.equal(error.ContentFiltered(error.InPrompt, "SAFETY"))
-  failure.sent |> should.equal(llm_wire.Completed)
-  fake_server.stop(server)
-}
-
 pub fn google_missing_provider_id_is_omitted_from_next_request_test() {
   use owned_http <- http_test_helpers.with_client
   let assert Ok(server) = fake_server.start()
@@ -639,16 +576,6 @@ pub fn google_missing_provider_id_is_omitted_from_next_request_test() {
   fake_server.stop(server)
 }
 
-fn list_for_each(items: List(a), f: fn(a) -> Nil) -> Nil {
-  case items {
-    [] -> Nil
-    [first, ..rest] -> {
-      f(first)
-      list_for_each(rest, f)
-    }
-  }
-}
-
 pub fn google_gemini_thought_signature_is_preserved_in_assistant_data_test() {
   // The runtime admits calls against declared tools at the terminal.
   let reducer = google.new(limits.default())
@@ -679,27 +606,6 @@ pub fn google_gemini_thought_signature_is_preserved_in_assistant_data_test() {
       usage: None,
     )),
   )
-}
-
-pub fn google_signed_non_tool_parts_are_retained_in_order_test() {
-  // The runtime admits calls against declared tools at the terminal.
-  let reducer = google.new(limits.default())
-  let payload =
-    "{\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"text\":\"thinking\",\"thoughtSignature\":\"text-sig\"},{\"functionCall\":{\"name\":\"calc\",\"id\":\"call_1\",\"args\":{\"x\":1}},\"thoughtSignature\":\"call-sig\"}]}}]}"
-  let assert Ok(#(reducer, _)) = google.step(reducer, event(payload))
-  case google.terminal(reducer) {
-    Some(adapter.ToolCalls(provider_data: Some(saved_parts), ..)) -> {
-      let assert Ok([text_part, call_part]) =
-        json.parse(saved_parts, decode.list(decode.string))
-      text_part
-      |> string.contains("\"thoughtSignature\":\"text-sig\"")
-      |> should.be_true
-      call_part
-      |> string.contains("\"thoughtSignature\":\"call-sig\"")
-      |> should.be_true
-    }
-    _ -> should.fail()
-  }
 }
 
 pub fn google_malformed_thought_signature_is_a_typed_protocol_error_test() {

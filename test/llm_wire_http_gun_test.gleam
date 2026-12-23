@@ -466,6 +466,7 @@ pub fn disconnect_preserves_raw_and_semantic_evidence_test() {
     // progress is `partial_output`.
     let assert Error(failure) =
       llm_wire.run(client, prepared(server.port, fn(c) { c }))
+    let assert error.Protocol(_) = failure.error
     failure.partial_output |> should.equal(input.1)
     failure.sent |> should.equal(llm_wire.MaybeSent)
     http_gun.stop(client)
