@@ -425,15 +425,15 @@ fn handle_output_item_added(
   }
 }
 
-type TextDeltaPayload {
-  TextDeltaPayload(
+type DeltaPayload {
+  DeltaPayload(
     output_index: Option(Int),
     item_id: Option(String),
     delta: String,
   )
 }
 
-fn decode_text_delta() -> decode.Decoder(TextDeltaPayload) {
+fn decode_delta() -> decode.Decoder(DeltaPayload) {
   use output_index <- decode.optional_field(
     "output_index",
     None,
@@ -445,77 +445,90 @@ fn decode_text_delta() -> decode.Decoder(TextDeltaPayload) {
     decode.optional(decode.string),
   )
   use delta <- decode.field("delta", decode.string)
-  decode.success(TextDeltaPayload(output_index, item_id, delta))
+  decode.success(DeltaPayload(output_index, item_id, delta))
 }
 
 fn handle_output_text_delta(
   reducer: Reducer,
   data: String,
 ) -> Result(#(Reducer, List(message.Progress)), error.Error) {
-  case json.parse(data, decode_text_delta()) {
-    Error(_) ->
-      Error(error.Protocol("Malformed response.output_text.delta payload"))
-    Ok(payload) -> {
-      case resolve_item_id(reducer, payload.item_id, payload.output_index) {
-        Error(err) -> Error(err)
-        Ok(item_id) ->
-          case dict.get(reducer.text_done, item_id) {
-            Ok(True) ->
-              Error(error.Protocol(
-                "Text delta received after message completion",
-              ))
-            _ -> handle_text_delta(reducer, item_id, payload.delta)
-          }
-      }
+  use #(item_id, delta) <- result.try(item_delta(
+    reducer,
+    data,
+    "response.output_text.delta",
+  ))
+  case
+    dict.get(reducer.text_done, item_id),
+    dict.get(reducer.text_buffers, item_id)
+  {
+    Ok(True), _ ->
+      Error(error.Protocol("Text delta received after message completion"))
+    _, Error(Nil) -> Error(error.Protocol("Unknown text block id: " <> item_id))
+    _, Ok(existing) -> {
+      use reducer <- result.try(add_text_bytes(
+        reducer,
+        string_bytes(existing),
+        delta,
+      ))
+      let text_buffers =
+        dict.insert(reducer.text_buffers, item_id, existing <> delta)
+      Ok(
+        #(Reducer(..reducer, text_buffers:), [
+          message.TextDelta(block_id: item_id, text: delta),
+        ]),
+      )
     }
   }
 }
 
-fn handle_text_delta(
+/// The item a text, refusal or reasoning delta belongs to, and its text.
+fn item_delta(
   reducer: Reducer,
-  item_id: String,
-  delta: String,
-) -> Result(#(Reducer, List(message.Progress)), error.Error) {
-  case dict.get(reducer.text_buffers, item_id) {
-    Error(Nil) -> Error(error.Protocol("Unknown text block id: " <> item_id))
-    Ok(existing) -> {
-      let delta_bytes = bit_array.byte_size(bit_array.from_string(delta))
-      let block_bytes =
-        bit_array.byte_size(bit_array.from_string(existing)) + delta_bytes
-      let total_bytes = reducer.total_text_bytes + delta_bytes
+  data: String,
+  event: String,
+) -> Result(#(String, String), error.Error) {
+  use payload <- result.try(
+    json.parse(data, decode_delta())
+    |> result.replace_error(error.Protocol("Malformed " <> event <> " payload")),
+  )
+  use item_id <- result.map(resolve_item_id(
+    reducer,
+    payload.item_id,
+    payload.output_index,
+  ))
+  #(item_id, payload.delta)
+}
 
-      case block_bytes > reducer.limits.text_bytes_per_block_limit {
-        True ->
-          Error(error.LimitExceeded(
-            limit.TextBytesPerBlock,
-            reducer.limits.text_bytes_per_block_limit,
-            block_bytes,
-          ))
-        False ->
-          case total_bytes > reducer.limits.total_text_bytes_limit {
-            True ->
-              Error(error.LimitExceeded(
-                limit.TotalTextBytes,
-                reducer.limits.total_text_bytes_limit,
-                total_bytes,
-              ))
-            False -> {
-              let updated_buffers =
-                dict.insert(reducer.text_buffers, item_id, existing <> delta)
-              Ok(
-                #(
-                  Reducer(
-                    ..reducer,
-                    text_buffers: updated_buffers,
-                    total_text_bytes: total_bytes,
-                  ),
-                  [message.TextDelta(block_id: item_id, text: delta)],
-                ),
-              )
-            }
-          }
-      }
-    }
+fn string_bytes(text: String) -> Int {
+  bit_array.byte_size(bit_array.from_string(text))
+}
+
+/// Count a delta against the block and response text limits. Text, refusal
+/// and reasoning share both.
+fn add_text_bytes(
+  reducer: Reducer,
+  block_bytes: Int,
+  delta: String,
+) -> Result(Reducer, error.Error) {
+  let block_bytes = block_bytes + string_bytes(delta)
+  let total_bytes = reducer.total_text_bytes + string_bytes(delta)
+  case
+    block_bytes > reducer.limits.text_bytes_per_block_limit,
+    total_bytes > reducer.limits.total_text_bytes_limit
+  {
+    True, _ ->
+      Error(error.LimitExceeded(
+        limit.TextBytesPerBlock,
+        reducer.limits.text_bytes_per_block_limit,
+        block_bytes,
+      ))
+    False, True ->
+      Error(error.LimitExceeded(
+        limit.TotalTextBytes,
+        reducer.limits.total_text_bytes_limit,
+        total_bytes,
+      ))
+    False, False -> Ok(Reducer(..reducer, total_text_bytes: total_bytes))
   }
 }
 
@@ -523,88 +536,39 @@ fn handle_refusal_delta(
   reducer: Reducer,
   data: String,
 ) -> Result(#(Reducer, List(message.Progress)), error.Error) {
-  case json.parse(data, decode_text_delta()) {
-    Error(_) ->
-      Error(error.Protocol("Malformed response.refusal.delta payload"))
-    Ok(payload) -> {
-      case resolve_item_id(reducer, payload.item_id, payload.output_index) {
-        Error(err) -> Error(err)
-        Ok(item_id) ->
-          case dict.get(reducer.text_buffers, item_id) {
-            Error(Nil) ->
-              Error(error.Protocol("Unknown refusal block id: " <> item_id))
-            Ok(text_so_far) ->
-              case dict.get(reducer.text_done, item_id) {
-                Ok(True) ->
-                  Error(error.Protocol(
-                    "Refusal delta received after message completion",
-                  ))
-                _ -> {
-                  let refusal_so_far = case
-                    dict.get(reducer.refusal_buffers, item_id)
-                  {
-                    Ok(text) -> text
-                    Error(Nil) -> ""
-                  }
-                  let delta_bytes =
-                    bit_array.byte_size(bit_array.from_string(payload.delta))
-                  let block_bytes =
-                    bit_array.byte_size(bit_array.from_string(text_so_far))
-                    + bit_array.byte_size(bit_array.from_string(refusal_so_far))
-                    + delta_bytes
-                  let total_bytes = reducer.total_text_bytes + delta_bytes
-                  case block_bytes > reducer.limits.text_bytes_per_block_limit {
-                    True ->
-                      Error(error.LimitExceeded(
-                        limit.TextBytesPerBlock,
-                        reducer.limits.text_bytes_per_block_limit,
-                        block_bytes,
-                      ))
-                    False ->
-                      case total_bytes > reducer.limits.total_text_bytes_limit {
-                        True ->
-                          Error(error.LimitExceeded(
-                            limit.TotalTextBytes,
-                            reducer.limits.total_text_bytes_limit,
-                            total_bytes,
-                          ))
-                        False -> {
-                          let updated_buffers =
-                            dict.insert(
-                              reducer.refusal_buffers,
-                              item_id,
-                              refusal_so_far <> payload.delta,
-                            )
-                          let updated_order = case
-                            dict.has_key(reducer.refusal_buffers, item_id)
-                          {
-                            True -> reducer.refusal_order
-                            False ->
-                              list.append(reducer.refusal_order, [item_id])
-                          }
-                          Ok(
-                            #(
-                              Reducer(
-                                ..reducer,
-                                refusal_buffers: updated_buffers,
-                                refusal_order: updated_order,
-                                total_text_bytes: total_bytes,
-                              ),
-                              [
-                                message.RefusalDelta(
-                                  block_id: item_id,
-                                  text: payload.delta,
-                                ),
-                              ],
-                            ),
-                          )
-                        }
-                      }
-                  }
-                }
-              }
-          }
+  use #(item_id, delta) <- result.try(item_delta(
+    reducer,
+    data,
+    "response.refusal.delta",
+  ))
+  case
+    dict.get(reducer.text_buffers, item_id),
+    dict.get(reducer.text_done, item_id)
+  {
+    Error(Nil), _ ->
+      Error(error.Protocol("Unknown refusal block id: " <> item_id))
+    Ok(_), Ok(True) ->
+      Error(error.Protocol("Refusal delta received after message completion"))
+    Ok(text), _ -> {
+      let started = dict.get(reducer.refusal_buffers, item_id)
+      let existing = result.unwrap(started, "")
+      // An item's text and refusal share its block limit.
+      use reducer <- result.try(add_text_bytes(
+        reducer,
+        string_bytes(text) + string_bytes(existing),
+        delta,
+      ))
+      let refusal_buffers =
+        dict.insert(reducer.refusal_buffers, item_id, existing <> delta)
+      let refusal_order = case started {
+        Ok(_) -> reducer.refusal_order
+        Error(Nil) -> list.append(reducer.refusal_order, [item_id])
       }
+      Ok(
+        #(Reducer(..reducer, refusal_buffers:, refusal_order:), [
+          message.RefusalDelta(block_id: item_id, text: delta),
+        ]),
+      )
     }
   }
 }
@@ -613,107 +577,41 @@ fn handle_reasoning_delta(
   reducer: Reducer,
   data: String,
 ) -> Result(#(Reducer, List(message.Progress)), error.Error) {
-  case json.parse(data, decode_text_delta()) {
-    Error(_) ->
-      Error(error.Protocol(
-        "Malformed response.reasoning_summary_text.delta payload",
+  use #(item_id, delta) <- result.try(item_delta(
+    reducer,
+    data,
+    "response.reasoning_summary_text.delta",
+  ))
+  case
+    dict.get(reducer.reasoning_buffers, item_id),
+    dict.get(reducer.reasoning_done, item_id)
+  {
+    Error(Nil), _ ->
+      Error(error.Protocol("Unknown reasoning block id: " <> item_id))
+    Ok(_), Ok(True) ->
+      Error(error.Protocol("Reasoning delta received after block completion"))
+    Ok(existing), _ -> {
+      use reducer <- result.try(add_text_bytes(
+        reducer,
+        string_bytes(existing),
+        delta,
       ))
-    Ok(payload) -> {
-      case resolve_item_id(reducer, payload.item_id, payload.output_index) {
-        Error(err) -> Error(err)
-        Ok(item_id) ->
-          case dict.get(reducer.reasoning_buffers, item_id) {
-            Error(Nil) ->
-              Error(error.Protocol("Unknown reasoning block id: " <> item_id))
-            Ok(existing) ->
-              case dict.get(reducer.reasoning_done, item_id) {
-                Ok(True) ->
-                  Error(error.Protocol(
-                    "Reasoning delta received after block completion",
-                  ))
-                _ -> {
-                  let delta_bytes =
-                    bit_array.byte_size(bit_array.from_string(payload.delta))
-                  let block_bytes =
-                    bit_array.byte_size(bit_array.from_string(existing))
-                    + delta_bytes
-                  let total_bytes = reducer.total_text_bytes + delta_bytes
-                  case block_bytes > reducer.limits.text_bytes_per_block_limit {
-                    True ->
-                      Error(error.LimitExceeded(
-                        limit.TextBytesPerBlock,
-                        reducer.limits.text_bytes_per_block_limit,
-                        block_bytes,
-                      ))
-                    False ->
-                      case total_bytes > reducer.limits.total_text_bytes_limit {
-                        True ->
-                          Error(error.LimitExceeded(
-                            limit.TotalTextBytes,
-                            reducer.limits.total_text_bytes_limit,
-                            total_bytes,
-                          ))
-                        False -> {
-                          let updated_buffers =
-                            dict.insert(
-                              reducer.reasoning_buffers,
-                              item_id,
-                              existing <> payload.delta,
-                            )
-                          Ok(
-                            #(
-                              Reducer(
-                                ..reducer,
-                                reasoning_buffers: updated_buffers,
-                                total_text_bytes: total_bytes,
-                              ),
-                              [
-                                message.ReasoningDelta(
-                                  block_id: item_id,
-                                  text: payload.delta,
-                                ),
-                              ],
-                            ),
-                          )
-                        }
-                      }
-                  }
-                }
-              }
-          }
-      }
+      let reasoning_buffers =
+        dict.insert(reducer.reasoning_buffers, item_id, existing <> delta)
+      Ok(
+        #(Reducer(..reducer, reasoning_buffers:), [
+          message.ReasoningDelta(block_id: item_id, text: delta),
+        ]),
+      )
     }
   }
-}
-
-type FunctionDeltaPayload {
-  FunctionDeltaPayload(
-    output_index: Option(Int),
-    item_id: Option(String),
-    delta: String,
-  )
-}
-
-fn decode_function_delta() -> decode.Decoder(FunctionDeltaPayload) {
-  use output_index <- decode.optional_field(
-    "output_index",
-    None,
-    decode.optional(decode.int),
-  )
-  use item_id <- decode.optional_field(
-    "item_id",
-    None,
-    decode.optional(decode.string),
-  )
-  use delta <- decode.field("delta", decode.string)
-  decode.success(FunctionDeltaPayload(output_index, item_id, delta))
 }
 
 fn handle_function_arguments_delta(
   reducer: Reducer,
   data: String,
 ) -> Result(#(Reducer, List(message.Progress)), error.Error) {
-  case json.parse(data, decode_function_delta()) {
+  case json.parse(data, decode_delta()) {
     Error(_) ->
       Error(error.Protocol("Malformed function_call_arguments.delta payload"))
     Ok(payload) -> {
@@ -1067,13 +965,15 @@ fn handle_response_completed(
     Error(_) -> Error(error.Protocol("Malformed response.completed payload"))
     Ok(completed) -> {
       // Check that all started text blocks are finished
-      use Nil <- result.try(check_all_text_completed(
+      use Nil <- result.try(check_all_completed(
         reducer.text_done,
         reducer.text_order,
+        "Text",
       ))
-      use Nil <- result.try(check_all_reasoning_completed(
+      use Nil <- result.try(check_all_completed(
         reducer.reasoning_done,
         reducer.reasoning_order,
+        "Reasoning",
       ))
       // Check that all started tool calls are finished
       case check_all_tools_completed(reducer.tool_buffers) {
@@ -1251,21 +1151,18 @@ fn resolve_item_id(
   }
 }
 
-fn check_all_text_completed(
-  text_done: Dict(String, Bool),
-  text_order: List(String),
+fn check_all_completed(
+  done: Dict(String, Bool),
+  order: List(String),
+  kind: String,
 ) -> Result(Nil, error.Error) {
-  list.fold(text_order, Ok(Nil), fn(acc, id) {
-    case acc {
-      Error(e) -> Error(e)
-      Ok(Nil) ->
-        case dict.get(text_done, id) {
-          Ok(True) -> Ok(Nil)
-          _ ->
-            Error(error.Protocol(
-              "Text block still incomplete at completion: " <> id,
-            ))
-        }
+  list.try_each(order, fn(id) {
+    case dict.get(done, id) {
+      Ok(True) -> Ok(Nil)
+      _ ->
+        Error(error.Protocol(
+          kind <> " block still incomplete at completion: " <> id,
+        ))
     }
   })
 }
@@ -1282,25 +1179,6 @@ fn check_all_tools_completed(
           False ->
             Error(error.Protocol(
               "Tool call still incomplete at completion: " <> id,
-            ))
-        }
-    }
-  })
-}
-
-fn check_all_reasoning_completed(
-  reasoning_done: Dict(String, Bool),
-  reasoning_order: List(String),
-) -> Result(Nil, error.Error) {
-  list.fold(reasoning_order, Ok(Nil), fn(acc, id) {
-    case acc {
-      Error(e) -> Error(e)
-      Ok(Nil) ->
-        case dict.get(reasoning_done, id) {
-          Ok(True) -> Ok(Nil)
-          _ ->
-            Error(error.Protocol(
-              "Reasoning block still incomplete at completion: " <> id,
             ))
         }
     }
