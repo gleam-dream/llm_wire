@@ -200,6 +200,17 @@ pub fn preparation_errors_are_typed_test() {
     )
 }
 
+pub fn a_tool_call_made_by_hand_has_no_provider_metadata_test() {
+  message.tool_call("call-1", "lookup", "{}")
+  |> should.equal(message.ToolCall(
+    id: "call-1",
+    name: "lookup",
+    arguments_json: "{}",
+    provider_id: None,
+    provider_state: None,
+  ))
+}
+
 /// A call id is a plain string; `prepare` refuses an empty one in history.
 pub fn an_empty_call_id_in_history_is_refused_test() {
   let history = fn(id) {
