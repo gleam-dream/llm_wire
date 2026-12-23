@@ -480,3 +480,31 @@ pub fn replay_encoding_does_not_depend_on_the_checks_setting_test() {
     |> should.equal(llm_wire.request_json(reported))
   })
 }
+
+/// Anthropic takes arguments as a JSON object. A number goes back as it was;
+/// an object that repeats a name is no single value, so its text goes back.
+pub fn anthropic_gets_back_every_number_and_the_text_of_a_repeated_name_test() -> Nil {
+  let repeated = "{\"x\":1,\"x\":2}"
+  use #(arguments_json, sent) <- list.each([
+    #("{\"x\":1e400}", "\"input\":{\"x\":1e400}"),
+    #(repeated, "\"input\":" <> wrapped(repeated)),
+  ])
+  let request =
+    llm_wire.request("checks-model", [
+      llm_wire.user("Find gleam"),
+      message.Assistant(message.AssistantTurn(
+        provider: None,
+        text: "",
+        calls: [message.tool_call("call_1", "lookup", arguments_json)],
+        response_id: None,
+        provider_data: None,
+      )),
+      message.ToolResult("call_1", "ok"),
+    ])
+  let assert Ok(prepared) =
+    anthropic.new("sk-scripted")
+    |> anthropic.config
+    |> llm_wire.prepare(request)
+  assert string.contains(llm_wire.request_json(prepared), sent)
+    as llm_wire.request_json(prepared)
+}

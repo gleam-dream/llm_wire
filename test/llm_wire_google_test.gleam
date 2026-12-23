@@ -617,6 +617,9 @@ pub fn google_unsigned_arguments_keep_every_number_test() -> Nil {
   let assert Ok(llm_wire.NeedsTools(turn:, ..)) =
     http_test_helpers.run_reply(prepared, one_part_reply(part))
   let assert [call] = turn.calls
+  assert value.parse(call.arguments_json, value.default_limits())
+    == value.parse("{\"x\":" <> written <> "}", value.default_limits())
+    as written
   let assert Ok(next) =
     llm_wire.request("gemini-3.8-flash", [
       message.User("double it"),
@@ -628,6 +631,32 @@ pub fn google_unsigned_arguments_keep_every_number_test() -> Nil {
     llm_wire.request_json(next),
     "\"args\":" <> call.arguments_json,
   )
+}
+
+/// JSON can write a minus zero. It is the same number as zero.
+pub fn google_minus_zero_reaches_the_tool_as_zero_test() -> Nil {
+  use written <- list.each(["-0", "-0.0", "-0e5"])
+  let assert Ok(prepared) =
+    google_options.new("k")
+    |> google_options.config
+    |> llm_wire.prepare(
+      llm_wire.request("gemini-3.8-flash", [message.User("double it")])
+      |> llm_wire.with_tools([
+        tool.new(
+          "calc",
+          "Fixture tool",
+          tool_fixtures.one_field("x", codec.number()),
+        ),
+      ]),
+    )
+  let assert Ok(llm_wire.NeedsTools(turn:, ..)) =
+    http_test_helpers.run_reply(
+      prepared,
+      one_part_reply(signed_part("{\"x\":" <> written <> "}")),
+    )
+    as written
+  let assert [call] = turn.calls
+  assert call.arguments_json == "{\"x\":0}" as written
 }
 
 /// Which of the two the model meant cannot be known.
