@@ -31,6 +31,20 @@ Names and kinds change too, in logs, stored records and code that reads them:
 
 **What is lost.** When the deadline passes while the response body is being read, the error no longer holds the response's status and headers. `llm_wire.advise` then cannot see a `Retry-After`: after a 429 with `Retry-After: 9` it gave `ProviderDelay` of 9 seconds, and now gives `Backoff`. In every other case the advice is the same. `Failure.sent` does not change.
 
+## Gemini's numbers are exact
+
+**What changed.** The numbers in a Gemini tool call reach the tool exactly as Gemini wrote them. They passed through a float before.
+
+**What to do.** Nothing, if you read arguments with `tool.decode_arguments` or a Blueprint codec. If you parse `ToolCall.arguments_json` yourself, a whole number that arrived as `1.0` can now arrive as `1`:
+
+```gleam
+// Before
+decode.at(["amount"], decode.float)
+
+// After
+decode.at(["amount"], decode.one_of(decode.float, [decode.map(decode.int, int.to_float)]))
+```
+
 ## Usage in every result
 
 **What changed.** Every result and failure reports the usage of the event that ended the response or, when that event has none, the last `UsageUpdate` before it. `Failure.usage` was `None` when the usage arrived in the event that ended the response, or when the output did not decode after an earlier `UsageUpdate`. It was also `None` when an Anthropic call ended early, such as on a dropped connection or a deadline, when an OpenAI or Gemini event with readable usage was refused for another reason, and when the answers of a classification could be read but did not fit the questions. A successful result had `usage: None` when a custom adapter sent a `UsageUpdate` and then ended the response without usage.

@@ -1616,26 +1616,6 @@ fn google_assistant_turn(
   }
 }
 
-/// Splits the members of a raw part into the part without its call's
-/// arguments, and those arguments. A call without any has an empty object,
-/// as in the reducer.
-fn split_arguments(
-  members: List(#(String, value.Value)),
-) -> #(value.Value, List(value.Value)) {
-  case list.key_find(members, "functionCall") {
-    Ok(value.Object(call)) -> {
-      let others = list.filter(call, fn(member) { member.0 != "args" })
-      let arguments =
-        list.key_find(call, "args") |> result.unwrap(value.Object([]))
-      #(
-        value.Object(list.key_set(members, "functionCall", value.Object(others))),
-        [arguments],
-      )
-    }
-    _ -> #(value.Object(members), [])
-  }
-}
-
 fn google_signed_turn(
   turn: message.AssistantTurn,
   data: String,
@@ -1654,15 +1634,9 @@ fn google_signed_turn(
       ))
     }),
   )
-  // Arguments are compared as JSON values, apart from the rest: their text
-  // depends on the version that stored the turn, and the reducer reads a
-  // number through a float, which cannot tell every two numbers apart.
-  let #(without_arguments, raw_arguments) =
-    list.map(members, split_arguments) |> list.unzip
-  let raw_arguments = list.flatten(raw_arguments)
   let payload =
     "{\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":["
-    <> string.join(list.map(without_arguments, value.to_string), ",")
+    <> string.join(parts, ",")
     <> "]}}]}"
   // Request admission already checked caller limits. This pass verifies wire
   // meaning using the same reducer, with bounds derived from the bounded data.
@@ -1677,7 +1651,14 @@ fn google_signed_turn(
       total_argument_bytes_limit: bytes,
       provider_metadata_bytes_limit: bytes,
     )
-  let blank = fn(call) { message.ToolCall(..call, arguments_json: "") }
+  // Arguments are compared as JSON values: their text depends on the version
+  // that stored the turn.
+  let by_value = fn(call: message.ToolCall) {
+    value.parse(call.arguments_json, replay_limits())
+    |> result.map(fn(arguments) {
+      #(message.ToolCall(..call, arguments_json: ""), arguments)
+    })
+  }
   let verified = case
     google.step(
       google.new(bounds),
@@ -1688,11 +1669,13 @@ fn google_signed_turn(
       case google.terminal(reducer) {
         Some(adapter.ToolCalls(text:, calls:, ..)) ->
           text == turn.text
-          && list.map(calls, blank) == list.map(turn.calls, blank)
-          && list.try_map(turn.calls, fn(call) {
-            value.parse(call.arguments_json, replay_limits())
-          })
-          == Ok(raw_arguments)
+          && case
+            list.try_map(calls, by_value),
+            list.try_map(turn.calls, by_value)
+          {
+            Ok(sent), Ok(stored) -> sent == stored
+            _, _ -> False
+          }
         _ -> False
       }
     Error(_) -> False
