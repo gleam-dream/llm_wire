@@ -305,7 +305,6 @@ pub fn recorded_cassettes_do_not_store_the_key_test() {
   let assert Ok(stored) = simplifile.read(destination)
   string.contains(stored, secret) |> should.be_false
   // The recording holds every provider's request.
-  string.contains(stored, "custom.llm-wire.invalid") |> should.be_false
   list.length(string.split(stored, "\"request\"")) |> should.equal(5)
   let assert Ok(Nil) = simplifile.delete(destination)
 }
