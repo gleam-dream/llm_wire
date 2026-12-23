@@ -262,7 +262,7 @@ pub fn path(scenario: Scenario) -> String {
   "test/cassettes/live/" <> name(scenario) <> ".json"
 }
 
-pub fn is_google(scenario: Scenario) -> Bool {
+pub fn provider(scenario: Scenario) -> message.Provider {
   case scenario {
     GoogleWritten
     | GoogleNoSources
@@ -275,7 +275,7 @@ pub fn is_google(scenario: Scenario) -> Bool {
     | GoogleThoughtLimit
     | GoogleFilePdf
     | GoogleUnknownModel
-    | GoogleToolResultMedia -> True
+    | GoogleToolResultMedia -> message.Google
     OpenAiWritten
     | OpenAiNoSources
     | OpenAiThinkingLevel
@@ -285,15 +285,10 @@ pub fn is_google(scenario: Scenario) -> Bool {
     | OpenAiStoreFalse
     | OpenAiToolRound
     | OpenAiToolRoundHigh
-    | AnthropicThinkingPrefixChanged
-    | OpenAiToolResultMedia
-    | AnthropicToolResultMedia -> False
+    | OpenAiToolResultMedia -> message.OpenAI
+    AnthropicThinkingPrefixChanged | AnthropicToolResultMedia ->
+      message.Anthropic
   }
-}
-
-pub fn is_anthropic(scenario: Scenario) -> Bool {
-  scenario == AnthropicThinkingPrefixChanged
-  || scenario == AnthropicToolResultMedia
 }
 
 pub fn google_config(key: String) -> llm_wire.Config {
@@ -575,11 +570,12 @@ pub fn tool_round_request(scenario: Scenario) -> llm_wire.Request(String) {
 /// The tool's output the scenario answers every call with.
 pub const forecast = "{\"forecast\":\"sunny, 21 C\"}"
 
-/// The two exchanges of a tool round: the call, then its output and the
-/// final answer. The follow-up replays the turn's calls as `function_call`
-/// items with `call_id` only and no reasoning item, since encrypted
-/// reasoning is not carried (ADR 0021). The second outcome is `None` when
-/// the first did not ask for a tool.
+/// The two exchanges of a tool round: the call, then its result and the
+/// final answer. A weather follow-up replays the turn's calls as
+/// `function_call` items with `call_id` only and no reasoning item, since
+/// encrypted reasoning is not carried (ADR 0021); a media round answers with
+/// text, an image and a PDF. The second outcome is `None` when the first did
+/// not ask for a tool.
 pub fn tool_round(
   scenario: Scenario,
   client: http_gun.Client,
@@ -588,21 +584,26 @@ pub fn tool_round(
   #(llm_wire.Outcome(String), Option(llm_wire.Outcome(String))),
   llm_wire.Failure,
 ) {
-  let config = sol_config(key)
-  let assert Ok(first) = llm_wire.prepare(config, tool_round_request(scenario))
+  let #(config, request, answer) = case scenario {
+    OpenAiToolRound | OpenAiToolRoundHigh -> #(
+      sol_config(key),
+      tool_round_request(scenario),
+      llm_wire.tool_result(_, forecast),
+    )
+    _ -> #(media_config(scenario, key), media_request(scenario), report_result)
+  }
+  let assert Ok(first) = llm_wire.prepare(config, request)
   use outcome <- result.try(llm_wire.run(client, first))
   case outcome {
     llm_wire.NeedsTools(turn:, ..) -> {
-      let results =
-        list.map(turn.calls, fn(call) { llm_wire.tool_result(call, forecast) })
       let follow_up =
-        llm_wire.append(tool_round_request(scenario), [
+        llm_wire.append(request, [
           message.Assistant(turn),
-          ..results
+          ..list.map(turn.calls, answer)
         ])
       let assert Ok(second) = llm_wire.prepare(config, follow_up)
       llm_wire.run(client, second)
-      |> result.map(fn(answer) { #(outcome, Some(answer)) })
+      |> result.map(fn(final) { #(outcome, Some(final)) })
     }
     _ -> Ok(#(outcome, None))
   }
@@ -788,34 +789,5 @@ fn media_config(scenario: Scenario, key: String) -> llm_wire.Config {
     OpenAiToolResultMedia -> sol_config(key)
     GoogleToolResultMedia -> google_config(key)
     _ -> anthropic.new(key) |> anthropic.config
-  }
-}
-
-/// The two exchanges of a media round: the model calls `open_report`, then
-/// reads its result of text, an image and a PDF and answers. The second
-/// outcome is `None` when the first did not ask for a tool.
-pub fn tool_result_media_round(
-  scenario: Scenario,
-  client: http_gun.Client,
-  key: String,
-) -> Result(
-  #(llm_wire.Outcome(String), Option(llm_wire.Outcome(String))),
-  llm_wire.Failure,
-) {
-  let config = media_config(scenario, key)
-  let assert Ok(first) = llm_wire.prepare(config, media_request(scenario))
-  use outcome <- result.try(llm_wire.run(client, first))
-  case outcome {
-    llm_wire.NeedsTools(turn:, ..) -> {
-      let follow_up =
-        llm_wire.append(media_request(scenario), [
-          message.Assistant(turn),
-          ..list.map(turn.calls, report_result)
-        ])
-      let assert Ok(second) = llm_wire.prepare(config, follow_up)
-      llm_wire.run(client, second)
-      |> result.map(fn(answer) { #(outcome, Some(answer)) })
-    }
-    _ -> Ok(#(outcome, None))
   }
 }

@@ -582,7 +582,7 @@ pub fn anthropic_accepts_a_turn_without_thinking_whose_prefix_changed_test() {
 fn tool_result_media(scenario: Scenario) -> Nil {
   use client <- with_tape(scenario)
   let assert Ok(#(llm_wire.NeedsTools(turn:, ..), Some(second))) =
-    live_scenarios.tool_result_media_round(scenario, client, key)
+    live_scenarios.tool_round(scenario, client, key)
   let assert [call] = turn.calls
   call.name |> should.equal("open_report")
   let assert llm_wire.Answer(text:, ..) = second
