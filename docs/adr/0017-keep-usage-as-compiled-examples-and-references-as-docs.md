@@ -4,7 +4,7 @@
 
 ## Decision and alternatives
 
-- Usage guidance lives as compiled, offline programs in the public consumer (`examples/consumer/src/`), one per topic, run by the full gate. The README keeps a short usage section that mirrors them, and its first Gleam block is checked against the compiled `readme_call` example by `dev/readme_example_test.py` in the fast gate. No standalone prose usage guide exists, so a guide cannot drift from the public API.
+- Usage guidance lives as compiled, offline programs in the public consumer (`examples/consumer/src/`), one per topic, run by the full gate. The README keeps a short usage section that mirrors them, and Snips keeps its Gleam block in step with the compiled `readme_call` example. No standalone prose usage guide exists, so a guide cannot drift from the public API.
 - [ORACLE.md](../ORACLE.md) and [BENCHMARKS.md](../BENCHMARKS.md) are retained documents under `docs/`. They pin the upstream implementations the tests compare against and record the finite local measurement. They cross-link, `AGENTS.md` and the README link both, and the design links them from its verification section instead of repeating their detail.
 - Folding both into the design and the ADRs alone was rejected: the pins, selected cases and dated results are reference data that a reader and an agent consult directly, and the design states rules rather than inventories. Keeping a prose usage guide was rejected because nothing fails when the API changes underneath it.
 

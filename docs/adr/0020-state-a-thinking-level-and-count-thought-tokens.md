@@ -26,10 +26,9 @@
 
   - A request without a level is encoded exactly as before.
   - A custom adapter receives the level as `provider.Request.thinking_level`, and refuses from `encode` what it cannot carry.
-- **What preparation refuses.** Preparation fails with `InvalidRequest(ThinkingUnsupported(problem))` in three cases:
+- **What preparation refuses.** Preparation fails with `InvalidRequest(ThinkingUnsupported(problem))` in two cases:
   - **Google, `Max`:** Google's levels stop at `XHIGH`.
   - **Anthropic, `Minimal`:** Anthropic's efforts start at `low`.
-  - **Anthropic, any level, while the conversation's last assistant message contains a tool call:** this is the tool-round limit below.
 - **No model table.** LLM Wire keeps no table of which model takes which level.
   - A model that rejects the value it receives answers with its own status, which reaches the caller as `error.Status`. Examples: a Gemini 2.5 model given a level, gemini-3.8-flash given `MINIMAL` or `XHIGH`, an OpenAI model without reasoning, or an Anthropic model without adaptive thinking.
   - The level is never dropped silently.
@@ -45,7 +44,6 @@
   - So `output_tokens` is the quantity the output limit bounds on all three providers, and an `OutputLimited` result explains itself without a new field: dash-crm's case reads 1020 output tokens, of which 979 were thought.
 - **Anthropic thinking blocks are read as reasoning.** The Anthropic reducer did not register `thinking` or `redacted_thinking` content blocks, so the first `thinking_delta` failed as an unknown block index. Every Anthropic response that thought already failed this way, and a level would make it routine.
   - Thinking text becomes `ReasoningDelta` progress and never joins the answer text.
-  - Signature deltas and redacted blocks are accepted and not kept.
 - **The break.** The owner ruled the break on 2026-11-18 (one meaning, released as 0.2.0):
   - Every `message.Usage(...)` construction that does not name the new field stops compiling, positional or labelled.
   - Google's output figure changes.
@@ -63,10 +61,6 @@
   - No present caller needs one. dash-crm's gemini-3.8-flash takes only a level, and a budget there gets intermittent 400s.
   - A budget returns when a caller is on a model that takes only a budget. It would arrive as a new setter and a new `provider.Request` field beside `thinking_level`, so adding it breaks nothing. That is why the level has its own field rather than a sum type of level and budget.
   - Gemini's dynamic budget (`-1`) is not offered: leaving the level unset already leaves the model's default.
-- **Anthropic tool rounds: a named limit that fails loudly.** Anthropic requires the thinking blocks and signatures of a tool-requesting turn to be sent back with its tool results, and the library does not carry them yet. The owner ruled this a named limit that fails loudly.
-  - **What preparation refuses:** a level on Anthropic when the conversation's last assistant message is an assistant turn with a tool call, written by the provider or by the application. Assistant parts carry no calls.
-  - **What preparation cannot see:** thinking a model does by default without a level. That conversation reaches Anthropic unchanged, as it did before this change.
-  - Carrying the blocks is pending.
 - **Anthropic's default output bound stays 1024** when the caller sets no maximum, as an encoding choice. A level that thinks within it can leave little visible output, so a caller setting a level on Anthropic sets a maximum.
 - **Anthropic's sampling rules while thinking are its own.** It rejects some `temperature` and `top_p` values with thinking on, and every sampling control on newer API versions. Those rules answer with its status, as other model rules do.
 - **OpenAI tool rounds are unchanged.** OpenAI reasoning items are not sent back in tool rounds, as before this change. Whether a reasoning model needs them there was not checked.

@@ -34,8 +34,6 @@
 <!-- agent-skills:begin -->
 <!-- framework-commit: cab7c0590036edaa66d8430cc5016399a9fd2c71 origin: git@github.com:lostbean/skills.git -->
 
-(Validation policy updated by the owner on 2026-10-20.)
-
 ## Agent skills
 
 **Design layer** — `docs/CONTEXT-MAP.md` indexes the design documents.
