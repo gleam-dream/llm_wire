@@ -2,6 +2,26 @@
 
 These changes are on `main` and not released yet. No signature changes.
 
+## A transcription deadline is `DeadlineExceeded`
+
+**What changed.** When the deadline of a transcription passes, `Failure.error` is `error.DeadlineExceeded(error.WholeCall)`. When the call is cancelled, it is `error.Cancelled`. Both were `error.Http(_)`.
+
+**Why.** Generation and classification already report these errors, so code that handled a deadline once missed it for transcription.
+
+**What to do.** If your code matches `error.Http(_)` to find a transcription timeout, match the new error:
+
+```gleam
+// Before
+error.Http(failure) if http_gun_error.kind(failure) == http_gun_error.TimedOut -> ask_again()
+
+// After
+error.DeadlineExceeded(_) -> ask_again()
+```
+
+Code that uses only `llm_wire.advise` or `Failure.sent` needs no change. `error.Http(_)` still holds every other HTTP failure, such as a refused connection.
+
+## Usage in every result
+
 **What changed.** Every result and failure reports the usage of the event that ended the response or, when that event has none, the last `UsageUpdate` before it. `Failure.usage` was `None` when the usage arrived in the event that ended the response, or when the output did not decode after an earlier `UsageUpdate`. A successful result had `usage: None` when a custom adapter sent a `UsageUpdate` and then ended the response without usage.
 
 **What to do.** Nothing, unless your code reads `usage: None` as "the call cost nothing" or adds the usage of `UsageUpdate` progress to the usage of the result. The result's usage is the last report, not an addition to it. After an Anthropic `error` event, the output count is what Anthropic had reported by then.

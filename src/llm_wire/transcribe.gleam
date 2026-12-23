@@ -21,6 +21,7 @@ import http_gun/error as http_error
 import json/blueprint/value
 import llm_wire
 import llm_wire/error
+import llm_wire/internal/http_client
 import llm_wire/internal/observe
 import llm_wire/internal/retry_after
 import llm_wire/limit
@@ -203,10 +204,13 @@ pub fn run(
     use buffered <- result.try(
       http_gun.send(client, prepared.request())
       |> result.map_error(fn(problem) {
-        failure(error.Http(problem), case http_error.evidence(problem) {
-          http_error.NotSent -> llm_wire.NotSent
-          http_error.MaybeSent -> llm_wire.MaybeSent
-        })
+        failure(
+          http_client.wire_error(problem),
+          case http_error.evidence(problem) {
+            http_error.NotSent -> llm_wire.NotSent
+            http_error.MaybeSent -> llm_wire.MaybeSent
+          },
+        )
       }),
     )
     observe.emit(context, telemetry.RequestSent, telemetry.ResponseStarted)
