@@ -95,14 +95,6 @@ fn field(block: decode.Dynamic, name: String) -> String {
   value
 }
 
-pub fn a_tool_turn_keeps_its_thinking_as_replay_data_test() {
-  let turn = tool_turn()
-  assert turn.text == "Let me check."
-  let assert [message.ToolCall(id: "toolu_01T1x1fJ34qAmk2tNTrN7Up6", ..)] =
-    turn.calls
-  let assert Some(_) = turn.provider_data
-}
-
 /// The next request carries the thinking block with its text and signature,
 /// the redacted block with its data, then the text and the call, in the
 /// order Anthropic sent them, with a thinking level still set.

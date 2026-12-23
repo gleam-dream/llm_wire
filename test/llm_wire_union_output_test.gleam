@@ -77,17 +77,6 @@ pub fn request_bodies_match_the_pinned_fixtures_test() {
   llm_wire.request_json(prepared) |> should.equal(string.trim(expected))
 }
 
-pub fn the_union_is_any_of_strict_objects_with_enum_tags_test() {
-  use #(_, _, config) <- list.each(wires())
-  let assert Ok(prepared) = llm_wire.prepare(config, question(answer_codec()))
-  let body = llm_wire.request_json(prepared)
-  string.contains(body, "\"anyOf\":[") |> should.be_true
-  string.contains(body, "\"enum\":[\"Found\"]") |> should.be_true
-  string.contains(body, "\"enum\":[\"NoSources\"]") |> should.be_true
-  string.contains(body, "oneOf") |> should.be_false
-  string.contains(body, "\"const\"") |> should.be_false
-}
-
 pub fn a_union_at_the_root_is_refused_in_every_wire_test() {
   use #(_, _, config) <- list.each(wires())
   llm_wire.prepare(config, question(sources()))

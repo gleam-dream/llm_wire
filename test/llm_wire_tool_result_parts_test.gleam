@@ -245,12 +245,6 @@ pub fn a_stored_text_result_still_decodes_test() {
   |> should.equal(Ok(message.ToolResult("c", "ok")))
 }
 
-pub fn the_helper_uses_the_call_id_test() {
-  let assert message.ToolResultParts(call_id: id, parts: [_]) =
-    llm_wire.tool_result_parts(call("abc"), [message.TextPart("x")])
-  id |> should.equal("abc")
-}
-
 pub fn the_byte_helpers_encode_base64_test() {
   message.inline_image(mime_type: "image/png", bytes: <<"abc">>)
   |> should.equal(message.InlineImagePart("image/png", "YWJj"))

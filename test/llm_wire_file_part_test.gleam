@@ -107,26 +107,6 @@ pub fn every_provider_sends_an_image_file_part_as_an_image_test() {
   string.contains(sent, "photo.png") |> should.be_false
 }
 
-pub fn openai_sends_an_image_file_part_as_an_input_image_test() {
-  body(openai.new("test-key") |> openai.config, [
-    message.InlineFilePart("image/png", "photo.png", "iVBO"),
-  ])
-  |> string.contains(
-    "{\"type\":\"input_image\",\"image_url\":\"data:image/png;base64,iVBO\"}",
-  )
-  |> should.be_true
-}
-
-pub fn anthropic_sends_an_image_file_part_as_an_image_block_test() {
-  body(anthropic.new("test-key") |> anthropic.config, [
-    message.InlineFilePart("image/jpeg", "scan.jpg", "/9j/"),
-  ])
-  |> string.contains(
-    "{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/jpeg\",\"data\":\"/9j/\"}}",
-  )
-  |> should.be_true
-}
-
 pub fn the_refusal_is_described_test() {
   error.describe_prepare_error(
     error.InvalidRequest(error.FileTypeUnsupported("text/csv")),

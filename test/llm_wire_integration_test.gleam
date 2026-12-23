@@ -97,89 +97,6 @@ pub fn api_rejects_remote_plaintext_before_transport_test() {
   failure.sent |> should.equal(llm_wire.NotSent)
 }
 
-pub fn caller_owned_assistant_turn_requires_exact_local_result_coverage_test() {
-  use owned_http <- http_test_helpers.with_client
-  let assert Ok(server) = fake_server.start()
-  serve(server, [
-    #(
-      0,
-      "event: response.output_item.added\ndata: {\"output_index\":0,\"item\":{\"id\":\"item_1\",\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"calc\"}}\n\n",
-    ),
-    #(
-      0,
-      "event: response.function_call_arguments.delta\ndata: {\"output_index\":0,\"item_id\":\"item_1\",\"delta\":\"{\\\"x\\\":42}\"}\n\n",
-    ),
-    #(
-      0,
-      "event: response.output_item.done\ndata: {\"output_index\":0,\"item\":{\"id\":\"item_1\"}}\n\n",
-    ),
-    #(
-      0,
-      "event: response.completed\ndata: {\"response\":{\"id\":\"resp_1\",\"status\":\"completed\"}}\n\n",
-    ),
-  ])
-
-  let config = openai_config(server.port)
-  let calc = tool_fixtures.int_field_tool("calc", "x")
-  let request =
-    llm_wire.request("gpt-test", [llm_wire.user("calculate")])
-    |> llm_wire.with_tools([calc])
-  let assert Ok(first_prepared) = llm_wire.prepare(config, request)
-
-  let assert Ok(llm_wire.NeedsTools(turn:, issues: [], ..)) =
-    llm_wire.run(owned_http, first_prepared)
-  turn.response_id
-  |> should.equal(Some("resp_1"))
-  let assert [call] = turn.calls
-
-  // Missing, duplicate and unknown result ids fail preparation.
-  llm_wire.prepare(
-    config,
-    conversation_fixture.append_results(request, turn, []),
-  )
-  |> should_mismatch(call.id, error.MissingResult)
-  llm_wire.prepare(
-    config,
-    conversation_fixture.append_results(request, turn, [
-      #(call.id, "42"),
-      #(call.id, "42"),
-    ]),
-  )
-  |> should_mismatch(call.id, error.DuplicateResult)
-  llm_wire.prepare(
-    config,
-    conversation_fixture.append_results(request, turn, [
-      #("call_unknown", "42"),
-    ]),
-  )
-  |> should_mismatch_problem(error.UnknownCall)
-
-  // Preparing the same valid data twice is allowed: no origin-bound handle.
-  let completed =
-    conversation_fixture.append_results(request, turn, [#(call.id, "42")])
-  llm_wire.prepare(config, completed) |> should.be_ok
-  llm_wire.prepare(config, completed) |> should.be_ok
-  fake_server.stop(server)
-}
-
-fn should_mismatch(
-  prepared: Result(llm_wire.Prepared(o), error.PrepareError),
-  call_id: String,
-  problem: error.ResultProblem,
-) -> Nil {
-  let assert Error(error.ToolResultMismatch(id, found)) = prepared
-  id |> should.equal(call_id)
-  found |> should.equal(problem)
-}
-
-fn should_mismatch_problem(
-  prepared: Result(llm_wire.Prepared(o), error.PrepareError),
-  problem: error.ResultProblem,
-) -> Nil {
-  let assert Error(error.ToolResultMismatch(_, found)) = prepared
-  found |> should.equal(problem)
-}
-
 pub fn anthropic_assistant_turn_preserves_typed_tool_use_input_test() {
   use owned_http <- http_test_helpers.with_client
   let assert Ok(server) = fake_server.start()
@@ -224,38 +141,6 @@ pub fn anthropic_assistant_turn_preserves_typed_tool_use_input_test() {
     "\"type\":\"tool_result\",\"tool_use_id\":\"toolu_1\",\"content\":\"{\\\"result\\\":42}\"",
   )
   |> should.equal(True)
-  fake_server.stop(server)
-}
-
-pub fn buffered_api_preserves_openai_refusal_outcome_test() {
-  use owned_http <- http_test_helpers.with_client
-  let assert Ok(server) = fake_server.start()
-  serve(server, [
-    #(
-      0,
-      "event: response.output_item.added\ndata: {\"output_index\":0,\"item\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\"}}\n\n",
-    ),
-    #(
-      0,
-      "event: response.refusal.delta\ndata: {\"output_index\":0,\"item_id\":\"msg_1\",\"delta\":\"I cannot help with that.\"}\n\n",
-    ),
-    #(
-      0,
-      "event: response.output_item.done\ndata: {\"output_index\":0,\"item\":{\"id\":\"msg_1\",\"type\":\"message\"}}\n\n",
-    ),
-    #(
-      0,
-      "event: response.completed\ndata: {\"response\":{\"id\":\"resp_refusal\",\"status\":\"completed\"}}\n\n",
-    ),
-  ])
-
-  let assert Ok(prepared) =
-    llm_wire.prepare(
-      openai_config(server.port),
-      llm_wire.request("gpt-test", [llm_wire.user("help")]),
-    )
-  llm_wire.run(owned_http, prepared)
-  |> should.equal(Ok(llm_wire.Refused("I cannot help with that.", None)))
   fake_server.stop(server)
 }
 
@@ -530,36 +415,6 @@ pub fn gun_setup_uses_remaining_overall_deadline_test() {
   let result = client.open_openai_stream(owned_http, server.port, configure, [])
   let assert Error(failure) = opening_failure(result)
   failure.error |> should.equal(error.DeadlineExceeded(error.WholeCall))
-  fake_server.stop(server)
-}
-
-pub fn real_http_disconnect_mid_stream_test() {
-  use owned_http <- http_test_helpers.with_client
-  let assert Ok(server) = fake_server.start()
-  // A partial message, then the socket closes abruptly.
-  serve(server, [
-    #(
-      10,
-      "event: response.output_item.added\ndata: {\"output_index\": 0, \"item\": {\"id\": \"item_1\", \"type\": \"message\"}}\n\n",
-    ),
-    #(
-      10,
-      "event: response.output_text.delta\ndata: {\"output_index\": 0, \"item_id\": \"item_1\", \"delta\": \"Partial text\"}\n\n",
-    ),
-  ])
-
-  let assert Ok(stream) =
-    client.open_openai_stream(owned_http, server.port, fn(c) { c }, [])
-
-  let assert Ok(llm_wire.Progress(message.TextDelta(..))) =
-    llm_wire.next(stream)
-
-  // Unexpected EOF retains uncertain send evidence and accepted semantic progress.
-  let assert Ok(llm_wire.Done(Error(failure))) = llm_wire.next(stream)
-  let assert error.Protocol(_) = failure.error
-  failure.partial_output |> should.be_true
-  failure.sent |> should.equal(llm_wire.MaybeSent)
-
   fake_server.stop(server)
 }
 

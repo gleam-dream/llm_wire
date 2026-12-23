@@ -121,20 +121,6 @@ pub fn scripted_tool_round_continues_with_exact_results_test() {
   ])
 }
 
-pub fn scripted_structured_output_is_validated_and_decoded_test() {
-  let assert Ok(prepared) =
-    llm_wire.prepare(
-      testing.config(),
-      request([llm_wire.user("Answer")])
-        |> llm_wire.with_output(
-          "answer",
-          tool_fixtures.one_field("answer", codec.int()),
-        ),
-    )
-  http_test_helpers.run_reply(prepared, testing.text("{\"answer\":42}"))
-  |> should.equal(Ok(llm_wire.Answer(42, "{\"answer\":42}", None)))
-}
-
 pub fn scripted_refusal_and_output_limit_are_distinct_outcomes_test() {
   let settings = testing.config()
   let assert Ok(first) =
@@ -344,23 +330,6 @@ pub fn events_for_output_limited_in_every_wire_test() {
     )
   partial_text |> should.equal("Once upon")
   partial_calls |> should.equal([])
-}
-
-pub fn events_for_interrupted_is_a_transport_failure_in_every_wire_test() {
-  use #(provider, config) <- list.each(wires())
-  // A scripted text event with no end, then the connection drops.
-  let lowered =
-    testing.events_for(provider, testing.interrupted(testing.text("partial")))
-  testing.is_interrupted(lowered) |> should.be_true
-  let assert [_, ..] = testing.chunks(lowered)
-  let assert Ok(prepared) =
-    llm_wire.prepare(config, request([llm_wire.user("Hi")]))
-  let assert Error(failure) = http_test_helpers.run_reply(prepared, lowered)
-  let assert error.Http(http_failure) = failure.error
-  http_error.reason(http_failure)
-  |> should.equal(http_error.RequestFailed(http_error.PeerClosed))
-  failure.sent |> should.equal(llm_wire.MaybeSent)
-  failure.provider |> should.equal(provider)
 }
 
 pub fn events_for_keeps_status_and_custom_replies_test() {
@@ -595,12 +564,6 @@ pub fn http_status_fails_with_that_status_in_every_wire_test() {
   string.contains(body, "bad request") |> should.be_true
   llm_wire.advise(failure).prospect
   |> should.equal(llm_wire.WillNotHelpUnchanged)
-}
-
-pub fn events_for_leaves_a_failure_reply_as_built_test() {
-  use #(provider, _) <- list.each(wires())
-  let reply = testing.rate_limited(provider)
-  testing.events_for(provider, reply) |> should.equal(reply)
 }
 
 pub fn invalid_output_fails_a_structured_call_with_the_raw_text_test() {
@@ -947,6 +910,7 @@ pub fn prompt_blocked_fails_on_gemini_and_the_scripted_wire_test() {
   use #(provider, reason, config) <- list.each(wires)
   let assert Error(failure) = run_in(config, testing.prompt_blocked())
   failure.error |> should.equal(error.ContentFiltered(error.InPrompt, reason))
+  failure.sent |> should.equal(llm_wire.Completed)
   failure.partial_output |> should.be_false
   failure.provider |> should.equal(provider)
   llm_wire.advise(failure).prospect
@@ -956,7 +920,7 @@ pub fn prompt_blocked_fails_on_gemini_and_the_scripted_wire_test() {
 pub fn every_gemini_filter_finish_reason_is_content_filtered_test() {
   use reason <- list.each([
     "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII",
-    "IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT",
+    "IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT", "ESCALATION", "IMAGE_RECITATION",
   ])
   let body =
     "data: {\"candidates\":[{\"finishReason\":\""

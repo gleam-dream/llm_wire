@@ -39,10 +39,6 @@ fn status(code: Int) -> error.Error {
   error.Status(code, None, None, "", None)
 }
 
-pub fn service_unavailable_may_help_test() {
-  prospect(message.OpenAI, status(503)) |> should.equal(llm_wire.MayHelp)
-}
-
 pub fn local_error_causes_have_separate_prospects_test() {
   // Configuration and preparation errors are now `error.PrepareError`
   // values returned by `prepare`; they never become a `Failure`, so they

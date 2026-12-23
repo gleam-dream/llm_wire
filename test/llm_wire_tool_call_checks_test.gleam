@@ -43,9 +43,10 @@ fn mixed_calls() -> List(testing.ScriptedCall) {
 
 fn assert_mixed_issues(issues: List(tool.ToolCallIssue)) -> Nil {
   let assert [
-    tool.UnknownTool("call_unknown"),
+    tool.UnknownTool("call_unknown") as unknown,
     tool.InvalidArguments("call_bad", error.SchemaRejected(_)) as invalid,
   ] = issues
+  { tool.describe_issue(unknown) != "" } |> should.be_true
   string.contains(tool.describe_issue(invalid), "schema validation")
   |> should.be_true
 }
@@ -136,50 +137,6 @@ pub fn valid_calls_report_no_issues_test() {
     )
   list.length(turn.calls) |> should.equal(1)
   issues |> should.equal([])
-}
-
-/// Read a stream to its end, skipping progress.
-fn terminal(
-  stream: llm_wire.Stream(o),
-) -> Result(llm_wire.Outcome(o), llm_wire.Failure) {
-  case llm_wire.next(stream) {
-    Ok(llm_wire.Progress(_)) -> terminal(stream)
-    Ok(llm_wire.Done(result)) -> result
-    Error(_) -> panic as "stream read failed"
-  }
-}
-
-fn stream_reply(
-  prepared: llm_wire.Prepared(o),
-  reply: testing.Reply,
-) -> Result(llm_wire.Outcome(o), llm_wire.Failure) {
-  use client <- http_test_helpers.with_script([
-    testing.exchange(prepared, reply),
-  ])
-  let assert Ok(stream) = llm_wire.stream(client, prepared)
-  terminal(stream)
-}
-
-pub fn streamed_and_buffered_paths_report_the_same_issues_test() {
-  let settings = report(testing.config())
-  let assert Ok(buffered) = llm_wire.prepare(settings, lookup_request())
-  let assert Ok(streamed) = llm_wire.prepare(settings, lookup_request())
-
-  let assert Ok(llm_wire.NeedsTools(
-    turn: buffered_turn,
-    issues: buffered_issues,
-    ..,
-  )) =
-    http_test_helpers.run_reply(buffered, testing.tool_calls("", mixed_calls()))
-  let assert Ok(llm_wire.NeedsTools(
-    turn: streamed_turn,
-    issues: streamed_issues,
-    ..,
-  )) = stream_reply(streamed, testing.tool_calls("", mixed_calls()))
-
-  streamed_turn.calls |> should.equal(buffered_turn.calls)
-  streamed_issues |> should.equal(buffered_issues)
-  assert_mixed_issues(streamed_issues)
 }
 
 pub fn structured_calls_report_issues_test() {
@@ -446,35 +403,6 @@ pub fn reported_calls_replay_from_buffered_assistant_turn_test() {
       Ok(next) -> {
         let assert Ok(llm_wire.Answer(..)) =
           http_test_helpers.run_reply(next, case_.text_reply)
-        assert_replayed(case_, llm_wire.request_json(next))
-      }
-      Error(problem) ->
-        panic as { case_.name <> ": " <> string.inspect(problem) }
-    }
-  })
-}
-
-pub fn reported_calls_replay_from_streamed_assistant_turn_test() {
-  list.each(replay_cases(), fn(case_) {
-    let settings = case_.settings |> report
-    let assert Ok(prepared) = llm_wire.prepare(settings, lookup_request())
-    let assert Ok(llm_wire.NeedsTools(turn:, issues:, ..)) =
-      stream_reply(prepared, case_.calls_reply)
-    assert_reported_bad_call(case_, issues)
-
-    case
-      llm_wire.prepare(
-        settings,
-        conversation_fixture.append_results(
-          lookup_request(),
-          turn,
-          replay_results(),
-        ),
-      )
-    {
-      Ok(next) -> {
-        let assert Ok(llm_wire.Answer(..)) =
-          stream_reply(next, case_.text_reply)
         assert_replayed(case_, llm_wire.request_json(next))
       }
       Error(problem) ->

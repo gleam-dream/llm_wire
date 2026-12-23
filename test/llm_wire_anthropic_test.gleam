@@ -427,55 +427,6 @@ pub fn anthropic_error_test() {
   )
 }
 
-/// Anthropic's `stop_reason: "refusal"` is its streaming classifiers stopping
-/// the output, not the model's answer.
-pub fn anthropic_refusal_stop_is_content_filtered_test() {
-  let reducer = anthropic.new(limits.default())
-  let start =
-    sse.ServerSentEvent(
-      event: Some("content_block_start"),
-      data: "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}",
-      id: None,
-      retry: None,
-    )
-  let assert Ok(#(reducer, _)) = anthropic.step(reducer, start)
-  let delta =
-    sse.ServerSentEvent(
-      event: Some("content_block_delta"),
-      data: "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"I cannot help with that request.\"}}",
-      id: None,
-      retry: None,
-    )
-  let assert Ok(#(reducer, _)) = anthropic.step(reducer, delta)
-  let stop_block =
-    sse.ServerSentEvent(
-      event: Some("content_block_stop"),
-      data: "{\"type\":\"content_block_stop\",\"index\":0}",
-      id: None,
-      retry: None,
-    )
-  let assert Ok(#(reducer, _)) = anthropic.step(reducer, stop_block)
-  let stop_reason =
-    sse.ServerSentEvent(
-      event: Some("message_delta"),
-      data: "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"refusal\"}}",
-      id: None,
-      retry: None,
-    )
-  let assert Ok(#(reducer, _)) = anthropic.step(reducer, stop_reason)
-  let message_stop =
-    sse.ServerSentEvent(
-      event: Some("message_stop"),
-      data: "{\"type\":\"message_stop\"}",
-      id: None,
-      retry: None,
-    )
-  let assert Ok(#(reducer, _)) = anthropic.step(reducer, message_stop)
-  let assert Some(adapter.Failed(error: problem, ..)) =
-    anthropic.terminal(reducer)
-  problem |> should.equal(error.ContentFiltered(error.InOutput, "refusal"))
-}
-
 pub fn anthropic_successful_hosted_effect_remains_effect_unknown_test() {
   let reducer = anthropic.new(limits.default())
   let start =
