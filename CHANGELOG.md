@@ -10,6 +10,52 @@ Release notes begin with the first published version ([ADR 0016](docs/adr/0016-r
   - After an Anthropic error that follows `message_start`, the output count is partial: it is what Anthropic had reported by then.
 - **Every other result reports the last usage too.** `Answer`, `NeedsTools`, `OutputLimited`, `Refused` and `UnrecognizedStop` had `usage: None` when a custom adapter sent a `UsageUpdate` and then ended the response without usage. They now report that update. Usage in the ending event still replaces an earlier update. The built-in adapters report the same usage as before.
 
+## 0.7.0
+
+This release lets a tool answer with images and files. It breaks only code that matches `message.Message` without a `_` arm.
+
+### Breaking
+
+- **`message.Message` gains `ToolResultParts(call_id:, parts:)`.** A `case` over `Message` without a `_` arm stops compiling and needs an arm for it. A custom adapter also receives the variant in `provider.Request.messages`; one that cannot carry parts refuses it from its encoder ([ADR 0033](https://github.com/gleam-dream/llm_wire/blob/main/docs/adr/0033-carry-content-parts-in-a-tool-result.md)).
+
+### Added
+
+- **Tool results made of content parts.** `llm_wire.tool_result_parts(call, parts)` answers a call with text, images and files, such as a screenshot or a PDF report. The parts stay inside the result of the call that produced them ([ADR 0033](https://github.com/gleam-dream/llm_wire/blob/main/docs/adr/0033-carry-content-parts-in-a-tool-result.md)).
+  - OpenAI sends them as `function_call_output` items and Anthropic as `tool_result` blocks, both in order. Google joins the text into the `functionResponse` response and sends the images and files as its `parts`, which Gemini 3 and later read.
+  - `llm_wire.prepare` refuses the parts it refuses in a user message: an image URL on Anthropic and Google, and a document other than a PDF on Anthropic.
+  - A result with no parts is sent as an empty text result. A text-only tool keeps `llm_wire.tool_result`, whose requests are unchanged.
+  - Media are sent again with every later request of the conversation and count toward `limit.RequestBytes`, 1 MiB by default. Raise it with `llm_wire.with_limit`.
+- **Content parts from bytes.** `message.inline_image(mime_type:, bytes:)` and `message.inline_file(mime_type:, file_name:, bytes:)` base64-encode the bytes, for user messages as well as tool results.
+
+### Compatibility
+
+- Messages stored by earlier versions decode unchanged. An earlier version cannot decode a stored `ToolResultParts`.
+- The dependency ranges are unchanged.
+
+## 0.6.1
+
+This release accepts HTTP Gun 0.5. It has no code changes.
+
+### Compatibility
+
+- **Accepts `http_gun >= 0.4.0 and < 0.6.0`** (was `>= 0.4.0 and < 0.5.0`). The other ranges are unchanged.
+
+## 0.6.0
+
+This release requires JSON Blueprint 4 and builds without deprecation warnings on current versions of `gleam_stdlib`. LLM Wire's own API is unchanged.
+
+### Breaking
+
+- **Requires `json_blueprint >= 4.0.0 and < 5.0.0`** (was `>= 3.0.0 and < 4.0.0`). An application that uses JSON Blueprint directly moves to 4.0 with this release; read its own guide. The other ranges are unchanged.
+
+### Fixed
+
+- **No deprecation warnings from `gleam_stdlib` 1.3.** LLM Wire called `string.byte_size`, which 1.3 deprecates, so an application that built its dependencies with `--warnings-as-errors` could not build. Sizes are measured the same way as before, in UTF-8 bytes.
+
+### Documentation
+
+- The README maps each call result to done, failed or uncertain, for a caller that records attempts at an outside effect.
+
 ## 0.5.1
 
 This release fixes Anthropic tool rounds after earlier content changed. It has no breaking changes.
