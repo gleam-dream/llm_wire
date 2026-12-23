@@ -10,6 +10,7 @@ import json/blueprint/value.{type Value}
 import llm_wire/classify/protocol
 import llm_wire/internal/classification/batch as internal
 import llm_wire/internal/classification/wire
+import llm_wire/internal/json_value
 
 pub type Noul {
   Noul(yes: Float)
@@ -176,8 +177,8 @@ pub fn score(
         },
       )
       use Nil <- result.try(wire.require(
-        list.map(returned_levels, wire.canonical)
-          == list.map(levels, wire.canonical),
+        list.map(returned_levels, json_value.canonical)
+          == list.map(levels, json_value.canonical),
         "Score legend differs from the sent rubric",
       ))
       use probabilities <- result.try(distribution(probabilities, indices))

@@ -146,17 +146,3 @@ pub fn same_keys(fields: List(#(String, a)), expected: List(String)) -> Bool {
   && list.length(list.unique(keys(fields))) == list.length(expected)
   && list.all(fields, fn(field) { list.contains(expected, field.0) })
 }
-
-/// Object order has no semantic significance in structured rubrics.
-pub fn canonical(raw: Value) -> Value {
-  case raw {
-    value.Object(fields) ->
-      value.Object(
-        fields
-        |> list.map(fn(field) { #(field.0, canonical(field.1)) })
-        |> list.sort(fn(left, right) { string.compare(left.0, right.0) }),
-      )
-    value.Array(items) -> value.Array(list.map(items, canonical))
-    other -> other
-  }
-}
