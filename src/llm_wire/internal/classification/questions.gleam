@@ -107,8 +107,6 @@ pub fn choice(
     value.object(criteria)
     |> result.map_error(fn(_) { wire.InvalidValue("duplicate Choice label") }),
   )
-  let labels =
-    list.map(alternatives, fn(option) { #(option.label, option.value) })
   use first <- result.try(
     list.first(alternatives)
     |> result.replace_error(wire.InvalidValue("a Choice requires 2–255 options")),
@@ -124,41 +122,29 @@ pub fn choice(
             "classifier answer kind differs from its question",
           ))
       })
-      use selected_value <- result.try(
-        list.key_find(labels, selected)
-        |> result.map_error(fn(_) {
-          wire.InvalidValue("unknown selected Choice label")
-        }),
-      )
+      // The distribution holds one probability per label, in label order.
       use probabilities <- result.try(distribution(
         probabilities,
-        wire.keys(labels),
+        list.map(alternatives, fn(option) { option.label }),
       ))
-      use selected_probability <- result.try(
-        list.key_find(probabilities, selected)
-        |> result.map_error(fn(_) {
-          wire.InvalidValue("missing selected Choice probability")
-        }),
+      let typed =
+        list.map2(alternatives, probabilities, fn(option, p) {
+          Probability(option.label, option.value, p.1)
+        })
+      use chosen <- result.try(
+        list.find(typed, fn(p) { p.label == selected })
+        |> result.replace_error(wire.InvalidValue(
+          "unknown selected Choice label",
+        )),
       )
       use Nil <- result.try(wire.require(
-        list.all(probabilities, fn(p) {
-          p.1 <=. selected_probability +. 0.00001
+        list.all(typed, fn(p) {
+          p.probability <=. chosen.probability +. 0.00001
         }),
         "selected Choice label is not maximal",
       ))
-      use confidence <- result.try(check_confidence(confidence))
-      use typed <- result.map(
-        list.try_map(labels, fn(label) {
-          use probability <- result.map(
-            list.key_find(probabilities, label.0)
-            |> result.map_error(fn(_) {
-              wire.InvalidValue("missing Choice probability")
-            }),
-          )
-          Probability(label.0, label.1, probability)
-        }),
-      )
-      Choice(selected_value, selected, typed, confidence)
+      use confidence <- result.map(check_confidence(confidence))
+      Choice(chosen.value, selected, typed, confidence)
     },
     Choice(first.value, first.label, [], None),
   ))

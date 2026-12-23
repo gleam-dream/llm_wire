@@ -6,13 +6,10 @@ import llm_wire/google as google_options
 import llm_wire/message
 import llm_wire/openai
 
-// Behavioral ports from ReqLLM v1.24.0 (Apache-2.0), pinned at
-// /private/tmp/req_llm_v1.24.0_oracle. Each case below retains the upstream
+// Behavioral ports from ReqLLM v1.24.0 (Apache-2.0), pinned in
+// docs/ORACLE.md. Each case below retains the upstream
 // trigger and observable assertion while adapting only the construction and
 // JSON inspection to LLM Wire's typed preparation contract.
-//
-// The three ReqLLM ports were named `..._port` and so never ran under
-// gleeunit; they now end in `_port_test`.
 
 fn openai_config() -> llm_wire.Config {
   openai.new("oracle-key")

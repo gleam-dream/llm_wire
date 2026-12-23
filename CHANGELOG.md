@@ -4,16 +4,21 @@ Release notes begin with the first published version ([ADR 0016](docs/adr/0016-r
 
 ## Unreleased
 
+### Changed
+
+- **Every call type reads an endpoint address the same way.** Generation refused `HTTPS://` in upper case, and classification and transcription refused spaces or a line break around the address. All three now accept both. An empty port (`https://host:/v1`) and extra slashes at the end now work for generation too. Every address accepted before is still accepted. Which hosts may be reached without encryption is unchanged for each call type, and classification and transcription still need a path. Some texts of `error.InvalidSetting(error.Endpoint, _)` changed.
+
 ### Fixed
 
 - **Gemini's tool-call arguments keep their numbers exact.** A decimal number passed through a float, so a tool could receive another value: `9007199254740993.0` arrived as `9007199254740992`. Arguments on OpenAI and Anthropic were never affected.
-  - The text of a number can differ from before, such as `1e300` where it was `1.0e300`. Its value is the one Gemini sent.
+  - The value of a number is the one Gemini sent, but its text can differ: `20.0` arrives as `20`, `1e2` as `100` and `-0.0` as `0`. A tool that reads such a number from `arguments_json` with `decode.float` fails on `20`, where it accepted `20.0` before.
   - A Gemini event that repeats a key in one object now fails with `error.Protocol`. Before, one of the two values was dropped without a sign.
-  - Conversations stored by earlier versions still replay.
+  - Conversations stored by earlier versions still replay. The reverse does not always hold: 0.7.0 refuses to replay a Gemini turn stored by this version when its arguments hold a number that a float writes differently, such as `1e60`, `1e-7` or one with many digits. This matters when you roll back, or when two versions share a store.
 - **A failed call keeps the usage that arrived with the failure.** `Failure.usage` was `None` when the provider reported usage in the event that ended the response, such as OpenAI's `response.failed`, an Anthropic error after `message_start`, a prompt Google blocked, or a custom adapter's `provider.failed(error, usage)`. It also lost an earlier `UsageUpdate` when the output did not decode (`error.InvalidOutput`) ([#60](https://github.com/gleam-dream/llm_wire/pull/60)).
   - After an Anthropic error that follows `message_start`, the output count is partial: it is what Anthropic had reported by then.
   - An Anthropic stream that ends without an ending event before its first `message_delta`, such as a dropped connection, still reports `usage: None`.
 - **Every other result reports the last usage too.** `Answer`, `NeedsTools`, `OutputLimited`, `Refused` and `UnrecognizedStop` had `usage: None` when a custom adapter sent a `UsageUpdate` and then ended the response without usage. They now report that update. Usage in the ending event still replaces an earlier update. The built-in adapters report the same usage as before.
+- **A classification error keeps its status when its body cannot be read.** A 503 with a compressed or binary body was reported as `error.Protocol`, without the status or `Retry-After`. It is now `error.Status`, and `llm_wire.advise` says that a retry may help.
 
 ## 0.7.0
 
