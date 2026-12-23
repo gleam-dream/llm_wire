@@ -31,11 +31,11 @@ Names and kinds change too, in logs, stored records and code that reads them:
 
 **What is lost.** When the deadline passes while the response body is being read, the error no longer holds the response's status and headers. `llm_wire.advise` then cannot see a `Retry-After`: after a 429 with `Retry-After: 9` it gave `ProviderDelay` of 9 seconds, and now gives `Backoff`. In every other case the advice is the same. `Failure.sent` does not change.
 
-## Gemini's numbers are exact
+## Tool arguments are the same JSON value
 
-**What changed.** The numbers in a Gemini tool call reach the tool exactly as Gemini wrote them. They passed through a float before.
+**What changed.** A tool receives the same JSON value that the model wrote, on every provider. The text of that value is not promised. Gemini's numbers passed through a float before; they are now exact, however long. An argument that Gemini sends as `20.0` can come back as `20` in `ToolCall.arguments_json`.
 
-**What to do.** Nothing, if you read arguments with `tool.decode_arguments` or a Blueprint codec. If you parse `ToolCall.arguments_json` yourself, a whole number that arrived as `1.0` can now arrive as `1`:
+**What to do.** Nothing, if you read arguments with `tool.decode_arguments` or a Blueprint codec. If you compare the text of `arguments_json`, or store a hash of it, compare the value instead. If you parse the text yourself, accept a whole number in both forms:
 
 ```gleam
 // Before
