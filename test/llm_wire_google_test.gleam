@@ -21,6 +21,7 @@ import llm_wire/internal/google
 import llm_wire/internal/limits
 import llm_wire/internal/sse
 import llm_wire/message
+import llm_wire/testing
 import llm_wire/tool
 import tool_fixtures
 
@@ -407,179 +408,70 @@ pub fn google_loopback_integration_text_stream_test() {
   fake_server.stop(server)
 }
 
-pub fn google_loopback_integration_caller_owned_tool_round_test() {
-  use owned_http <- http_test_helpers.with_client
-  let assert Ok(server) = fake_server.start()
-  process.spawn_unlinked(fn() {
-    // 1st request: return tool call
-    let assert Ok(socket1) = fake_server.accept_connection(server, 2000)
-    let assert Ok(_headers1) = fake_server.read_request_headers(socket1, 2000)
-
-    let tool_chunks = [
-      #(
-        0,
-        bit_array.from_string(
-          "data: {\"responseId\":\"resp_call_1\",\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"name\":\"calc\",\"args\":{\"x\":7},\"id\":\"call_gemini_7\"},\"thoughtSignature\":\"opaque-state\"}]}}]}\n\n",
-        ),
-      ),
-      #(
-        0,
-        bit_array.from_string(
-          "data: {\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"role\":\"model\",\"parts\":[]}}]}\n\n",
-        ),
-      ),
-    ]
-    let _ = fake_server.send_sse_stream(socket1, tool_chunks, True)
-
-    // 2nd request: verify caller-owned history and return final text
-    let assert Ok(socket2) = fake_server.accept_connection(server, 2000)
-    let assert Ok(_req2) = fake_server.read_request_headers(socket2, 2000)
-    let answer_chunks = [
-      #(
-        0,
-        bit_array.from_string(
-          "data: {\"responseId\":\"resp_final\",\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"The answer is 14.\"}]}}]}\n\n",
-        ),
-      ),
-      #(
-        0,
-        bit_array.from_string(
-          "data: {\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"role\":\"model\",\"parts\":[]}}]}\n\n",
-        ),
-      ),
-    ]
-    let _ = fake_server.send_sse_stream(socket2, answer_chunks, True)
-    Nil
-  })
-
-  let config = loopback_config(server.port)
-  let calc = tool_fixtures.int_field_tool("calc", "x")
-
+/// The turn of a scripted Gemini response that calls `calc`, and the body of
+/// the next request, which answers that call.
+fn tool_round(call_part: String) -> #(message.AssistantTurn, String) {
+  let config = google_options.new("sk-local-google") |> google_options.config
   let request =
     llm_wire.request("gemini-3.8-flash", [message.User("double 7")])
-    |> llm_wire.with_tools([calc])
-
+    |> llm_wire.with_tools([tool_fixtures.int_field_tool("calc", "x")])
   let assert Ok(prepared) = llm_wire.prepare(config, request)
-
-  // Run 1: returns tool call
   let assert Ok(llm_wire.NeedsTools(turn:, ..)) =
-    llm_wire.run(owned_http, prepared)
-
-  let assert [first_call] = turn.calls
-  first_call.arguments_json |> should.equal("{\"x\":7}")
-
-  // Execute tool locally and append its result to the caller-owned history
-  let tool_results = [#(first_call.id, "{\"result\":14}")]
-  let assert Ok(continued_prepared) =
-    llm_wire.prepare(
-      config,
-      conversation_fixture.append_results(request, turn, tool_results),
+    http_test_helpers.run_reply(
+      prepared,
+      testing.events([
+        "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":["
+          <> call_part
+          <> "]}}]}\n\n",
+        "data: {\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"role\":\"model\",\"parts\":[]}}]}\n\n",
+      ]),
     )
-
-  // Verify next request payload
-  let cont_json = llm_wire.request_json(continued_prepared)
-  string.contains(
-    cont_json,
-    "\"role\":\"model\",\"parts\":[{\"functionCall\":{\"args\":{\"x\":7},\"id\":\"call_gemini_7\",\"name\":\"calc\"},\"thoughtSignature\":\"opaque-state\"}]",
-  )
-  |> should.equal(True)
-  string.contains(
-    cont_json,
-    "\"role\":\"user\",\"parts\":[{\"functionResponse\":{\"name\":\"calc\",\"response\":{\"result\":14},\"id\":\"call_gemini_7\"}}]",
-  )
-  |> should.equal(True)
-
-  // Run 2: returns final text
-  let assert Ok(llm_wire.Answer(text: answer, ..)) =
-    llm_wire.run(owned_http, continued_prepared)
-
-  answer |> should.equal("The answer is 14.")
-  fake_server.stop(server)
-}
-
-pub fn google_missing_provider_id_is_omitted_from_next_request_test() {
-  use owned_http <- http_test_helpers.with_client
-  let assert Ok(server) = fake_server.start()
-  process.spawn_unlinked(fn() {
-    let assert Ok(socket1) = fake_server.accept_connection(server, 2000)
-    let assert Ok(_headers1) = fake_server.read_request_headers(socket1, 2000)
-    let first = [
-      #(
-        0,
-        bit_array.from_string(
-          "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"name\":\"calc\",\"args\":{\"x\":7}}}]}}]}\n\n",
-        ),
-      ),
-      #(
-        0,
-        bit_array.from_string(
-          "data: {\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[]}}]}\n\n",
-        ),
-      ),
-    ]
-    let _ = fake_server.send_sse_stream(socket1, first, True)
-    let assert Ok(socket2) = fake_server.accept_connection(server, 2000)
-    let assert Ok(req2) = fake_server.read_request_headers(socket2, 2000)
-    let valid =
-      string.contains(req2, "\"functionResponse\":{\"name\":\"calc\"")
-      && !string.contains(
-        req2,
-        "\"functionResponse\":{\"name\":\"calc\",\"response\":{\"result\":14},\"id\"",
-      )
-    let answer = case valid {
-      True -> [
-        #(
-          0,
-          bit_array.from_string(
-            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}]}}]}\n\ndata: {\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[]}}]}\n\n",
-          ),
-        ),
-      ]
-      False -> [
-        #(
-          0,
-          bit_array.from_string(
-            "data: {\"error\":{\"code\":400,\"message\":\"id leaked\"}}\n\n",
-          ),
-        ),
-      ]
-    }
-    let _ = fake_server.send_sse_stream(socket2, answer, True)
-    Nil
-  })
-
-  let config = loopback_config(server.port)
-  let calc = tool_fixtures.int_field_tool("calc", "x")
-  let request =
-    llm_wire.request("gemini-3.8-flash", [message.User("double 7")])
-    |> llm_wire.with_tools([calc])
-  let assert Ok(prepared) = llm_wire.prepare(config, request)
-  let assert Ok(llm_wire.NeedsTools(turn:, ..)) =
-    llm_wire.run(owned_http, prepared)
-  let assert [first_call] = turn.calls
-  first_call.id |> should.equal("call_0")
+  let assert [call] = turn.calls
   let assert Ok(next) =
     llm_wire.prepare(
       config,
       conversation_fixture.append_results(request, turn, [
-        #(first_call.id, "{\"result\":14}"),
+        #(call.id, "{\"result\":14}"),
       ]),
     )
-  let body = llm_wire.request_json(next)
+  #(turn, llm_wire.request_json(next))
+}
+
+pub fn google_tool_round_replays_the_call_and_its_id_test() {
+  let #(turn, body) =
+    tool_round(
+      "{\"functionCall\":{\"name\":\"calc\",\"args\":{\"x\":7},\"id\":\"call_gemini_7\"},\"thoughtSignature\":\"opaque-state\"}",
+    )
+  let assert [call] = turn.calls
+  call.arguments_json |> should.equal("{\"x\":7}")
+  string.contains(
+    body,
+    "\"role\":\"model\",\"parts\":[{\"functionCall\":{\"args\":{\"x\":7},\"id\":\"call_gemini_7\",\"name\":\"calc\"},\"thoughtSignature\":\"opaque-state\"}]",
+  )
+  |> should.be_true
+  string.contains(
+    body,
+    "\"role\":\"user\",\"parts\":[{\"functionResponse\":{\"name\":\"calc\",\"response\":{\"result\":14},\"id\":\"call_gemini_7\"}}]",
+  )
+  |> should.be_true
+}
+
+pub fn google_missing_provider_id_is_omitted_from_next_request_test() {
+  let #(turn, body) =
+    tool_round("{\"functionCall\":{\"name\":\"calc\",\"args\":{\"x\":7}}}")
+  let assert [call] = turn.calls
+  call.id |> should.equal("call_0")
   string.contains(
     body,
     "\"functionCall\":{\"name\":\"calc\",\"args\":{\"x\":7}}",
   )
-  |> should.equal(True)
+  |> should.be_true
   string.contains(
     body,
     "\"functionResponse\":{\"name\":\"calc\",\"response\":{\"result\":14}}",
   )
-  |> should.equal(True)
-  string.contains(body, "call_0") |> should.equal(False)
-  let assert Ok(llm_wire.Answer(text:, ..)) = llm_wire.run(owned_http, next)
-  text |> should.equal("ok")
-  fake_server.stop(server)
+  |> should.be_true
+  string.contains(body, "call_0") |> should.be_false
 }
 
 /// The arguments one Gemini event delivers for a call sent with `args`.

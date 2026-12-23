@@ -20,6 +20,7 @@ import http_test_helpers
 import json/blueprint/codec
 import llm_wire
 import llm_wire/error
+import llm_wire/internal/config
 import llm_wire/limit
 import llm_wire/message
 import llm_wire/openai
@@ -196,6 +197,85 @@ pub fn preparation_errors_are_typed_test() {
     llm_wire.prepare(
       testing.config(),
       hello() |> llm_wire.with_tools([lookup, lookup]),
+    )
+}
+
+pub fn a_tool_call_made_by_hand_has_no_provider_metadata_test() {
+  message.tool_call("call-1", "lookup", "{}")
+  |> should.equal(message.ToolCall(
+    id: "call-1",
+    name: "lookup",
+    arguments_json: "{}",
+    provider_id: None,
+    provider_state: None,
+  ))
+}
+
+/// A call id is a plain string; `prepare` refuses an empty one in history.
+pub fn an_empty_call_id_in_history_is_refused_test() {
+  let history = fn(id) {
+    llm_wire.request("m", [
+      llm_wire.user("calculate"),
+      message.Assistant(message.AssistantTurn(
+        provider: None,
+        text: "",
+        calls: [message.tool_call(id, "calc", "{}")],
+        response_id: None,
+        provider_data: None,
+      )),
+      message.ToolResult(id, "14"),
+    ])
+  }
+  llm_wire.prepare(testing.config(), history("call_123")) |> should.be_ok
+  llm_wire.prepare(testing.config(), history(""))
+  |> should.equal(Error(error.InvalidRequest(error.InvalidCallId(""))))
+}
+
+pub fn tool_names_follow_the_portable_provider_grammar_test() {
+  use #(name, expected) <- list.each([
+    #("get_weather", Ok(Nil)),
+    #("Get-Weather_v2", Ok(Nil)),
+    #(string.repeat("a", 64), Ok(Nil)),
+    #("", Error(tool.EmptyName)),
+    #(string.repeat("a", 65), Error(tool.NameTooLong(65))),
+    #("functions.lookup", Error(tool.InvalidCharacter("."))),
+    #("look up", Error(tool.InvalidCharacter(" "))),
+    #(" lookup", Error(tool.InvalidCharacter(" "))),
+    #("café", Error(tool.InvalidCharacter("é"))),
+  ])
+  tool.check_name(name) |> should.equal(expected)
+}
+
+pub fn endpoints_are_https_or_loopback_urls_test() {
+  let prepare_at = fn(endpoint) {
+    llm_wire.prepare(
+      openai.new("k") |> openai.config |> llm_wire.with_endpoint(endpoint),
+      hello(),
+    )
+  }
+  prepare_at("https://api.openai.com/v1") |> should.be_ok
+  prepare_at("http://localhost:8080") |> should.be_ok
+  let assert Error(error.InvalidSetting(error.Endpoint, _)) = prepare_at("")
+  let assert Error(error.InvalidSetting(error.Endpoint, _)) =
+    prepare_at("not-a-url")
+}
+
+pub fn default_timers_and_chunk_limit_test() {
+  config.default_timeouts()
+  |> should.equal(config.Timeouts(
+    whole_call: 600_000,
+    first_token: Some(180_000),
+    idle_gap: Some(60_000),
+  ))
+  limit.default(limit.ChunkBytes) |> should.equal(65_536)
+  let assert Error(error.InvalidSetting(
+    error.TimeoutSetting(error.WholeCall),
+    _,
+  )) =
+    llm_wire.prepare(
+      testing.config()
+        |> llm_wire.with_call_timeout(duration.milliseconds(-1)),
+      hello(),
     )
 }
 
