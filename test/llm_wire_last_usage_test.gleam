@@ -6,18 +6,26 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import http_test_helpers
 import json/blueprint/codec
+import json/blueprint/value
 import llm_wire
 import llm_wire/anthropic
+import llm_wire/classify
+import llm_wire/classify/question
 import llm_wire/error
 import llm_wire/google
 import llm_wire/internal/anthropic as anthropic_reducer
+import llm_wire/internal/config
 import llm_wire/internal/limits
+import llm_wire/internal/owner
 import llm_wire/internal/sse
+import llm_wire/internal/stream_types
+import llm_wire/limit
 import llm_wire/message
 import llm_wire/openai
 import llm_wire/provider
 import llm_wire/testing
 import llm_wire/tool
+import owner_provider_helper
 
 fn failure_in(
   config: llm_wire.Config,
@@ -298,6 +306,136 @@ pub fn anthropic_partial_usage_is_not_reported_as_an_update_test() {
   anthropic_reducer.new(limits.default())
   |> step("message_start", anthropic_start_data)
   |> step("error", anthropic_error_data)
+}
+
+const anthropic_text_events = [
+  "event: message_start\ndata: " <> anthropic_start_data <> "\n\n",
+  "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+  "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello there\"}}\n\n",
+]
+
+fn anthropic_config() -> llm_wire.Config {
+  anthropic.new("k") |> anthropic.config
+}
+
+/// However the stream breaks off, the tokens counted at its start were spent.
+pub fn an_anthropic_stream_that_breaks_off_keeps_its_usage_test() {
+  let fails = fn(config, reply) {
+    let assert Ok(prepared) = llm_wire.prepare(config, request())
+    let assert Error(failure) = http_test_helpers.run_reply(prepared, reply)
+    assert failure.usage == anthropic_usage(1)
+    failure.error
+  }
+  let events = testing.events(anthropic_text_events)
+  let assert error.Http(_) =
+    fails(anthropic_config(), testing.interrupted(events))
+  let assert error.Protocol(_) = fails(anthropic_config(), events)
+  let assert error.Protocol(_) =
+    fails(
+      anthropic_config(),
+      testing.events(
+        list.append(anthropic_text_events, [
+          "event: content_block_delta\ndata: {\n\n",
+        ]),
+      ),
+    )
+  let assert error.LimitExceeded(limit.TextBytesPerBlock, _, _) =
+    fails(
+      anthropic_config() |> llm_wire.with_limit(limit.TextBytesPerBlock, 4),
+      events,
+    )
+}
+
+// --- Usage in an event that is refused ---------------------------------------
+
+pub fn openai_usage_in_a_refused_ending_reaches_the_failure_test() {
+  let failure =
+    openai.new("k")
+    |> openai.config
+    |> failure_in([
+      "event: response.output_item.added\ndata: {\"output_index\":0,\"item\":{\"id\":\"i\",\"type\":\"message\"}}\n\n",
+      "event: response.completed\ndata: {\"response\":{\"id\":\"r\",\"status\":\"completed\",\"usage\":{\"input_tokens\":1000,\"output_tokens\":5,\"total_tokens\":1005}}}\n\n",
+    ])
+  let assert error.Protocol(_) = failure.error
+  assert failure.usage == Some(usage(1000, 5))
+}
+
+pub fn google_usage_beside_a_refused_part_reaches_the_failure_test() {
+  let failure =
+    google_failure([
+      "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hi\",\"thoughtSignature\":7}]}}],\"usageMetadata\":{\"promptTokenCount\":1000,\"candidatesTokenCount\":2,\"totalTokenCount\":1002}}\n\n",
+    ])
+  let assert error.Protocol(_) = failure.error
+  assert failure.usage == Some(usage(1000, 2))
+}
+
+/// The update itself is what overflows the queue, because nobody read.
+pub fn usage_in_an_update_the_full_queue_refuses_is_kept_test() {
+  let assert Ok(stream) =
+    owner_provider_helper.start_anthropic_stream_with_tools(
+      limits.default() |> limits.set(limit.QueueCount, 1),
+      config.default_timeouts(),
+      owner.TransportPort(fn() { Nil }, fn() { Nil }, fn() { Nil }),
+      [],
+    )
+  list.each(anthropic_text_events, fn(event) {
+    owner.feed_chunk(stream, <<event:utf8>>)
+  })
+  owner.feed_chunk(stream, <<
+    "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{},\"usage\":{\"output_tokens\":50}}\n\n":utf8,
+  >>)
+  let assert Ok(stream_types.NextProgress(_)) = owner.next(stream, Some(1000))
+  let assert Ok(stream_types.StreamTerminal(outcome, reported)) =
+    owner.next(stream, Some(1000))
+  let assert stream_types.StreamFailed(error.LimitExceeded(..), _) = outcome
+  assert reported == anthropic_usage(50)
+}
+
+/// The caller stops waiting; the counts so far come with the timeout.
+pub fn a_timeout_keeps_the_usage_reported_so_far_test() {
+  let assert Ok(stream) =
+    owner_provider_helper.start_anthropic_stream_with_tools(
+      limits.default(),
+      config.Timeouts(whole_call: 200, first_token: None, idle_gap: None),
+      owner.TransportPort(fn() { Nil }, fn() { Nil }, fn() { Nil }),
+      [],
+    )
+  let assert [start, ..] = anthropic_text_events
+  owner.feed_chunk(stream, <<start:utf8>>)
+  let assert Ok(stream_types.StreamTerminal(outcome, reported)) =
+    owner.next(stream, Some(2000))
+  let assert stream_types.StreamFailed(
+    error.DeadlineExceeded(error.WholeCall),
+    _,
+  ) = outcome
+  assert reported == anthropic_usage(1)
+}
+
+// --- Classification ----------------------------------------------------------
+
+/// The reply arrived and was counted; its answers fit no question.
+pub fn a_classification_with_unusable_answers_keeps_its_usage_test() {
+  let assert Ok(call) =
+    classify.prepare(
+      classify.typesafe(),
+      classify.config(fn() { "k" }),
+      classify.request(
+        "m",
+        value.String("s"),
+        question.ask("c", question.noul(value.String("q"), None)),
+      ),
+    )
+  use client <- http_test_helpers.with_script([
+    testing.classification_exchange(
+      call,
+      testing.classification_response(
+        "{\"model\":\"m\",\"answers\":{\"other\":{\"type\":\"noul\",\"noul\":0.9}},\"usage\":{\"input_tokens\":12,\"output_tokens\":8}}",
+      ),
+    ),
+  ])
+  let assert Error(failure) = classify.run(client, call)
+  let assert error.Protocol(_) = failure.error
+  assert failure.usage == Some(usage(12, 8))
 }
 
 // --- Google ------------------------------------------------------------------
