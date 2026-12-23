@@ -1,5 +1,6 @@
 import gleam/bit_array
 import gleam/erlang/atom
+import gleam/int
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/string
@@ -166,6 +167,45 @@ pub fn long_line_in_small_chunks_is_scanned_in_linear_time_test() {
     sse.ServerSentEvent(event: None, data: payload, id: None, retry: None),
   ])
   { elapsed < 1000 } |> should.be_true
+}
+
+@external(erlang, "llm_wire_measure_ffi", "reductions")
+fn reductions(run: fn() -> a) -> Int
+
+fn long_line_work(bytes: Int) -> Int {
+  let chunk = bit_array.from_string(string.repeat("x", 100))
+  let limits =
+    limits.default()
+    |> limits.set(limit.LineBytes, 4_194_304)
+    |> limits.set(limit.EventBytes, 4_194_304)
+  let assert Ok(#(framer, [])) = sse.feed(sse.new(limits), <<"data: ":utf8>>)
+  let chunks = list.repeat(chunk, bytes / 100)
+  use <- reductions
+  let framer =
+    list.fold(chunks, framer, fn(framer, chunk) {
+      let assert Ok(#(framer, [])) = sse.feed(framer, chunk)
+      framer
+    })
+  let assert Ok(#(_, [event])) = sse.feed(framer, <<"\n\n":utf8>>)
+  assert string.code_unit_size(event.data) == bytes
+}
+
+// Four times the bytes cost about four times the work. Copying or scanning
+// the line so far once for each chunk costs up to sixteen times.
+pub fn a_long_line_costs_work_linear_in_its_size_test() {
+  let small = long_line_work(500_000)
+  let large = long_line_work(2_000_000)
+  assert large * 2 < small * 11
+    as { int.to_string(small) <> " then " <> int.to_string(large) }
+}
+
+pub fn an_empty_chunk_after_a_split_carriage_return_changes_nothing_test() {
+  let framer = sse.new(limits.default())
+  let assert Ok(#(framer, [])) = sse.feed(framer, <<"data: one\r":utf8>>)
+  let assert Ok(#(framer, [])) = sse.feed(framer, <<>>)
+  let assert Ok(#(framer, [])) = sse.feed(framer, <<"data: two":utf8>>)
+  let assert Ok(#(_, [event])) = sse.feed(framer, <<"\r\r\n":utf8>>)
+  event.data |> should.equal("one\ntwo")
 }
 
 pub fn feed_partial_keeps_events_before_invalid_utf8_test() {
