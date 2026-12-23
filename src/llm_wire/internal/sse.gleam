@@ -19,7 +19,13 @@ pub type ServerSentEvent {
 pub opaque type Framer {
   Framer(
     limits: limits.Limits,
-    buffer: BitArray,
+    /// The line that has not ended yet. `feed_partial` adds each chunk to it
+    /// and searches only the chunk. A search of `pending` itself would make the
+    /// VM copy all of it for the next chunk instead of extending it in place,
+    /// and a long line would cost quadratic time.
+    pending: BitArray,
+    /// Whether `pending` ends in a CR that the next byte may make a CRLF.
+    pending_cr: Bool,
     event_type: Option(String),
     data_lines: List(String),
     event_id: Option(String),
@@ -31,7 +37,8 @@ pub opaque type Framer {
 pub fn new(limits: limits.Limits) -> Framer {
   Framer(
     limits: limits,
-    buffer: <<>>,
+    pending: <<>>,
+    pending_cr: False,
     event_type: None,
     data_lines: [],
     event_id: None,
@@ -68,11 +75,10 @@ pub fn feed_partial(
       )),
     )
     False -> {
-      let buf_len = bit_array.byte_size(framer.buffer)
-      let pending_line_len = case find_first_terminator_offset(chunk, 0) {
-        Some(offset) -> buf_len + offset
-        None -> buf_len + chunk_size
-      }
+      let terminator = find_first_terminator_offset(chunk, 0)
+      let pending_bytes = bit_array.byte_size(framer.pending)
+      let pending_line_len =
+        pending_bytes + option.unwrap(terminator, chunk_size)
       case pending_line_len > framer.limits.line_bytes_limit {
         True -> #(
           [],
@@ -83,11 +89,14 @@ pub fn feed_partial(
           )),
         )
         False -> {
-          // The buffer holds no line terminator except possibly a trailing
-          // CR, so scanning resumes at its last byte. Rescanning the whole
-          // buffer on every chunk would make a long line cost quadratic time.
-          let combined = bit_array.append(framer.buffer, chunk)
-          parse_lines(framer, combined, [], 0, int.max(buf_len - 1, 0))
+          let joined = <<framer.pending:bits, chunk:bits>>
+          case terminator, framer.pending_cr {
+            None, False -> #([], Ok(Framer(..framer, pending: joined)))
+            // Everything before the last pending byte is known to hold no
+            // terminator.
+            _, _ ->
+              parse_lines(framer, joined, [], 0, int.max(pending_bytes - 1, 0))
+          }
         }
       }
     }
@@ -105,7 +114,7 @@ fn find_first_terminator_offset(chunk: BitArray, offset: Int) -> Option(Int) {
 }
 
 pub fn finish(framer: Framer) -> Result(List(ServerSentEvent), error.Error) {
-  case bit_array.byte_size(framer.buffer) > 0 {
+  case bit_array.byte_size(framer.pending) > 0 {
     True -> Error(error.Protocol("Incomplete SSE frame at EOF"))
     False ->
       case framer.data_lines {
@@ -123,6 +132,10 @@ fn pending_event(framer: Framer) -> ServerSentEvent {
     id: framer.event_id,
     retry: framer.retry_ms,
   )
+}
+
+fn ends_in_carriage_return(bytes: BitArray) -> Bool {
+  bit_array.slice(bytes, bit_array.byte_size(bytes), -1) == Ok(<<13>>)
 }
 
 fn parse_lines(
@@ -145,7 +158,13 @@ fn parse_lines(
           ))
         False -> #(
           list.reverse(emitted),
-          Ok(Framer(..framer, buffer: remaining)),
+          Ok(
+            Framer(
+              ..framer,
+              pending: remaining,
+              pending_cr: ends_in_carriage_return(remaining),
+            ),
+          ),
         )
       }
     }
