@@ -40,6 +40,7 @@
 //// call's arguments into your value.
 
 import gleam/json
+import gleam/list
 import gleam/result
 import json/blueprint/codec
 import json/blueprint/contract
@@ -152,9 +153,9 @@ pub fn from_json_schema(
   )
   let document = case document {
     value.Object(members) ->
-      case has_member(members, "$schema") {
-        True -> document
-        False ->
+      case list.key_find(members, "$schema") {
+        Ok(_) -> document
+        Error(Nil) ->
           value.Object([
             #(
               "$schema",
@@ -172,13 +173,6 @@ pub fn from_json_schema(
     }),
   )
   from_contract(name, description, input)
-}
-
-fn has_member(members: List(#(String, value.Value)), key: String) -> Bool {
-  case members {
-    [] -> False
-    [#(found, _), ..rest] -> found == key || has_member(rest, key)
-  }
 }
 
 pub fn name(tool: Tool) -> String {

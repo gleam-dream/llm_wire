@@ -275,16 +275,13 @@ fn encode(settings: Settings, input: Audio) -> json.Json {
     #("model", json.string(settings.model)),
     #(
       "input",
-      json.array(
-        [
-          json.object([
-            #("type", json.string("audio")),
-            #("data", json.string(bit_array.base64_encode(input.bytes, True))),
-            #("mime_type", json.string(input.mime)),
-          ]),
-        ],
-        fn(value) { value },
-      ),
+      json.preprocessed_array([
+        json.object([
+          #("type", json.string("audio")),
+          #("data", json.string(bit_array.base64_encode(input.bytes, True))),
+          #("mime_type", json.string(input.mime)),
+        ]),
+      ]),
     ),
     #(
       "generation_config",
