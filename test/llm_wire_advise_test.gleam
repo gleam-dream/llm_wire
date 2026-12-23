@@ -4,6 +4,7 @@
 
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/string
 import gleam/time/duration
 import gleam/time/timestamp
 import gleeunit/should
@@ -592,4 +593,36 @@ pub fn quota_details_are_read_only_from_google_test() {
     error.Status(429, Some("RESOURCE_EXHAUSTED"), None, body, None),
   )).prospect
   |> should.equal(llm_wire.MayHelp)
+}
+
+const cut_quota =
+  "{\"error\": {\"message\": \"Quota \\u00e9 🚀\", \"n\": -1.5e3, \"param\": null, \"code\": \"insufficient_quota\"}}"
+
+/// Wherever a 429's JSON is cut, its code cannot be read, so the advice does
+/// not claim that a retry may help.
+pub fn a_429_cut_anywhere_is_unknown_test() {
+  let characters = string.to_graphemes(cut_quota)
+  list.take(characters, list.length(characters) - 1)
+  |> list.scan("", string.append)
+  |> list.each(fn(body) {
+    let cut = error.Status(429, None, None, body, None)
+    list.each([message.OpenAI, message.Anthropic, message.Google], fn(provider) {
+      assert prospect(provider, cut) == llm_wire.Unknown as body
+    })
+    // The code of a custom provider is never judged, cut or whole.
+    assert prospect(message.Custom("c"), cut) == llm_wire.MayHelp
+    // Only a 429 can be either.
+    assert prospect(message.OpenAI, error.Status(503, None, None, body, None))
+      == llm_wire.MayHelp
+  })
+}
+
+pub fn a_429_without_a_cut_object_may_help_test() {
+  list.each(
+    ["", "{}", "{\"error\": {}}", "<html>", "slow down", "[1"],
+    fn(body) {
+      let whole = error.Status(429, None, None, body, None)
+      assert prospect(message.OpenAI, whole) == llm_wire.MayHelp as body
+    },
+  )
 }

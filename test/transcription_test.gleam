@@ -373,6 +373,21 @@ pub fn invalid_utf8_and_excessive_json_depth_never_become_text_test() -> Nil {
   http_gun.stop(client)
 }
 
+pub fn an_error_reply_cut_short_keeps_its_status_and_wait_test() -> Nil {
+  let refused =
+    response.new(429)
+    |> response.set_header("retry-after", "9")
+    |> response.set_body([<<"{">>])
+  let ending =
+    testing.Aborted(error.new(error.DeadlineExceeded, error.MaybeSent))
+  let client = playback_client([testing.Respond(refused, ending)])
+  let assert Error(failure) = run(client)
+  assert failure.error
+    == wire_error.Status(429, None, None, "", Some(duration.seconds(9)))
+  assert failure.sent == llm_wire.MaybeSent
+  http_gun.stop(client)
+}
+
 /// A client that truncates bodies returns the reply as a success. An error
 /// status says what to do next, so it wins over a body that is too long.
 pub fn a_truncated_error_reply_keeps_its_status_and_wait_test() -> Nil {
