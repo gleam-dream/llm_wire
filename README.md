@@ -1,13 +1,8 @@
 # LLM Wire
 
-> **LLM Wire 0.5.1 fixes Anthropic tool rounds after earlier content changed.** A tool turn's thinking is left out when the content before it changed, which Anthropic otherwise refuses with 400. It has no breaking changes; see the [changelog](https://github.com/gleam-dream/llm_wire/blob/main/CHANGELOG.md).
+> **LLM Wire 0.7.0 lets a tool answer with images and files.** Build the result with `llm_wire.tool_result_parts`. Code that matches `message.Message` without a `_` arm needs an arm for `ToolResultParts`.
 >
-> **0.5.0 was a breaking release.** Read the [migration guide](https://github.com/gleam-dream/llm_wire/blob/main/docs/MIGRATION.md) before you upgrade from 0.4.
->
-> - A request can carry prompt-cache breakpoints (`llm_wire.with_cache_breakpoints`), each a five-minute or one-hour `cache.CacheBreakpoint`. Anthropic marks them with `cache_control`; OpenAI and Google leave them out, and their requests are unchanged.
-> - `provider.Request` gains `cache_breakpoints`, so a custom adapter that builds or fully matches it must add the field.
-> - `error.RequestProblem` gains `InvalidCacheBreakpoint`, which preparation returns for an invalid list on every provider.
-> - The `http_gun >= 0.4.0 and < 0.5.0`, `sinal >= 0.2.0 and < 0.4.0` and `json_blueprint >= 3.0.0 and < 4.0.0` ranges are unchanged.
+> **0.6.0 requires JSON Blueprint 4.** Read the [migration guide](https://github.com/gleam-dream/llm_wire/blob/main/docs/MIGRATION.md) before you upgrade from 0.5. The [changelog](https://github.com/gleam-dream/llm_wire/blob/main/CHANGELOG.md) lists every release and the changes on `main` that are not released yet, such as two fixes to the token usage a call reports.
 
 [![CI](https://github.com/gleam-dream/llm_wire/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/gleam-dream/llm_wire/actions/workflows/ci.yml)
 [![llm_wire on Hex](https://img.shields.io/hexpm/v/llm_wire?label=Hex%3A%20llm_wire)](https://hex.pm/packages/llm_wire)

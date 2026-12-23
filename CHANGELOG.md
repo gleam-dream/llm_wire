@@ -12,7 +12,7 @@ Release notes begin with the first published version ([ADR 0016](docs/adr/0016-r
 
 ## 0.7.0
 
-This release lets a tool answer with images and files. It breaks only code that matches `message.Message` without a `_` arm.
+This release lets a tool answer with images and files. It breaks only code that matches `message.Message` without a `_` arm. The [migration guide](https://github.com/gleam-dream/llm_wire/blob/main/docs/MIGRATION.md) shows what to change.
 
 ### Breaking
 
