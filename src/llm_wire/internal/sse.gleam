@@ -110,18 +110,19 @@ pub fn finish(framer: Framer) -> Result(List(ServerSentEvent), error.Error) {
     False ->
       case framer.data_lines {
         [] -> Ok([])
-        _ -> {
-          let event =
-            ServerSentEvent(
-              event: framer.event_type,
-              data: string.join(list.reverse(framer.data_lines), "\n"),
-              id: framer.event_id,
-              retry: framer.retry_ms,
-            )
-          Ok([event])
-        }
+        _ -> Ok([pending_event(framer)])
       }
   }
+}
+
+/// The event the lines read so far make up.
+fn pending_event(framer: Framer) -> ServerSentEvent {
+  ServerSentEvent(
+    event: framer.event_type,
+    data: string.join(list.reverse(framer.data_lines), "\n"),
+    id: framer.event_id,
+    retry: framer.retry_ms,
+  )
 }
 
 fn parse_lines(
@@ -228,39 +229,10 @@ fn process_line(
   line: String,
 ) -> Result(#(Framer, Option(ServerSentEvent)), error.Error) {
   case line {
-    "" -> {
-      case framer.data_lines {
-        [] ->
-          case framer.event_type, framer.event_id {
-            None, None -> Ok(#(framer, None))
-            _, _ -> {
-              let event =
-                ServerSentEvent(
-                  event: framer.event_type,
-                  data: "",
-                  id: framer.event_id,
-                  retry: framer.retry_ms,
-                )
-              let reset_framer =
-                Framer(
-                  ..framer,
-                  event_type: None,
-                  data_lines: [],
-                  event_id: None,
-                  retry_ms: None,
-                  accumulated_event_bytes: 0,
-                )
-              Ok(#(reset_framer, Some(event)))
-            }
-          }
-        _ -> {
-          let event =
-            ServerSentEvent(
-              event: framer.event_type,
-              data: string.join(list.reverse(framer.data_lines), "\n"),
-              id: framer.event_id,
-              retry: framer.retry_ms,
-            )
+    "" ->
+      case framer.data_lines, framer.event_type, framer.event_id {
+        [], None, None -> Ok(#(framer, None))
+        _, _, _ -> {
           let reset_framer =
             Framer(
               ..framer,
@@ -270,10 +242,9 @@ fn process_line(
               retry_ms: None,
               accumulated_event_bytes: 0,
             )
-          Ok(#(reset_framer, Some(event)))
+          Ok(#(reset_framer, Some(pending_event(framer))))
         }
       }
-    }
 
     ":" <> _ -> Ok(#(framer, None))
 
