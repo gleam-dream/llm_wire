@@ -14,4 +14,3 @@
 
 - [177ad50](https://github.com/gleam-dream/llm_wire/commit/177ad5062b3d53e4653e95f90452ff527fe3fdf2) implements the generation facade; [e809711](https://github.com/gleam-dream/llm_wire/commit/e8097115948c3b9cdde580067c9d2c491d641cbd) and [2c32d5e](https://github.com/gleam-dream/llm_wire/commit/2c32d5eb9325d8689cadce5075a615c350708254) establish retry delay meaning.
 - The originating [release review](https://github.com/gleam-dream/oversight/blob/3baff7030a96d5b6cf78b2335c16d8c203727da5/docs/release-api/llm_wire.md) records the duplicate families, timeout composition and long SSE line defects. Current facade, timers, advise, long-line, secret-redaction and external consumers are retained executable evidence.
-- This record consolidates unreleased facade/round migration rationale; historical test counts are not fresh validation results.

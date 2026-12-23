@@ -1,9 +1,5 @@
 # Public LLM Wire consumer
 
-[![CI](https://github.com/gleam-dream/llm_wire/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/gleam-dream/llm_wire/actions/workflows/ci.yml)
-[![llm_wire on Hex](https://img.shields.io/hexpm/v/llm_wire?label=Hex%3A%20llm_wire)](https://hex.pm/packages/llm_wire)
-[![Gleam](https://img.shields.io/badge/Gleam-FFAFF3?logo=gleam&logoColor=000000)](https://gleam.run/)
-
 A separate package using only public imports from the parent `llm_wire` checkout,
 with HTTP Gun, Blueprint and Sinal pinned in its manifest. Its offline flows use
 scripted HTTP Gun playback and run in the full gate. The standalone

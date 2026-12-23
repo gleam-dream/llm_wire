@@ -2,8 +2,6 @@
 
 <a id="adr-0022"></a>
 
-> Note (2026-11-28): the statement below that the package was unpublished was wrong when written; versions up to 0.2.1 were already on Hex. The break shipped in 0.3.0 with a migration guide (`docs/MIGRATION.md`). The decision is unaffected.
-
 ## Decision and alternatives
 
 - Providers add stop reasons without notice. A built-in reducer used to fail the call with `error.Provider(code: reason)` for any stop reason it did not know. The provider had finished a normal response and the tokens were spent, but the text was discarded, and `advise` gave no prospect, so a retry loop could pay for the same failure again. Anthropic's `stop_sequence` (fixed separately) and `model_context_window_exceeded`, and Gemini's `CONTINUATION` and `ESCALATION`, all reached callers this way.
@@ -14,7 +12,7 @@
 - Rejected: keeping the failure and adding the partial text to `Failure`. A failure with a complete answer inside it still reads as a failure to every retry policy, and the compiler would not ask callers to decide.
 - The same owner asked for one consistent way to represent what a provider sends that this version does not model. The rule: such a value is named by the provider's own string and is never fatal on its own. Where it decides the outcome, as a stop reason does, it is a variant of `Outcome`, `UnrecognizedStop`, so the compiler makes the caller decide. Where it does not, as an event or a block, delta or item type inside a known event does, it is skipped and reported as progress, `message.UnrecognizedEvent(provider, name)`, because the outcome is still decided by what the library does interpret. `UnrecognizedEvent` replaces `ProviderExtension`, which carried the same data under a name that implied an extension point the library does not offer; the rename gives both cases one term.
 - Rejected: carrying skipped blocks on the outcome as well, so that `run` callers see them. A skipped block does not change what the outcome means, and the outcome types would grow a field that every caller must handle for a rare event. A caller that needs to see skips reads the stream.
-- The observation outcome set gains `UnrecognizedStop` (`"unrecognized_stop"`) for the same reason. Both public types are closed, so the change breaks exhaustive matches; the package is unpublished and the owner prefers the break.
+- The observation outcome set gains `UnrecognizedStop` (`"unrecognized_stop"`) for the same reason. Both public types are closed, so the change breaks exhaustive matches, which the owner accepted.
 
 ## Evidence and limits
 

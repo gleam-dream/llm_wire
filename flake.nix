@@ -26,7 +26,6 @@
           projectRootFile = "flake.nix";
           settings.global.excludes = [
             "**/*.pdf"
-            ".render/**"
             "**/.render/**"
             "build/**"
             "test/fixtures/**"
