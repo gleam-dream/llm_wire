@@ -26,7 +26,7 @@
 //// (`name`, `description`, `schema`) and the structured-output format
 //// (`name`, `schema`), and returns `encoded(path, body)`, where `path` is
 //// appended to the endpoint. A reducer turns each server-sent `Event`
-//// (`event`, `data`, `id`, `retry`) into `message.Progress` values, and
+//// (`event`, `data`) into `message.Progress` values, and
 //// ends with a `Terminal` built by `text`, `tool_calls`, `output_limited`,
 //// `refused`, `unrecognized_stop` or `failed`.
 ////
