@@ -471,10 +471,10 @@ pub fn google_missing_provider_id_is_omitted_from_next_request_test() {
 }
 
 /// Preparing a request that replays one signed Gemini call: `arguments` is
-/// the text the turn stores, `raw` the text its raw part holds.
+/// the text the turn stores, `part` its raw part.
 fn replay(
   arguments arguments: String,
-  raw raw: String,
+  part part: String,
 ) -> Result(String, error.PrepareError) {
   llm_wire.request("gemini-3.8-flash", [
     message.User("double it"),
@@ -491,7 +491,7 @@ fn replay(
         ),
       ],
       response_id: None,
-      provider_data: Some(encode_parts([signed_part(raw)])),
+      provider_data: Some(encode_parts([part])),
     )),
     message.ToolResult("call_1", "14"),
   ])
@@ -517,7 +517,7 @@ pub fn google_turn_replays_whatever_way_its_arguments_are_written_test() {
     "{\"x\":123456789012345678901234567890}", "{\"x\":\"\\u00e9\\/\"}",
     "{\"args\":{\"functionCall\":[null,true,{}]}}", "{}", "{ }",
   ])
-  let assert Ok(body) = replay(arguments:, raw: arguments)
+  let assert Ok(body) = replay(arguments:, part: signed_part(arguments))
   // The signed part goes back unchanged.
   assert string.contains(body, signed_part(arguments))
 }
@@ -538,8 +538,55 @@ pub fn google_turn_replays_when_its_two_copies_are_written_differently_test() {
     #("{\"a\":2,\"b\":100}", "{ \"b\": 1e2, \"a\": 2 }"),
     #(many(indices), many(list.reverse(indices))),
   ])
-  let assert Ok(body) = replay(arguments:, raw:)
+  let assert Ok(body) = replay(arguments:, part: signed_part(raw))
   assert string.contains(body, signed_part(raw))
+}
+
+pub fn google_turn_with_another_call_than_its_raw_part_is_refused_test() {
+  let arguments = "{\"x\":1}"
+  use #(ours, other) <- list.each([
+    #("calc", "delete"),
+    #("call_1", "call_2"),
+    #("opaque", "changed"),
+  ])
+  let part = signed_part(arguments) |> string.replace(each: ours, with: other)
+  let assert Error(error.InvalidRequest(error.InvalidProviderData(_))) =
+    replay(arguments:, part:)
+}
+
+/// What the reducer stores for a call without usual arguments replays.
+pub fn google_turn_replays_a_call_with_no_or_null_arguments_test() {
+  use args <- list.each(["", "\"args\":null,", "\"args\":{},", "\"args\":[1],"])
+  let part =
+    "{\"functionCall\":{"
+    <> args
+    <> "\"id\":\"call_1\",\"name\":\"calc\"},\"thoughtSignature\":\"opaque\"}"
+  let assert Ok(#(reducer, _)) =
+    google.step(
+      google.new(limits.default()),
+      event(
+        "{\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":["
+        <> part
+        <> "]}}]}",
+      ),
+    )
+  let assert Some(adapter.ToolCalls(calls: [call], ..)) =
+    google.terminal(reducer)
+  let turn =
+    message.AssistantTurn(
+      provider: Some(message.Google),
+      text: "",
+      calls: [call],
+      response_id: None,
+      provider_data: Some(encode_parts([part])),
+    )
+  let assert Ok(_) =
+    llm_wire.request("gemini-3.8-flash", [
+      message.User("double it"),
+      message.Assistant(turn),
+      message.ToolResult("call_1", "14"),
+    ])
+    |> llm_wire.prepare(google_options.new("k") |> google_options.config, _)
 }
 
 pub fn google_turn_with_other_arguments_than_its_raw_part_is_refused_test() {
@@ -553,7 +600,7 @@ pub fn google_turn_with_other_arguments_than_its_raw_part_is_refused_test() {
     #("{\"x\":9007199254740992.0}", "{\"x\":9007199254740993.0}"),
   ])
   let assert Error(error.InvalidRequest(error.InvalidProviderData(_))) =
-    replay(arguments:, raw:)
+    replay(arguments:, part: signed_part(raw))
 }
 
 pub fn google_gemini_thought_signature_is_preserved_in_assistant_data_test() {
