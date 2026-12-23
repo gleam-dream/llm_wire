@@ -16,7 +16,6 @@ Release notes begin with the first published version ([ADR 0016](docs/adr/0016-r
   - A Gemini reply that repeats a name inside one JSON object now fails with `error.Protocol`. One of the two values was dropped before, with no error. Google's own service is not known to send such a reply.
   - A call with `1e400` was sent back to Gemini or Anthropic as `{"unparsed_arguments": ...}` and now goes back as it was. Arguments that repeat a name, which no tool accepts, are sent back in that form now.
   - 0.7.0 refuses to replay a stored turn when it would write one of its numbers differently, such as `1e60` or a number with more digits than a float holds. This matters only if you go back to 0.7.0.
-
 - **An error reply that breaks off keeps its status and its wait.** When a deadline, a dropped connection or a size limit cut the body of an error reply, the error was `DeadlineExceeded`, `Http` or `LimitExceeded`. It is now `error.Status`, with the `Retry-After` and the part of the body that arrived, in every call type ([ADR 0036](docs/adr/0036-report-an-error-reply-from-its-head.md)).
   - **What it costs:** for a 429 whose JSON body was cut, `llm_wire.advise` answers `Unknown`, because the lost part may say that a quota is used up. It answered `MayHelp` after a deadline or a dropped connection. A caller who retries only on `MayHelp` stops retrying there. The wait is in the advice.
   - The error no longer says what cut the body. `error.kind` and `error.name` change with it, in logs and stored records too.
