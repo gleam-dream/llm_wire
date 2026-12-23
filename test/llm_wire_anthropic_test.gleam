@@ -18,7 +18,7 @@ pub fn anthropic_text_stream_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(reducer, p1)) = anthropic.step(reducer, ev1)
+  let assert Ok(#(reducer, p1)) = anthropic.step(reducer, ev1).next
   p1 |> should.equal([])
 
   // content_block_start (text, index 0)
@@ -29,7 +29,7 @@ pub fn anthropic_text_stream_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(reducer, p2)) = anthropic.step(reducer, ev2)
+  let assert Ok(#(reducer, p2)) = anthropic.step(reducer, ev2).next
   p2 |> should.equal([])
 
   // content_block_delta (text)
@@ -40,7 +40,7 @@ pub fn anthropic_text_stream_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(reducer, p3)) = anthropic.step(reducer, ev3)
+  let assert Ok(#(reducer, p3)) = anthropic.step(reducer, ev3).next
   p3
   |> should.equal([message.TextDelta(block_id: "0", text: "Hello ")])
 
@@ -52,7 +52,7 @@ pub fn anthropic_text_stream_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(reducer, p_ping)) = anthropic.step(reducer, ev_ping)
+  let assert Ok(#(reducer, p_ping)) = anthropic.step(reducer, ev_ping).next
   p_ping |> should.equal([])
 
   // content_block_delta (second text)
@@ -63,7 +63,7 @@ pub fn anthropic_text_stream_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(reducer, p4)) = anthropic.step(reducer, ev4)
+  let assert Ok(#(reducer, p4)) = anthropic.step(reducer, ev4).next
   p4
   |> should.equal([message.TextDelta(block_id: "0", text: "Claude!")])
 
@@ -75,7 +75,7 @@ pub fn anthropic_text_stream_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(reducer, p5)) = anthropic.step(reducer, ev5)
+  let assert Ok(#(reducer, p5)) = anthropic.step(reducer, ev5).next
   p5 |> should.equal([])
 
   // message_delta (cumulative usage + stop_reason)
@@ -86,7 +86,7 @@ pub fn anthropic_text_stream_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(reducer, p6)) = anthropic.step(reducer, ev6)
+  let assert Ok(#(reducer, p6)) = anthropic.step(reducer, ev6).next
   p6
   |> should.equal([
     message.UsageUpdate(message.Usage(
@@ -107,7 +107,7 @@ pub fn anthropic_text_stream_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(reducer, p7)) = anthropic.step(reducer, ev7)
+  let assert Ok(#(reducer, p7)) = anthropic.step(reducer, ev7).next
   p7 |> should.equal([])
 
   anthropic.terminal(reducer)
@@ -138,7 +138,7 @@ pub fn anthropic_tool_use_stream_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(reducer, _)) = anthropic.step(reducer, ev1)
+  let assert Ok(#(reducer, _)) = anthropic.step(reducer, ev1).next
 
   // content_block_start index 0: tool_use
   let ev2 =
@@ -148,7 +148,7 @@ pub fn anthropic_tool_use_stream_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(reducer, _)) = anthropic.step(reducer, ev2)
+  let assert Ok(#(reducer, _)) = anthropic.step(reducer, ev2).next
 
   // content_block_delta index 0: input_json_delta fragment 1
   let ev3 =
@@ -158,7 +158,7 @@ pub fn anthropic_tool_use_stream_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(reducer, p3)) = anthropic.step(reducer, ev3)
+  let assert Ok(#(reducer, p3)) = anthropic.step(reducer, ev3).next
   // Argument text is progress; executable calls stay private until terminal.
   p3
   |> should.equal([message.ToolArgumentsDelta("toolu_123", "{\"symbol\": ")])
@@ -171,7 +171,7 @@ pub fn anthropic_tool_use_stream_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(reducer, p4)) = anthropic.step(reducer, ev4)
+  let assert Ok(#(reducer, p4)) = anthropic.step(reducer, ev4).next
   p4
   |> should.equal([message.ToolArgumentsDelta("toolu_123", "\"AAPL\"}")])
 
@@ -183,7 +183,7 @@ pub fn anthropic_tool_use_stream_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(reducer, p5)) = anthropic.step(reducer, ev5)
+  let assert Ok(#(reducer, p5)) = anthropic.step(reducer, ev5).next
   let expected_call_id = "toolu_123"
   let expected_tool_name = "get_stock_price"
   p5 |> should.equal([])
@@ -196,7 +196,7 @@ pub fn anthropic_tool_use_stream_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(reducer, _)) = anthropic.step(reducer, ev6)
+  let assert Ok(#(reducer, _)) = anthropic.step(reducer, ev6).next
 
   // message_stop
   let ev7 =
@@ -206,7 +206,7 @@ pub fn anthropic_tool_use_stream_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(reducer, _)) = anthropic.step(reducer, ev7)
+  let assert Ok(#(reducer, _)) = anthropic.step(reducer, ev7).next
 
   let assert Some(adapter.ToolCalls(
     calls:,
@@ -249,7 +249,7 @@ pub fn anthropic_server_tool_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(reducer, _)) = anthropic.step(reducer, ev1)
+  let assert Ok(#(reducer, _)) = anthropic.step(reducer, ev1).next
 
   let ev2 =
     sse.ServerSentEvent(
@@ -258,7 +258,7 @@ pub fn anthropic_server_tool_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(reducer, _)) = anthropic.step(reducer, ev2)
+  let assert Ok(#(reducer, _)) = anthropic.step(reducer, ev2).next
 
   let ev3 =
     sse.ServerSentEvent(
@@ -267,7 +267,7 @@ pub fn anthropic_server_tool_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(_reducer, progress)) = anthropic.step(reducer, ev3)
+  let assert Ok(#(_reducer, progress)) = anthropic.step(reducer, ev3).next
   // A server tool must not be emitted as an application tool call.
   progress |> should.equal([])
 }
@@ -281,7 +281,7 @@ pub fn anthropic_incomplete_block_at_stop_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(reducer, _)) = anthropic.step(reducer, ev1)
+  let assert Ok(#(reducer, _)) = anthropic.step(reducer, ev1).next
 
   // Send message_stop without closing block 0
   let ev2 =
@@ -291,7 +291,7 @@ pub fn anthropic_incomplete_block_at_stop_test() {
       id: None,
       retry: None,
     )
-  anthropic.step(reducer, ev2)
+  anthropic.step(reducer, ev2).next
   |> should.be_error
 }
 
@@ -304,7 +304,7 @@ pub fn anthropic_max_tokens_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(reducer, _)) = anthropic.step(reducer, ev1)
+  let assert Ok(#(reducer, _)) = anthropic.step(reducer, ev1).next
 
   let ev2 =
     sse.ServerSentEvent(
@@ -313,7 +313,7 @@ pub fn anthropic_max_tokens_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(reducer, _)) = anthropic.step(reducer, ev2)
+  let assert Ok(#(reducer, _)) = anthropic.step(reducer, ev2).next
 
   let ev3 =
     sse.ServerSentEvent(
@@ -322,7 +322,7 @@ pub fn anthropic_max_tokens_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(reducer, _)) = anthropic.step(reducer, ev3)
+  let assert Ok(#(reducer, _)) = anthropic.step(reducer, ev3).next
 
   let ev4 =
     sse.ServerSentEvent(
@@ -331,7 +331,7 @@ pub fn anthropic_max_tokens_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(reducer, _)) = anthropic.step(reducer, ev4)
+  let assert Ok(#(reducer, _)) = anthropic.step(reducer, ev4).next
 
   let ev5 =
     sse.ServerSentEvent(
@@ -340,7 +340,7 @@ pub fn anthropic_max_tokens_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(reducer, _)) = anthropic.step(reducer, ev5)
+  let assert Ok(#(reducer, _)) = anthropic.step(reducer, ev5).next
 
   let assert Some(adapter.OutputLimited(
     partial_text: "Cut off...",
@@ -359,7 +359,7 @@ pub fn anthropic_cumulative_usage_replacement_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(reducer, _)) = anthropic.step(reducer, ev1)
+  let assert Ok(#(reducer, _)) = anthropic.step(reducer, ev1).next
 
   // delta 1: output_tokens: 10
   let ev2 =
@@ -369,7 +369,7 @@ pub fn anthropic_cumulative_usage_replacement_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(reducer, p2)) = anthropic.step(reducer, ev2)
+  let assert Ok(#(reducer, p2)) = anthropic.step(reducer, ev2).next
   p2
   |> should.equal([
     message.UsageUpdate(message.Usage(
@@ -390,7 +390,7 @@ pub fn anthropic_cumulative_usage_replacement_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(_reducer, p3)) = anthropic.step(reducer, ev3)
+  let assert Ok(#(_reducer, p3)) = anthropic.step(reducer, ev3).next
   p3
   |> should.equal([
     message.UsageUpdate(message.Usage(
@@ -413,7 +413,7 @@ pub fn anthropic_error_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(reducer, _)) = anthropic.step(reducer, ev)
+  let assert Ok(#(reducer, _)) = anthropic.step(reducer, ev).next
   anthropic.terminal(reducer)
   |> should.equal(
     Some(adapter.Failed(
@@ -436,7 +436,7 @@ pub fn anthropic_successful_hosted_effect_remains_effect_unknown_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(reducer, _)) = anthropic.step(reducer, start)
+  let assert Ok(#(reducer, _)) = anthropic.step(reducer, start).next
   let stop_block =
     sse.ServerSentEvent(
       event: Some("content_block_stop"),
@@ -444,7 +444,7 @@ pub fn anthropic_successful_hosted_effect_remains_effect_unknown_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(reducer, _)) = anthropic.step(reducer, stop_block)
+  let assert Ok(#(reducer, _)) = anthropic.step(reducer, stop_block).next
   let stop_reason =
     sse.ServerSentEvent(
       event: Some("message_delta"),
@@ -452,7 +452,7 @@ pub fn anthropic_successful_hosted_effect_remains_effect_unknown_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(reducer, _)) = anthropic.step(reducer, stop_reason)
+  let assert Ok(#(reducer, _)) = anthropic.step(reducer, stop_reason).next
   let message_stop =
     sse.ServerSentEvent(
       event: Some("message_stop"),
@@ -460,7 +460,7 @@ pub fn anthropic_successful_hosted_effect_remains_effect_unknown_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(reducer, _)) = anthropic.step(reducer, message_stop)
+  let assert Ok(#(reducer, _)) = anthropic.step(reducer, message_stop).next
   case anthropic.terminal(reducer) {
     Some(adapter.Failed(
       error.Provider(Some("pause_turn"), _),

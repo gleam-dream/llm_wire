@@ -4,7 +4,9 @@ import gleam/bit_array
 import gleam/erlang/process
 import gleam/int
 import gleam/json
+import gleam/list
 import gleam/option.{None, Some}
+import gleam/result
 import gleam/string
 import gleeunit/should
 import http_test_helpers
@@ -48,14 +50,16 @@ pub fn google_text_streaming_and_stop_completion_test() {
   // Chunk 1: text delta + responseId
   let chunk1 =
     "{\"responseId\":\"resp_123\",\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Hello \"}]}}]}"
-  let assert Ok(#(reducer, progress1)) = google.step(reducer, event(chunk1))
+  let assert Ok(#(reducer, progress1)) =
+    google.step(reducer, event(chunk1)).next
   progress1
   |> should.equal([message.TextDelta(block_id: "0", text: "Hello ")])
 
   // Chunk 2: text delta + usageMetadata
   let chunk2 =
     "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"world!\"}]}}],\"usageMetadata\":{\"promptTokenCount\":5,\"candidatesTokenCount\":3,\"totalTokenCount\":8}}"
-  let assert Ok(#(reducer, progress2)) = google.step(reducer, event(chunk2))
+  let assert Ok(#(reducer, progress2)) =
+    google.step(reducer, event(chunk2)).next
   progress2
   |> should.equal([
     message.UsageUpdate(message.Usage(5, 3, 8, None, None, None)),
@@ -65,7 +69,8 @@ pub fn google_text_streaming_and_stop_completion_test() {
   // Chunk 3: finishReason STOP
   let chunk3 =
     "{\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"role\":\"model\",\"parts\":[]}}]}"
-  let assert Ok(#(reducer, progress3)) = google.step(reducer, event(chunk3))
+  let assert Ok(#(reducer, progress3)) =
+    google.step(reducer, event(chunk3)).next
   progress3
   |> should.equal([])
 
@@ -86,7 +91,8 @@ pub fn google_tool_call_buffering_and_completion_test() {
   // Tool call chunk with ID
   let chunk1 =
     "{\"responseId\":\"resp_tools\",\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"name\":\"calc\",\"args\":{\"x\":42},\"id\":\"call_calc_1\"}}]}}]}"
-  let assert Ok(#(reducer, progress1)) = google.step(reducer, event(chunk1))
+  let assert Ok(#(reducer, progress1)) =
+    google.step(reducer, event(chunk1)).next
   // Argument text is progress; executable calls stay private until terminal.
   progress1
   |> should.equal([message.ToolArgumentsDelta("call_calc_1", "{\"x\":42}")])
@@ -94,7 +100,8 @@ pub fn google_tool_call_buffering_and_completion_test() {
   // Finish with STOP
   let chunk2 =
     "{\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"role\":\"model\",\"parts\":[]}}]}"
-  let assert Ok(#(reducer, progress2)) = google.step(reducer, event(chunk2))
+  let assert Ok(#(reducer, progress2)) =
+    google.step(reducer, event(chunk2)).next
   progress2
   |> should.equal([])
 
@@ -134,11 +141,11 @@ pub fn google_tool_call_without_id_synthesizes_deterministic_id_test() {
     "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"name\":\"calc\",\"args\":{\"x\":99}}}]}}]}"
   // Argument progress uses the synthesized application call id.
   let assert Ok(#(reducer, [message.ToolArgumentsDelta("call_0", "{\"x\":99}")])) =
-    google.step(reducer, event(chunk1))
+    google.step(reducer, event(chunk1)).next
 
   let chunk2 =
     "{\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"role\":\"model\",\"parts\":[]}}]}"
-  let assert Ok(#(reducer, [])) = google.step(reducer, event(chunk2))
+  let assert Ok(#(reducer, [])) = google.step(reducer, event(chunk2)).next
 
   let expected_call_id = "call_0"
   let expected_tool_name = "calc"
@@ -173,7 +180,7 @@ pub fn google_tool_call_duplicate_id_fails_test() {
 
   let chunk =
     "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"name\":\"calc\",\"args\":{\"x\":1},\"id\":\"dup_id\"}},{\"functionCall\":{\"name\":\"calc\",\"args\":{\"x\":2},\"id\":\"dup_id\"}}]}}]}"
-  case google.step(reducer, event(chunk)) {
+  case google.step(reducer, event(chunk)).next {
     Error(error.Protocol(msg)) ->
       msg
       |> should.equal("Duplicate tool call id: dup_id")
@@ -185,11 +192,11 @@ pub fn google_finish_reason_max_tokens_output_limited_test() {
   let reducer = google.new(limits.default())
   let chunk1 =
     "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Partial output\"}]}}]}"
-  let assert Ok(#(reducer, _)) = google.step(reducer, event(chunk1))
+  let assert Ok(#(reducer, _)) = google.step(reducer, event(chunk1)).next
 
   let chunk2 =
     "{\"candidates\":[{\"finishReason\":\"MAX_TOKENS\",\"content\":{\"role\":\"model\",\"parts\":[]}}]}"
-  let assert Ok(#(reducer, _)) = google.step(reducer, event(chunk2))
+  let assert Ok(#(reducer, _)) = google.step(reducer, event(chunk2)).next
 
   google.terminal(reducer)
   |> should.equal(
@@ -205,7 +212,7 @@ pub fn google_top_level_error_payload_fails_test() {
   let reducer = google.new(limits.default())
   let chunk =
     "{\"error\":{\"code\":400,\"message\":\"API key not valid\",\"status\":\"INVALID_ARGUMENT\"}}"
-  let assert Ok(#(reducer, [])) = google.step(reducer, event(chunk))
+  let assert Ok(#(reducer, [])) = google.step(reducer, event(chunk)).next
 
   google.terminal(reducer)
   |> should.equal(
@@ -468,12 +475,139 @@ pub fn google_missing_provider_id_is_omitted_from_next_request_test() {
   string.contains(body, "call_0") |> should.be_false
 }
 
+/// Preparing a request that replays one signed Gemini call: `arguments` is
+/// the text the turn stores, `part` its raw part.
+fn replay(
+  arguments arguments: String,
+  part part: String,
+) -> Result(String, error.PrepareError) {
+  llm_wire.request("gemini-3.8-flash", [
+    message.User("double it"),
+    message.Assistant(message.AssistantTurn(
+      provider: Some(message.Google),
+      text: "",
+      calls: [
+        message.ToolCall(
+          id: "call_1",
+          name: "calc",
+          arguments_json: arguments,
+          provider_id: Some("call_1"),
+          provider_state: Some("opaque"),
+        ),
+      ],
+      response_id: None,
+      provider_data: Some(encode_parts([part])),
+    )),
+    message.ToolResult("call_1", "14"),
+  ])
+  |> llm_wire.prepare(google_options.new("k") |> google_options.config, _)
+  |> result.map(llm_wire.request_json)
+}
+
+fn signed_part(arguments: String) -> String {
+  "{\"functionCall\":{\"args\":"
+  <> arguments
+  <> ",\"id\":\"call_1\",\"name\":\"calc\"},\"thoughtSignature\":\"opaque\"}"
+}
+
+/// A turn may hold the arguments as Gemini wrote them. This version writes
+/// them its own way, but it must accept a conversation stored by one that
+/// does not.
+pub fn google_turn_replays_whatever_way_its_arguments_are_written_test() {
+  use arguments <- list.each([
+    "{\"x\":1}", "{\"x\": 1}", "{\"b\":1,\"a\":2}", "{\"x\":20.0}",
+    "{\"x\":1e2}", "{\"x\":1.0e2}", "{\"x\":-0.0}", "{\"x\":1e60}",
+    "{\"x\":1e-7}", "{\"x\":0.0000001}", "{\"x\":1.50}", "{\"x\":1e400}",
+    "{\"x\":0.12345678901234567891}", "{\"x\":9007199254740993.0}",
+    "{\"x\":123456789012345678901234567890}", "{\"x\":\"\\u00e9\\/\"}",
+    "{\"args\":{\"functionCall\":[null,true,{}]}}", "{}", "{ }",
+  ])
+  let assert Ok(body) = replay(arguments:, part: signed_part(arguments))
+  // The signed part goes back unchanged.
+  assert string.contains(body, signed_part(arguments))
+}
+
+/// The turn's text and its raw part may be written by different rules.
+pub fn google_turn_replays_when_its_two_copies_are_written_differently_test() {
+  let many = fn(indices) {
+    "{"
+    <> string.join(
+      list.map(indices, fn(i) { "\"k" <> int.to_string(i) <> "\":1" }),
+      ",",
+    )
+    <> "}"
+  }
+  let indices = list.repeat(Nil, 40) |> list.index_map(fn(_, i) { i })
+  use #(arguments, raw) <- list.each([
+    #("{\"x\":20}", "{\"x\":20.0}"),
+    #("{\"a\":2,\"b\":100}", "{ \"b\": 1e2, \"a\": 2 }"),
+    #(many(indices), many(list.reverse(indices))),
+  ])
+  let assert Ok(body) = replay(arguments:, part: signed_part(raw))
+  assert string.contains(body, signed_part(raw))
+}
+
+pub fn google_turn_with_another_call_than_its_raw_part_is_refused_test() {
+  let arguments = "{\"x\":1}"
+  use #(ours, other) <- list.each([
+    #("calc", "delete"),
+    #("call_1", "call_2"),
+    #("opaque", "changed"),
+  ])
+  let part = signed_part(arguments) |> string.replace(each: ours, with: other)
+  let assert Error(error.InvalidRequest(error.InvalidProviderData(_))) =
+    replay(arguments:, part:)
+}
+
+/// A caller appends the turn it received, whatever the call's arguments were.
+pub fn google_turn_replays_a_call_with_no_or_null_arguments_test() {
+  use args <- list.each(["", "\"args\":null,", "\"args\":{},", "\"args\":[1],"])
+  let config =
+    google_options.new("k")
+    |> google_options.config
+    |> llm_wire.with_tool_call_checks(tool.ReportInvalidToolCalls)
+  let request =
+    llm_wire.request("gemini-3.8-flash", [message.User("double it")])
+    |> llm_wire.with_tools([tool_fixtures.int_field_tool("calc", "x")])
+  let assert Ok(prepared) = llm_wire.prepare(config, request)
+  let assert Ok(llm_wire.NeedsTools(turn:, ..)) =
+    http_test_helpers.run_reply(
+      prepared,
+      testing.events([
+        "data: {\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"functionCall\":{"
+        <> args
+        <> "\"id\":\"call_1\",\"name\":\"calc\"},\"thoughtSignature\":\"opaque\"}]}}]}\n\n",
+      ]),
+    )
+  let assert Ok(_) =
+    llm_wire.request("gemini-3.8-flash", [
+      message.User("double it"),
+      message.Assistant(turn),
+      message.ToolResult("call_1", "14"),
+    ])
+    |> llm_wire.prepare(config, _)
+}
+
+pub fn google_turn_with_other_arguments_than_its_raw_part_is_refused_test() {
+  use #(arguments, raw) <- list.each([
+    #("{\"x\":1}", "{\"x\":2}"),
+    #("{\"x\":1}", "{\"x\":\"1\"}"),
+    #("{\"x\":1}", "{\"x\":1,\"y\":1}"),
+    #("{\"x\":[1,2]}", "{\"x\":[2,1]}"),
+    #("{\"x\":1", "{\"x\":1}"),
+    // One float holds both of these numbers.
+    #("{\"x\":9007199254740992.0}", "{\"x\":9007199254740993.0}"),
+  ])
+  let assert Error(error.InvalidRequest(error.InvalidProviderData(_))) =
+    replay(arguments:, part: signed_part(raw))
+}
+
 pub fn google_gemini_thought_signature_is_preserved_in_assistant_data_test() {
   // The runtime admits calls against declared tools at the terminal.
   let reducer = google.new(limits.default())
   let payload =
     "{\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"calc\",\"id\":\"call_1\",\"args\":{\"x\":1}},\"thoughtSignature\":\"opaque\"}]}}]}"
-  let assert Ok(#(reducer, _)) = google.step(reducer, event(payload))
+  let assert Ok(#(reducer, _)) = google.step(reducer, event(payload)).next
   let call_id = "call_1"
   let tool_name = "calc"
   google.terminal(reducer)
@@ -504,7 +638,7 @@ pub fn google_malformed_thought_signature_is_a_typed_protocol_error_test() {
   let reducer = google.new(limits.default())
   let payload =
     "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"thinking\",\"thoughtSignature\":7}]}}]}"
-  case google.step(reducer, event(payload)) {
+  case google.step(reducer, event(payload)).next {
     Error(error.Protocol(detail)) ->
       detail |> string.contains("thoughtSignature") |> should.be_true
     _ -> should.fail()
@@ -516,7 +650,7 @@ pub fn google_tool_call_outside_the_name_grammar_is_a_protocol_error_test() {
   let reducer = google.new(limits.default())
   let chunk =
     "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"name\":\"default_api.calc\",\"args\":{\"x\":1},\"id\":\"call_dot\"}}]}}]}"
-  case google.step(reducer, event(chunk)) {
+  case google.step(reducer, event(chunk)).next {
     Error(error.Protocol(detail)) ->
       string.contains(detail, "invalid tool name") |> should.be_true
     _ -> should.fail()

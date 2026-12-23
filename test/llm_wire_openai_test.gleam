@@ -24,7 +24,7 @@ pub fn openai_refusal_delta_is_reduced_and_terminally_refused_test() {
         "response.output_item.added",
         "{\"output_index\":0,\"item\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\"}}",
       ),
-    )
+    ).next
   let assert Ok(#(reducer, refusal_progress)) =
     openai.step(
       reducer,
@@ -32,7 +32,7 @@ pub fn openai_refusal_delta_is_reduced_and_terminally_refused_test() {
         "response.refusal.delta",
         "{\"output_index\":0,\"item_id\":\"msg_1\",\"delta\":\"I cannot help with that.\"}",
       ),
-    )
+    ).next
   refusal_progress
   |> should.equal([
     message.RefusalDelta(block_id: "msg_1", text: "I cannot help with that."),
@@ -44,7 +44,7 @@ pub fn openai_refusal_delta_is_reduced_and_terminally_refused_test() {
         "response.output_item.done",
         "{\"output_index\":0,\"item\":{\"id\":\"msg_1\",\"type\":\"message\"}}",
       ),
-    )
+    ).next
   let assert Ok(#(reducer, _)) =
     openai.step(
       reducer,
@@ -52,7 +52,7 @@ pub fn openai_refusal_delta_is_reduced_and_terminally_refused_test() {
         "response.completed",
         "{\"response\":{\"id\":\"resp_refusal\",\"status\":\"completed\"}}",
       ),
-    )
+    ).next
   openai.terminal(reducer)
   |> should.equal(Some(adapter.Refusal("I cannot help with that.", None)))
 }
@@ -66,7 +66,7 @@ pub fn openai_reasoning_summary_delta_is_routed_and_completed_test() {
         "response.output_item.added",
         "{\"output_index\":2,\"item\":{\"id\":\"reason_1\",\"type\":\"reasoning\"}}",
       ),
-    )
+    ).next
   let assert Ok(#(reducer, progress)) =
     openai.step(
       reducer,
@@ -74,7 +74,7 @@ pub fn openai_reasoning_summary_delta_is_routed_and_completed_test() {
         "response.reasoning_summary_text.delta",
         "{\"output_index\":2,\"item_id\":\"reason_1\",\"delta\":\"Checking the result.\"}",
       ),
-    )
+    ).next
   progress
   |> should.equal([
     message.ReasoningDelta(block_id: "reason_1", text: "Checking the result."),
@@ -86,7 +86,7 @@ pub fn openai_reasoning_summary_delta_is_routed_and_completed_test() {
         "response.output_item.done",
         "{\"output_index\":2,\"item\":{\"id\":\"reason_1\",\"type\":\"reasoning\"}}",
       ),
-    )
+    ).next
   let assert Ok(#(reducer, _)) =
     openai.step(
       reducer,
@@ -94,7 +94,7 @@ pub fn openai_reasoning_summary_delta_is_routed_and_completed_test() {
         "response.completed",
         "{\"response\":{\"id\":\"resp_reason\",\"status\":\"completed\"}}",
       ),
-    )
+    ).next
   openai.terminal(reducer)
   |> should.equal(Some(adapter.Text("", None)))
 }
@@ -108,7 +108,7 @@ pub fn openai_incomplete_reasoning_item_cannot_complete_response_test() {
         "response.output_item.added",
         "{\"output_index\":0,\"item\":{\"id\":\"reason_1\",\"type\":\"reasoning\"}}",
       ),
-    )
+    ).next
   let result =
     openai.step(
       reducer,
@@ -116,7 +116,7 @@ pub fn openai_incomplete_reasoning_item_cannot_complete_response_test() {
         "response.completed",
         "{\"response\":{\"id\":\"resp_reason\",\"status\":\"completed\"}}",
       ),
-    )
+    ).next
   result |> should.be_error
 }
 
@@ -129,7 +129,7 @@ pub fn openai_refusal_cannot_arrive_after_message_completion_test() {
         "response.output_item.added",
         "{\"output_index\":0,\"item\":{\"id\":\"msg_1\",\"type\":\"message\"}}",
       ),
-    )
+    ).next
   let assert Ok(#(reducer, [])) =
     openai.step(
       reducer,
@@ -137,14 +137,14 @@ pub fn openai_refusal_cannot_arrive_after_message_completion_test() {
         "response.output_item.done",
         "{\"output_index\":0,\"item\":{\"id\":\"msg_1\"}}",
       ),
-    )
+    ).next
   openai.step(
     reducer,
     event(
       "response.refusal.delta",
       "{\"output_index\":0,\"item_id\":\"msg_1\",\"delta\":\"late\"}",
     ),
-  )
+  ).next
   |> should.be_error
 }
 
@@ -157,7 +157,7 @@ pub fn openai_text_cannot_arrive_after_message_completion_test() {
         "response.output_item.added",
         "{\"output_index\":0,\"item\":{\"id\":\"msg_1\",\"type\":\"message\"}}",
       ),
-    )
+    ).next
   let assert Ok(#(reducer, [])) =
     openai.step(
       reducer,
@@ -165,14 +165,14 @@ pub fn openai_text_cannot_arrive_after_message_completion_test() {
         "response.output_item.done",
         "{\"output_index\":0,\"item\":{\"id\":\"msg_1\"}}",
       ),
-    )
+    ).next
   openai.step(
     reducer,
     event(
       "response.output_text.delta",
       "{\"output_index\":0,\"item_id\":\"msg_1\",\"delta\":\"late\"}",
     ),
-  )
+  ).next
   |> should.be_error
 }
 
@@ -187,7 +187,7 @@ pub fn openai_text_stream_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(reducer, progress1)) = openai.step(reducer, ev1)
+  let assert Ok(#(reducer, progress1)) = openai.step(reducer, ev1).next
   progress1 |> should.equal([])
 
   // output_item.added (message)
@@ -198,7 +198,7 @@ pub fn openai_text_stream_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(reducer, progress2)) = openai.step(reducer, ev2)
+  let assert Ok(#(reducer, progress2)) = openai.step(reducer, ev2).next
   progress2 |> should.equal([])
 
   // text delta
@@ -209,7 +209,7 @@ pub fn openai_text_stream_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(reducer, progress3)) = openai.step(reducer, ev3)
+  let assert Ok(#(reducer, progress3)) = openai.step(reducer, ev3).next
   progress3
   |> should.equal([message.TextDelta(block_id: "item_1", text: "Hello ")])
 
@@ -221,7 +221,7 @@ pub fn openai_text_stream_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(reducer, progress4)) = openai.step(reducer, ev4)
+  let assert Ok(#(reducer, progress4)) = openai.step(reducer, ev4).next
   progress4
   |> should.equal([message.TextDelta(block_id: "item_1", text: "world!")])
 
@@ -233,7 +233,7 @@ pub fn openai_text_stream_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(reducer, progress_done)) = openai.step(reducer, ev_done)
+  let assert Ok(#(reducer, progress_done)) = openai.step(reducer, ev_done).next
   progress_done |> should.equal([])
 
   // response.completed
@@ -244,7 +244,7 @@ pub fn openai_text_stream_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(reducer, progress5)) = openai.step(reducer, ev5)
+  let assert Ok(#(reducer, progress5)) = openai.step(reducer, ev5).next
   progress5
   |> should.equal([
     message.UsageUpdate(message.Usage(
@@ -285,7 +285,7 @@ pub fn openai_interleaved_tool_calls_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(reducer, _)) = openai.step(reducer, ev1)
+  let assert Ok(#(reducer, _)) = openai.step(reducer, ev1).next
 
   // Two calls to the same tool have distinct routing and application ids.
   let ev2 =
@@ -295,7 +295,7 @@ pub fn openai_interleaved_tool_calls_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(reducer, _)) = openai.step(reducer, ev2)
+  let assert Ok(#(reducer, _)) = openai.step(reducer, ev2).next
 
   // Call 2 receives arguments first; terminal calls must retain start order.
   let ev3 =
@@ -305,7 +305,7 @@ pub fn openai_interleaved_tool_calls_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(reducer, p3)) = openai.step(reducer, ev3)
+  let assert Ok(#(reducer, p3)) = openai.step(reducer, ev3).next
   // Argument progress uses the application call id, not the item routing id.
   p3
   |> should.equal([
@@ -320,7 +320,7 @@ pub fn openai_interleaved_tool_calls_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(reducer, p4)) = openai.step(reducer, ev4)
+  let assert Ok(#(reducer, p4)) = openai.step(reducer, ev4).next
   p4
   |> should.equal([
     message.ToolArgumentsDelta("call_weather_1", "{\"city\": \"Tokyo\"}"),
@@ -334,7 +334,7 @@ pub fn openai_interleaved_tool_calls_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(reducer, p5)) = openai.step(reducer, ev5)
+  let assert Ok(#(reducer, p5)) = openai.step(reducer, ev5).next
   let expected_call_id1 = "call_weather_1"
   let expected_tool_name = "get_weather"
   p5 |> should.equal([])
@@ -347,7 +347,7 @@ pub fn openai_interleaved_tool_calls_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(reducer, p6)) = openai.step(reducer, ev6)
+  let assert Ok(#(reducer, p6)) = openai.step(reducer, ev6).next
   let expected_call_id2 = "call_weather_2"
   p6 |> should.equal([])
 
@@ -359,7 +359,7 @@ pub fn openai_interleaved_tool_calls_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(reducer, _)) = openai.step(reducer, ev7)
+  let assert Ok(#(reducer, _)) = openai.step(reducer, ev7).next
 
   let assert Some(adapter.ToolCalls(
     calls:,
@@ -396,7 +396,7 @@ pub fn openai_provider_cancellation_is_not_attributed_to_local_owner_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(reducer, _)) = openai.step(reducer, completed)
+  let assert Ok(#(reducer, _)) = openai.step(reducer, completed).next
   case openai.terminal(reducer) {
     Some(adapter.Failed(error: error.Provider(Some("cancelled"), _), ..)) ->
       should.be_true(True)
@@ -413,7 +413,7 @@ pub fn openai_provider_error_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(reducer, _)) = openai.step(reducer, ev)
+  let assert Ok(#(reducer, _)) = openai.step(reducer, ev).next
   openai.terminal(reducer)
   |> should.equal(
     Some(adapter.Failed(
@@ -433,7 +433,7 @@ pub fn openai_future_extension_test() {
       id: None,
       retry: None,
     )
-  let assert Ok(#(_reducer, progress)) = openai.step(reducer, ev)
+  let assert Ok(#(_reducer, progress)) = openai.step(reducer, ev).next
   progress
   |> should.equal([
     message.UnrecognizedEvent(
@@ -505,7 +505,7 @@ fn run_events(
     list.append(reasoning, events),
     openai.new(limits.default()),
     fn(reducer, next) {
-      openai.step(reducer, next) |> result.map(fn(stepped) { stepped.0 })
+      openai.step(reducer, next).next |> result.map(fn(stepped) { stepped.0 })
     },
   )
 }
@@ -570,7 +570,7 @@ pub fn openai_duplicate_output_index_is_a_protocol_error_test() {
         "response.output_item.added",
         "{\"output_index\": 0, \"item\": {\"id\": \"item_1\", \"type\": \"message\", \"role\": \"assistant\"}}",
       ),
-    )
+    ).next
   // Second item with duplicate output_index 0 but different item_id must fail
   // with a protocol error, not overwrite the index routing.
   openai.step(
@@ -579,7 +579,7 @@ pub fn openai_duplicate_output_index_is_a_protocol_error_test() {
       "response.output_item.added",
       "{\"output_index\": 0, \"item\": {\"id\": \"item_2\", \"type\": \"message\", \"role\": \"assistant\"}}",
     ),
-  )
+  ).next
   |> is_protocol
   |> should.be_true
 }
@@ -593,7 +593,7 @@ pub fn openai_delta_routed_to_another_item_is_a_protocol_error_test() {
         "response.output_item.added",
         "{\"output_index\": 0, \"item\": {\"id\": \"item_1\", \"type\": \"message\", \"role\": \"assistant\"}}",
       ),
-    )
+    ).next
   let assert Ok(#(reducer, _)) =
     openai.step(
       reducer,
@@ -601,7 +601,7 @@ pub fn openai_delta_routed_to_another_item_is_a_protocol_error_test() {
         "response.output_item.added",
         "{\"output_index\": 1, \"item\": {\"id\": \"item_2\", \"type\": \"message\", \"role\": \"assistant\"}}",
       ),
-    )
+    ).next
   // Delta specifies output_index 0 (item_1) but item_id "item_2"
   openai.step(
     reducer,
@@ -609,7 +609,7 @@ pub fn openai_delta_routed_to_another_item_is_a_protocol_error_test() {
       "response.output_text.delta",
       "{\"output_index\": 0, \"item_id\": \"item_2\", \"delta\": \"mismatch\"}",
     ),
-  )
+  ).next
   |> is_protocol
   |> should.be_true
 }
@@ -623,7 +623,7 @@ pub fn openai_completed_with_an_open_text_block_is_a_protocol_error_test() {
         "response.output_item.added",
         "{\"output_index\": 0, \"item\": {\"id\": \"item_1\", \"type\": \"message\", \"role\": \"assistant\"}}",
       ),
-    )
+    ).next
   let assert Ok(#(reducer, _)) =
     openai.step(
       reducer,
@@ -631,7 +631,7 @@ pub fn openai_completed_with_an_open_text_block_is_a_protocol_error_test() {
         "response.output_text.delta",
         "{\"output_index\": 0, \"item_id\": \"item_1\", \"delta\": \"unfinished...\"}",
       ),
-    )
+    ).next
   // response.completed arriving without response.output_item.done for item_1
   openai.step(
     reducer,
@@ -639,7 +639,7 @@ pub fn openai_completed_with_an_open_text_block_is_a_protocol_error_test() {
       "response.completed",
       "{\"response\": {\"id\": \"resp_1\", \"status\": \"completed\"}}",
     ),
-  )
+  ).next
   |> is_protocol
   |> should.be_true
 }

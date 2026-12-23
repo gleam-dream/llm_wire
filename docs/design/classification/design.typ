@@ -53,14 +53,14 @@
         [prepare], [pure wire encode and bounded JSON validation; default bearer key validation after pure admission], [positive live limits at most fixed receipt limits; endpoint/model/timeout valid],
         [custom headers], [replace bearer auth; unused bearer closure is not invoked], [header reveal occurs when building the HTTP request for execution],
         [run], [fresh call id/correlation; HTTP send buffers response under response limit], [600 s default request timeout, always finite; HTTP client idle/connect/pool policies remain],
-        [response], [UTF-8 check, status, bounded JSON, wire decode, candidate admission], [non-200 status has empty retained body and optional Retry-After; response body limit still applies],
+        [response], [status, UTF-8 check, bounded JSON, wire decode, candidate admission], [non-200 status has empty retained body and optional Retry-After, whatever its body holds; response body limit still applies],
         [success], [Outcome includes native answer and original request/response/state], [no tool loop, SSE stream or generation first-progress/idle timers],
       ))
       #points(
         [Live Config holds auth, optional endpoint override, timeout and live request/response bytes, each defaulting to 1 MiB. The pure wire is fixed separately; a Fabric operation/version owns that choice while providing fresh live configuration after approval/recovery. No Fabric type is needed in LLM Wire.],
         [Default bearer reveal validates visible ASCII/nonempty after pure admission and is invoked again at HTTP request construction; auth freshness is a caller callback property. with_headers replaces it without revealing or validating the unused key. HTTP Gun remains responsible for admitting the resulting request.],
         [Classification endpoint validation admits HTTPS or loopback HTTP and requires a nonempty path with no userinfo/query/fragment/controls. Plaintext execution uses the same destination setup described under Execution ownership. It replaces request timeout and body limit; it does not lift HTTP idle as generation does.],
-        [The classification timer is HTTP Gun's buffered send budget. Synchronous auth callbacks before send and JSON/native decoding after send have no independent preemption; it is not a wall-clock guarantee over arbitrary callbacks. A successful HTTP response with unusable evidence has Completed send evidence, partial_output False and no failure usage retained by current failure_for.],
+        [The classification timer is HTTP Gun's buffered send budget. Synchronous auth callbacks before send and JSON/native decoding after send have no independent preemption; it is not a wall-clock guarantee over arbitrary callbacks. A successful HTTP response with unusable evidence has Completed send evidence, partial_output False and, once the reply decoded, its usage.],
       )
       #md-table(3, (
         [*Classification bound*], [*Default*], [*Owner of the change*],

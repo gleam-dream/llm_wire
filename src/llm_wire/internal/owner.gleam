@@ -555,7 +555,11 @@ fn process_sse_events(
     [event, ..rest] -> {
       // Any provider event, a ping included, shows the stream is alive.
       let state = touch_idle_timer(state)
-      case state.reducer.step(event) {
+      let adapter.Step(usage:, next:) = state.reducer.step(event)
+      // The one place usage is recorded: before the step's result, the queue
+      // or a terminal can end the call.
+      let state = State(..state, last_usage: option.or(usage, state.last_usage))
+      case next {
         Error(problem) -> fail_stream(state, problem)
         Ok(#(next_reducer, progress)) ->
           case
@@ -619,13 +623,9 @@ fn ingest_progress(
         False -> Ok(Nil)
       },
     )
-    let with_usage = case progress {
-      message.UsageUpdate(usage) -> State(..validated, last_usage: Some(usage))
-      _ -> validated
-    }
     let observed = case is_semantic_progress(progress) {
-      True -> first_progress(with_usage)
-      False -> with_usage
+      True -> first_progress(validated)
+      False -> validated
     }
     Ok(dispatch_or_queue_progress(observed, progress, size))
   })
@@ -756,21 +756,16 @@ fn finish(
   state: State,
   terminal: TerminalOutcome,
 ) -> actor.Next(State, Message) {
-  settle(latch(state, terminal), terminal)
+  observe_terminal(state, terminal)
+  settle(state, terminal)
 }
 
-/// Records the usage the provider's terminal reported, also when it reports
-/// a failure or fails admission, and observes the outcome. A terminal without
-/// usage leaves the last update standing.
-fn latch(state: State, terminal: TerminalOutcome) -> State {
-  let reported = option.then(state.reducer.terminal(), terminal_usage)
-  let state = State(..state, last_usage: option.or(reported, state.last_usage))
+fn observe_terminal(state: State, terminal: TerminalOutcome) -> Nil {
   observe.emit(
     state.context,
     telemetry.Terminal,
     terminal_outcome_name(terminal),
   )
-  state
 }
 
 /// Makes the outcome deliverable and delivers it to a waiting reader.
@@ -809,9 +804,10 @@ fn read_to_end(
   cancel(state.whole_call_timer)
   cancel(state.first_token_timer)
   cancel(state.idle_timer)
+  observe_terminal(state, terminal)
   let state =
     State(
-      ..latch(state, terminal),
+      ..state,
       whole_call_timer: None,
       first_token_timer: None,
       idle_timer: None,
@@ -1024,17 +1020,6 @@ fn if_needed_request_bytes(state: State) -> actor.Next(State, Message) {
         False -> actor.continue(state)
       }
     _, _ -> actor.continue(state)
-  }
-}
-
-fn terminal_usage(terminal: adapter.Terminal) -> Option(message.Usage) {
-  case terminal {
-    adapter.Text(usage:, ..)
-    | adapter.ToolCalls(usage:, ..)
-    | adapter.OutputLimited(usage:, ..)
-    | adapter.Refusal(usage:, ..)
-    | adapter.UnrecognizedStop(usage:, ..)
-    | adapter.Failed(usage:, ..) -> usage
   }
 }
 

@@ -32,7 +32,7 @@ fn measure(elements: Int) -> Int {
   let input = event(elements)
   let reducer = google.new(limits.default())
   let started = now_microseconds()
-  let _ = google.step(reducer, input)
+  let _ = google.step(reducer, input).next
   now_microseconds() - started
 }
 

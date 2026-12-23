@@ -6,7 +6,6 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import gleam/time/duration.{type Duration}
-import gleam/uri
 import http_gun
 import http_gun/destination
 import http_gun/error as http_error
@@ -18,6 +17,7 @@ import llm_wire/classify/question
 import llm_wire/error
 import llm_wire/internal/classification/batch
 import llm_wire/internal/classification/wire as json_wire
+import llm_wire/internal/endpoint
 import llm_wire/internal/http_client
 import llm_wire/internal/observe
 import llm_wire/internal/retry_after
@@ -161,8 +161,12 @@ pub fn prepare(
     wire.response_bytes,
     limit.ResponseBodyBytes,
   ))
-  let endpoint = option.unwrap(config.endpoint, wire.endpoint)
-  use Nil <- result.try(validate_endpoint(endpoint))
+  use http <- result.try(
+    endpoint.complete(
+      option.unwrap(config.endpoint, wire.endpoint),
+      plaintext_hosts: ["127.0.0.1", "localhost", "::1"],
+    ),
+  )
   use Nil <- result.try(case string.trim(request.model) {
     "" -> Error(error.InvalidSetting(error.Model, "must be nonempty"))
     _ -> Ok(Nil)
@@ -175,13 +179,6 @@ pub fn prepare(
       ))
     False -> Ok(Nil)
   })
-  use http <- result.try(
-    http_request.to(endpoint)
-    |> result.replace_error(error.InvalidSetting(
-      error.Endpoint,
-      "invalid HTTP endpoint",
-    )),
-  )
   use state <- result.try(
     json_wire.content(request.state)
     |> result.map_error(fn(problem) {
@@ -300,16 +297,15 @@ pub fn run(
     )
     observe.emit(context, telemetry.RequestSent, telemetry.ResponseStarted)
     let response = buffered.response
-    use body <- result.try(
-      bit_array.to_string(response.body)
-      |> result.replace_error(failure_for(
-        prepared,
-        error.Protocol("classification response is not UTF-8"),
-        llm_wire.Completed,
-      )),
-    )
-    use Nil <- result.try(case response.status {
-      200 -> Ok(Nil)
+    // Only a 200 body is read, so an error reply cannot fail on its body.
+    use body <- result.try(case response.status {
+      200 ->
+        bit_array.to_string(response.body)
+        |> result.replace_error(failure_for(
+          prepared,
+          error.Protocol("classification response is not UTF-8"),
+          llm_wire.Completed,
+        ))
       status ->
         Error(failure_for(
           prepared,
@@ -330,10 +326,14 @@ pub fn run(
     use answer <- result.map(
       question.decode(prepared.request.questions, decoded.answers)
       |> result.map_error(fn(problem) {
-        failure_for(
-          prepared,
-          error.Protocol(question.describe_error(problem)),
-          llm_wire.Completed,
+        // The reply was read and its tokens were spent.
+        llm_wire.Failure(
+          ..failure_for(
+            prepared,
+            error.Protocol(question.describe_error(problem)),
+            llm_wire.Completed,
+          ),
+          usage: decoded.usage,
         )
       }),
     )
@@ -570,40 +570,5 @@ fn admit_decoded(decoded: Decoded) -> Result(Decoded, error.Error) {
   case string.trim(decoded.model) == "" {
     True -> Error(error.Protocol("empty classifier response model"))
     False -> Ok(decoded)
-  }
-}
-
-fn validate_endpoint(url: String) -> Result(Nil, error.PrepareError) {
-  let refused =
-    Error(error.InvalidSetting(
-      error.Endpoint,
-      "requires an HTTP(S) host and path without userinfo, query, fragment or controls",
-    ))
-  case uri.parse(url) {
-    Ok(uri.Uri(Some(scheme), None, Some(host), port, path, None, None)) -> {
-      let valid_port = case port {
-        None -> True
-        Some(p) -> p > 0 && p <= 65_535
-      }
-      let valid_chars =
-        !string.contains(url, "\n")
-        && !string.contains(url, "\r")
-        && !string.contains(url, " ")
-      case
-        host != ""
-        && path != ""
-        && valid_port
-        && valid_chars
-        && {
-          scheme == "https"
-          || scheme == "http"
-          && { host == "127.0.0.1" || host == "localhost" || host == "::1" }
-        }
-      {
-        True -> Ok(Nil)
-        False -> refused
-      }
-    }
-    _ -> refused
   }
 }

@@ -49,7 +49,7 @@ pub fn google_output_counts_thoughts_and_reports_them_apart_test() {
       data(
         "{\"candidates\":[{\"finishReason\":\"MAX_TOKENS\",\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Par\"}]}}],\"usageMetadata\":{\"promptTokenCount\":10,\"candidatesTokenCount\":41,\"thoughtsTokenCount\":979,\"totalTokenCount\":1030}}",
       ),
-    )
+    ).next
   let expected = usage(10, 1020, 1030, Some(979))
   list.contains(progress, message.UsageUpdate(expected)) |> should.be_true
   let assert Some(adapter.OutputLimited(_, _, Some(reported))) =
@@ -67,7 +67,7 @@ pub fn google_reads_an_absent_candidate_count_as_zero_test() {
       data(
         "{\"candidates\":[{\"finishReason\":\"MAX_TOKENS\",\"content\":{\"role\":\"model\"}}],\"usageMetadata\":{\"promptTokenCount\":10,\"thoughtsTokenCount\":1024,\"totalTokenCount\":1034}}",
       ),
-    )
+    ).next
   let assert Some(adapter.OutputLimited("", [], Some(reported))) =
     google.terminal(reducer)
   reported |> should.equal(usage(10, 1024, 1034, Some(1024)))
@@ -81,7 +81,7 @@ pub fn google_without_a_thought_count_reports_none_test() {
       data(
         "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Hi\"}]}}],\"usageMetadata\":{\"promptTokenCount\":5,\"candidatesTokenCount\":3,\"totalTokenCount\":8}}",
       ),
-    )
+    ).next
   list.contains(progress, message.UsageUpdate(usage(5, 3, 8, None)))
   |> should.be_true
 }
@@ -97,7 +97,7 @@ pub fn openai_reports_reasoning_tokens_as_thought_test() {
         "response.completed",
         "{\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"usage\":{\"input_tokens\":5,\"output_tokens\":1186,\"total_tokens\":1191,\"output_tokens_details\":{\"reasoning_tokens\":1024}}}}",
       ),
-    )
+    ).next
   progress
   |> should.equal([message.UsageUpdate(usage(5, 1186, 1191, Some(1024)))])
 }
@@ -112,14 +112,14 @@ fn anthropic_start(reducer) {
         "message_start",
         "{\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"usage\":{\"input_tokens\":15,\"output_tokens\":1}}}",
       ),
-    )
+    ).next
   reducer
 }
 
 fn anthropic_events(reducer, events: List(sse.ServerSentEvent)) {
   list.fold(events, #(reducer, []), fn(acc, event) {
     let #(reducer, seen) = acc
-    let assert Ok(#(reducer, progress)) = anthropic.step(reducer, event)
+    let assert Ok(#(reducer, progress)) = anthropic.step(reducer, event).next
     #(reducer, list.append(seen, progress))
   })
 }
@@ -228,7 +228,7 @@ pub fn a_null_details_member_reads_as_no_thought_count_test() {
         "response.completed",
         "{\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"usage\":{\"input_tokens\":5,\"output_tokens\":3,\"total_tokens\":8,\"output_tokens_details\":null}}}",
       ),
-    )
+    ).next
   progress |> should.equal([message.UsageUpdate(usage(5, 3, 8, None))])
   let reducer = anthropic_start(anthropic.new(limits.default()))
   let #(_, progress) =
@@ -252,7 +252,7 @@ pub fn a_thinking_delta_on_a_text_block_fails_test() {
         "content_block_start",
         "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}",
       ),
-    )
+    ).next
   let assert Error(_) =
     anthropic.step(
       reducer,
@@ -260,5 +260,5 @@ pub fn a_thinking_delta_on_a_text_block_fails_test() {
         "content_block_delta",
         "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"secret\"}}",
       ),
-    )
+    ).next
 }

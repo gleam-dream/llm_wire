@@ -186,10 +186,25 @@ fn tool_round_from(origin: message.Provider) -> List(message.Message) {
       provider: Some(origin),
       text: "",
       calls: [
-        message.tool_call("call_1", "get_weather", "{\"city\":\"Paris\"}"),
+        message.ToolCall(
+          ..message.tool_call("call_1", "get_weather", "{\"city\":\"Paris\"}"),
+          provider_id: Some("call_1"),
+        ),
       ],
       response_id: None,
-      provider_data: None,
+      // Google refuses a turn with calls that comes without its parts.
+      provider_data: case origin {
+        message.Google ->
+          json.array(
+            [
+              "{\"functionCall\":{\"id\":\"call_1\",\"name\":\"get_weather\",\"args\":{\"city\":\"Paris\"}}}",
+            ],
+            json.string,
+          )
+          |> json.to_string
+          |> Some
+        _ -> None
+      },
     )),
     message.ToolResult("call_1", "sunny"),
   ]
@@ -214,6 +229,7 @@ pub fn every_provider_admits_a_level_in_a_tool_round_test() {
   use #(origin, config) <- list.each([
     #(message.OpenAI, openai_config()),
     #(message.Anthropic, anthropic_config()),
+    #(message.Google, google_config()),
   ])
   let request =
     llm_wire.request("model-x", tool_round_from(origin))
