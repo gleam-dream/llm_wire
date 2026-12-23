@@ -248,7 +248,6 @@ pub fn endpoint_and_encoded_limit_are_admitted_before_execution_test() -> Nil {
       "https://host/path?q=secret",
       "https://host/path#part",
       "https://host:0/path",
-      "https://host/path\n",
     ],
     fn(endpoint) {
       let assert Error(wire_error.InvalidSetting(wire_error.Endpoint, _)) =

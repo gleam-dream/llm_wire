@@ -26,6 +26,7 @@ pub fn an_address_is_read_the_same_way_by_every_call_type_test() {
     #("https://h.example/v1", everywhere),
     #("https://h.example:8080/v1", everywhere),
     #("https://[::1]:8080/v1", everywhere),
+    #("https://h.example:/v1", everywhere),
     #("HTTPS://h.example/v1", everywhere),
     #(" https://h.example/v1 ", everywhere),
     #("https://h.example/v1\n", everywhere),

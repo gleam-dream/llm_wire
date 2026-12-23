@@ -4,6 +4,10 @@ Release notes begin with the first published version ([ADR 0016](docs/adr/0016-r
 
 ## Unreleased
 
+### Changed
+
+- **Every call type reads an endpoint address the same way.** Generation refused `HTTPS://` in upper case, and classification and transcription refused spaces or a line break around the address. All three now accept both. An empty port (`https://host:/v1`) and extra slashes at the end now work for generation too. Every address accepted before is still accepted. Which hosts may be reached without encryption is unchanged for each call type, and classification and transcription still need a path. Some texts of `error.InvalidSetting(error.Endpoint, _)` changed.
+
 ### Fixed
 
 - **A failed call keeps the usage that arrived with the failure.** `Failure.usage` was `None` when the provider reported usage in the event that ended the response, such as OpenAI's `response.failed`, an Anthropic error after `message_start`, a prompt Google blocked, or a custom adapter's `provider.failed(error, usage)`. It also lost an earlier `UsageUpdate` when the output did not decode (`error.InvalidOutput`) ([#60](https://github.com/gleam-dream/llm_wire/pull/60)).
