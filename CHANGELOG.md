@@ -4,19 +4,14 @@ Release notes begin with the first published version ([ADR 0016](docs/adr/0016-r
 
 ## Unreleased
 
-<<<<<<< HEAD
-
 ### Breaking
 
 - **`provider.Event` has no `id` and `retry`.** They serve a client that reconnects to a stream, and a provider call never reconnects. A custom adapter that read them must stop. See the [migration note](docs/MIGRATION.md).
   - A frame with only an `id` line is no longer an event, as in the server-sent events standard.
-    \=======
 
 ### Changed
 
 - **Every call type reads an endpoint address the same way.** Generation refused `HTTPS://` in upper case, and classification and transcription refused spaces or a line break around the address. All three now accept both. An empty port (`https://host:/v1`) and extra slashes at the end now work for generation too. Every address accepted before is still accepted. Which hosts may be reached without encryption is unchanged for each call type, and classification and transcription still need a path. Some texts of `error.InvalidSetting(error.Endpoint, _)` changed.
-
-> > > > > > > fix/usage-however-a-call-ends
 
 ### Fixed
 
