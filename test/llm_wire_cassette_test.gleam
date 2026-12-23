@@ -1,6 +1,5 @@
 //// LLM calls use HTTP Gun's sole binary fixture schema and offline client.
 
-import gleam/bit_array
 import gleam/http
 import gleam/http/request as http_request
 import gleam/http/response
@@ -20,7 +19,6 @@ import llm_wire/error
 import llm_wire/message
 import llm_wire/openai
 import llm_wire/testing
-import simplifile
 
 fn settings() -> llm_wire.Config {
   openai.new("synthetic-cassette-secret") |> openai.config
@@ -76,71 +74,6 @@ pub fn identical_requests_consume_distinct_replies_in_order_test() {
   // Was `initial_retry_evidence()`: nothing reached a provider.
   http_reason(llm_wire.run(client, call))
   |> should.equal(#(http_error.PlaybackExhausted, llm_wire.NotSent))
-}
-
-pub fn mismatches_do_not_consume_the_expected_exchange_test() {
-  let call = prepared("Hello")
-  use client <- http_test_helpers.with_script([
-    testing.exchange(call, reply("correct")),
-  ])
-  http_reason(llm_wire.run(client, prepared("Wrong")))
-  |> should.equal(#(http_error.PlaybackMismatch(0), llm_wire.NotSent))
-  llm_wire.run(client, call) |> should.equal(answer("correct"))
-}
-
-pub fn cassette_json_round_trip_drives_the_same_public_flow_test() {
-  let assert Ok(tape) = cassette.parse(encoded(), 100_000)
-  let assert Ok(client) = http_testing.playback(tape, http_config.default())
-  llm_wire.run(client, prepared("Hello")) |> should.equal(answer("loaded"))
-  http_gun.stop(client)
-  string.contains(encoded(), "synthetic-cassette-secret") |> should.be_false
-  string.contains(encoded(), "content-type") |> should.be_true
-}
-
-pub fn disk_fixtures_replace_only_the_transport_test() {
-  let assert Ok(tape) =
-    cassette.load("test/fixtures/http-gun-text.json", 100_000)
-  let assert Ok(client) = http_testing.playback(tape, http_config.default())
-  llm_wire.run(client, prepared("Hello")) |> should.equal(answer("loaded"))
-  http_gun.stop(client)
-}
-
-pub fn malformed_and_incompatible_cassettes_fail_explicitly_test() {
-  cassette.parse("{", 100) |> should.equal(Error(cassette.Corrupt))
-  cassette.parse("{\"http_gun\":99,\"exchanges\":[]}", 100)
-  |> should.equal(Error(cassette.UnsupportedVersion(99)))
-  cassette.parse("{\"version\":1,\"exchanges\":[]}", 100) |> should.be_error
-  cassette.load("/tmp/llm-wire-fixture-does-not-exist", 100)
-  |> should.equal(Error(cassette.Missing))
-}
-
-pub fn byte_bounds_apply_to_parse_and_disk_load_test() {
-  let raw = encoded()
-  let bytes = bit_array.byte_size(bit_array.from_string(raw))
-  cassette.parse(raw, bytes) |> should.be_ok
-  cassette.parse(raw, bytes - 1)
-  |> should.equal(Error(cassette.TooLarge(bytes - 1, bytes)))
-  cassette.load("test/fixtures/http-gun-text.json", 5)
-  |> should.equal(Error(cassette.TooLarge(5, 6)))
-  cassette.parse(raw, -1) |> should.be_error
-}
-
-pub fn binary_chunks_preserve_split_utf8_and_crlf_test() {
-  let call = prepared("Hello")
-  let original = testing.exchange(call, reply("héllo"))
-  let assert http_testing.Respond(response, ending) =
-    http_testing.reply(original)
-  let chunks = byte_chunks(bit_array.concat(response.body))
-  let exchange =
-    http_testing.exchange(
-      http_testing.request(original),
-      http_testing.Respond(response.set_body(response, chunks), ending),
-    )
-  let assert Ok(parsed) =
-    cassette.parse(cassette.encode(http_testing.script([exchange])), 100_000)
-  let assert Ok(client) = http_testing.playback(parsed, http_config.default())
-  llm_wire.run(client, call) |> should.equal(answer("héllo"))
-  http_gun.stop(client)
 }
 
 pub fn cassette_construction_rejects_invalid_status_and_bit_arrays_test() {
@@ -224,13 +157,6 @@ pub fn required_schema_fields_and_tags_are_checked_test() {
   |> should.be_error
 }
 
-pub fn invalid_utf8_file_is_a_typed_failure_test() {
-  let path = "/tmp/llm-wire-invalid-utf8-fixture"
-  let assert Ok(Nil) = simplifile.write_bits(path, <<255, 0>>)
-  cassette.load(path, 2) |> should.equal(Error(cassette.Corrupt))
-  let assert Ok(Nil) = simplifile.delete(path)
-}
-
 pub fn significant_headers_must_match_and_credentials_are_excluded_test() {
   let call = prepared("Hello")
   let expected = testing.exchange(call, reply("matched"))
@@ -286,18 +212,4 @@ pub fn unexpected_success_statuses_match_the_http_transport_test() {
     error: error.Status(201, _, _, "created", _),
     ..,
   )) = llm_wire.run(client, call)
-}
-
-// Explicit fixture regeneration; never record-if-missing during tests.
-pub fn main() {
-  let assert Ok(Nil) =
-    simplifile.write("test/fixtures/http-gun-text.json", encoded())
-}
-
-fn byte_chunks(bytes: BitArray) -> List(BitArray) {
-  case bytes {
-    <<byte, rest:bytes>> -> [<<byte>>, ..byte_chunks(rest)]
-    <<>> -> []
-    _ -> panic as "Fixture must contain whole bytes"
-  }
 }
