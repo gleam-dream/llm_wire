@@ -1,9 +1,18 @@
 //// LLM calls use HTTP Gun's sole binary fixture schema and offline client.
 
+import gleam/http
+import gleam/http/request as http_request
+import gleam/http/response
 import gleam/list
 import gleam/option.{None}
+import gleam/string
 import gleeunit/should
+import http_gun
+import http_gun/cassette
+import http_gun/config as http_config
 import http_gun/error as http_error
+import http_gun/redaction
+import http_gun/testing as http_testing
 import http_test_helpers
 import llm_wire
 import llm_wire/error
@@ -39,6 +48,12 @@ fn answer(text: String) -> Result(llm_wire.Outcome(String), llm_wire.Failure) {
   Ok(llm_wire.Answer(text, text, None))
 }
 
+fn encoded() -> String {
+  cassette.encode(
+    http_testing.script([testing.exchange(prepared("Hello"), reply("loaded"))]),
+  )
+}
+
 /// The HTTP Gun reason of a transport failure; panics on any other outcome.
 fn http_reason(
   outcome: Result(llm_wire.Outcome(o), llm_wire.Failure),
@@ -59,6 +74,33 @@ pub fn identical_requests_consume_distinct_replies_in_order_test() {
   // Was `initial_retry_evidence()`: nothing reached a provider.
   http_reason(llm_wire.run(client, call))
   |> should.equal(#(http_error.PlaybackExhausted, llm_wire.NotSent))
+}
+
+pub fn cassette_construction_rejects_invalid_status_and_bit_arrays_test() {
+  let request =
+    http_testing.request(testing.exchange(prepared("Hello"), reply("x")))
+  http_testing.script([
+    http_testing.exchange(
+      request,
+      http_testing.Respond(
+        response.new(99) |> response.set_body([]),
+        http_testing.Finished([]),
+      ),
+    ),
+  ])
+  |> http_testing.playback(http_config.default())
+  |> should.equal(Error(http_gun.InvalidScript(0)))
+  http_testing.script([
+    http_testing.exchange(
+      http_request.set_body(request, <<1:1>>),
+      http_testing.Reject(http_error.new(
+        http_error.ClientClosed,
+        http_error.NotSent,
+      )),
+    ),
+  ])
+  |> http_testing.playback(http_config.default())
+  |> should.equal(Error(http_gun.InvalidScript(0)))
 }
 
 pub fn recorded_status_and_interruption_keep_normal_error_evidence_test() {
@@ -82,6 +124,65 @@ pub fn recorded_status_and_interruption_keep_normal_error_evidence_test() {
   // observation is no longer public, only whether progress streamed.
   interrupted.sent |> should.equal(llm_wire.MaybeSent)
   interrupted.partial_output |> should.be_false
+}
+
+pub fn required_schema_fields_and_tags_are_checked_test() {
+  let raw = encoded()
+  list.each(
+    [
+      "method",
+      "scheme",
+      "host",
+      "port",
+      "path",
+      "query",
+      "headers",
+      "body",
+      "text",
+      "chunks",
+      "lines",
+      "status",
+      "ending",
+      "trailers",
+    ],
+    fn(field) {
+      cassette.parse(
+        string.replace(raw, "\"" <> field <> "\":", "\"missing\":"),
+        100_000,
+      )
+      |> should.be_error
+    },
+  )
+  cassette.parse(string.replace(raw, "\"response\"", "\"unknown\""), 100_000)
+  |> should.be_error
+}
+
+pub fn significant_headers_must_match_and_credentials_are_excluded_test() {
+  let call = prepared("Hello")
+  let expected = testing.exchange(call, reply("matched"))
+  let expected_request = http_testing.request(expected)
+  let wrong =
+    http_testing.exchange(
+      http_request.set_header(expected_request, "openai-project", "significant"),
+      http_testing.reply(expected),
+    )
+  use client <- http_test_helpers.with_script([wrong])
+  let assert #(http_error.PlaybackMismatch(_), _) =
+    http_reason(llm_wire.run(client, call))
+  // Matching is exact for significant headers; excluded credentials don't alter it.
+  let key = http_testing.match_key(redaction.default(), _)
+  key(expected_request)
+  |> should.equal(
+    key(http_request.set_header(
+      expected_request,
+      "authorization",
+      "Bearer different",
+    )),
+  )
+  key(expected_request)
+  |> should.not_equal(key(
+    http_request.Request(..expected_request, method: http.Get),
+  ))
 }
 
 pub fn replayed_partial_stream_preserves_interruption_evidence_test() {
