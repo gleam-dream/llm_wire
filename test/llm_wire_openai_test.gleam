@@ -12,7 +12,7 @@ import llm_wire/internal/sse
 import llm_wire/message
 
 fn event(name: String, data: String) -> sse.ServerSentEvent {
-  sse.ServerSentEvent(event: Some(name), data: data, id: None, retry: None)
+  sse.ServerSentEvent(event: Some(name), data: data)
 }
 
 pub fn openai_refusal_delta_is_reduced_and_terminally_refused_test() {
@@ -184,8 +184,6 @@ pub fn openai_text_stream_test() {
     sse.ServerSentEvent(
       event: Some("response.created"),
       data: "{\"response\": {\"id\": \"resp_1\"}}",
-      id: None,
-      retry: None,
     )
   let assert Ok(#(reducer, progress1)) = openai.step(reducer, ev1).next
   progress1 |> should.equal([])
@@ -195,8 +193,6 @@ pub fn openai_text_stream_test() {
     sse.ServerSentEvent(
       event: Some("response.output_item.added"),
       data: "{\"output_index\": 0, \"item\": {\"id\": \"item_1\", \"type\": \"message\", \"role\": \"assistant\"}}",
-      id: None,
-      retry: None,
     )
   let assert Ok(#(reducer, progress2)) = openai.step(reducer, ev2).next
   progress2 |> should.equal([])
@@ -206,8 +202,6 @@ pub fn openai_text_stream_test() {
     sse.ServerSentEvent(
       event: Some("response.output_text.delta"),
       data: "{\"output_index\": 0, \"item_id\": \"item_1\", \"delta\": \"Hello \"}",
-      id: None,
-      retry: None,
     )
   let assert Ok(#(reducer, progress3)) = openai.step(reducer, ev3).next
   progress3
@@ -218,8 +212,6 @@ pub fn openai_text_stream_test() {
     sse.ServerSentEvent(
       event: Some("response.output_text.delta"),
       data: "{\"output_index\": 0, \"item_id\": \"item_1\", \"delta\": \"world!\"}",
-      id: None,
-      retry: None,
     )
   let assert Ok(#(reducer, progress4)) = openai.step(reducer, ev4).next
   progress4
@@ -230,8 +222,6 @@ pub fn openai_text_stream_test() {
     sse.ServerSentEvent(
       event: Some("response.output_item.done"),
       data: "{\"output_index\": 0, \"item\": {\"id\": \"item_1\", \"type\": \"message\", \"role\": \"assistant\"}}",
-      id: None,
-      retry: None,
     )
   let assert Ok(#(reducer, progress_done)) = openai.step(reducer, ev_done).next
   progress_done |> should.equal([])
@@ -241,8 +231,6 @@ pub fn openai_text_stream_test() {
     sse.ServerSentEvent(
       event: Some("response.completed"),
       data: "{\"response\": {\"id\": \"resp_1\", \"status\": \"completed\", \"usage\": {\"input_tokens\": 10, \"output_tokens\": 5, \"total_tokens\": 15}}}",
-      id: None,
-      retry: None,
     )
   let assert Ok(#(reducer, progress5)) = openai.step(reducer, ev5).next
   progress5
@@ -282,8 +270,6 @@ pub fn openai_interleaved_tool_calls_test() {
     sse.ServerSentEvent(
       event: Some("response.output_item.added"),
       data: "{\"output_index\": 0, \"item\": {\"id\": \"item_1\", \"type\": \"function_call\", \"call_id\": \"call_weather_1\", \"name\": \"get_weather\"}}",
-      id: None,
-      retry: None,
     )
   let assert Ok(#(reducer, _)) = openai.step(reducer, ev1).next
 
@@ -292,8 +278,6 @@ pub fn openai_interleaved_tool_calls_test() {
     sse.ServerSentEvent(
       event: Some("response.output_item.added"),
       data: "{\"output_index\": 1, \"item\": {\"id\": \"item_2\", \"type\": \"function_call\", \"call_id\": \"call_weather_2\", \"name\": \"get_weather\"}}",
-      id: None,
-      retry: None,
     )
   let assert Ok(#(reducer, _)) = openai.step(reducer, ev2).next
 
@@ -302,8 +286,6 @@ pub fn openai_interleaved_tool_calls_test() {
     sse.ServerSentEvent(
       event: Some("response.function_call_arguments.delta"),
       data: "{\"output_index\": 1, \"item_id\": \"item_2\", \"delta\": \"{\\\"city\\\": \\\"Paris\\\"}\"}",
-      id: None,
-      retry: None,
     )
   let assert Ok(#(reducer, p3)) = openai.step(reducer, ev3).next
   // Argument progress uses the application call id, not the item routing id.
@@ -317,8 +299,6 @@ pub fn openai_interleaved_tool_calls_test() {
     sse.ServerSentEvent(
       event: Some("response.function_call_arguments.delta"),
       data: "{\"output_index\": 0, \"item_id\": \"item_1\", \"delta\": \"{\\\"city\\\": \\\"Tokyo\\\"}\"}",
-      id: None,
-      retry: None,
     )
   let assert Ok(#(reducer, p4)) = openai.step(reducer, ev4).next
   p4
@@ -331,8 +311,6 @@ pub fn openai_interleaved_tool_calls_test() {
     sse.ServerSentEvent(
       event: Some("response.output_item.done"),
       data: "{\"output_index\": 0, \"item\": {\"id\": \"item_1\"}}",
-      id: None,
-      retry: None,
     )
   let assert Ok(#(reducer, p5)) = openai.step(reducer, ev5).next
   let expected_call_id1 = "call_weather_1"
@@ -344,8 +322,6 @@ pub fn openai_interleaved_tool_calls_test() {
     sse.ServerSentEvent(
       event: Some("response.output_item.done"),
       data: "{\"output_index\": 1, \"item\": {\"id\": \"item_2\"}}",
-      id: None,
-      retry: None,
     )
   let assert Ok(#(reducer, p6)) = openai.step(reducer, ev6).next
   let expected_call_id2 = "call_weather_2"
@@ -356,8 +332,6 @@ pub fn openai_interleaved_tool_calls_test() {
     sse.ServerSentEvent(
       event: Some("response.completed"),
       data: "{\"response\": {\"id\": \"resp_1\", \"status\": \"completed\", \"usage\": {\"input_tokens\": 20, \"output_tokens\": 30, \"total_tokens\": 50}}}",
-      id: None,
-      retry: None,
     )
   let assert Ok(#(reducer, _)) = openai.step(reducer, ev7).next
 
@@ -393,8 +367,6 @@ pub fn openai_provider_cancellation_is_not_attributed_to_local_owner_test() {
     sse.ServerSentEvent(
       event: Some("response.completed"),
       data: "{\"response\":{\"id\":\"resp_cancelled\",\"status\":\"cancelled\"}}",
-      id: None,
-      retry: None,
     )
   let assert Ok(#(reducer, _)) = openai.step(reducer, completed).next
   case openai.terminal(reducer) {
@@ -410,8 +382,6 @@ pub fn openai_provider_error_test() {
     sse.ServerSentEvent(
       event: Some("error"),
       data: "{\"error\": {\"code\": \"rate_limit\", \"message\": \"Too many requests\"}}",
-      id: None,
-      retry: None,
     )
   let assert Ok(#(reducer, _)) = openai.step(reducer, ev).next
   openai.terminal(reducer)
@@ -430,8 +400,6 @@ pub fn openai_future_extension_test() {
     sse.ServerSentEvent(
       event: Some("response.some_new_feature"),
       data: "{\"info\": 123}",
-      id: None,
-      retry: None,
     )
   let assert Ok(#(_reducer, progress)) = openai.step(reducer, ev).next
   progress
@@ -551,7 +519,7 @@ pub fn openai_a_second_item_done_is_still_a_duplicate_test() {
 }
 
 fn named_event(name: String, data: String) -> sse.ServerSentEvent {
-  sse.ServerSentEvent(event: Some(name), data:, id: None, retry: None)
+  sse.ServerSentEvent(event: Some(name), data:)
 }
 
 fn is_protocol(result: Result(a, error.Error)) -> Bool {

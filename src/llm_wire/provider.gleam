@@ -169,7 +169,7 @@ pub fn encoded(path: String, body: String) -> Encoded {
 
 /// A server-sent event with this event name and data, for tests.
 pub fn event(name: Option(String), data: String) -> Event {
-  sse.ServerSentEvent(event: name, data:, id: None, retry: None)
+  sse.ServerSentEvent(event: name, data:)
 }
 
 /// Step a reducer with one event.

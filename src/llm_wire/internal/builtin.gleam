@@ -1674,10 +1674,7 @@ fn google_signed_turn(
       provider_metadata_bytes_limit: bytes,
     )
   let verified = case
-    google.step(
-      google.new(bounds),
-      sse.ServerSentEvent(None, payload, None, None),
-    ).next
+    google.step(google.new(bounds), sse.ServerSentEvent(None, payload)).next
   {
     Ok(#(reducer, _)) ->
       case google.terminal(reducer) {

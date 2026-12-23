@@ -4,6 +4,11 @@ Release notes begin with the first published version ([ADR 0016](docs/adr/0016-r
 
 ## Unreleased
 
+### Breaking
+
+- **`provider.Event` has no `id` and `retry`.** They serve a client that reconnects to a stream, and a provider call never reconnects. A custom adapter that read them must stop. See the [migration note](docs/MIGRATION.md).
+  - A frame with only an `id` line is no longer an event, as in the server-sent events standard.
+
 ### Fixed
 
 - **Gemini's tool-call arguments keep their numbers exact.** A decimal number passed through a float, so a tool could receive another value: `9007199254740993.0` arrived as `9007199254740992`. Arguments on OpenAI and Anthropic were never affected.

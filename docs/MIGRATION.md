@@ -1,6 +1,16 @@
 # Changes after LLM Wire 0.7.0
 
-These changes are on `main` and not released yet. No signature changes.
+These changes are on `main` and not released yet.
+
+## `provider.Event` has no `id` and `retry`
+
+**What changed.** The event a custom adapter's step receives has two fields, `event` and `data`. `id` and `retry` are gone. A frame that holds only an `id` line no longer reaches the step.
+
+**Why.** The two fields tell a client how to reconnect to a stream. LLM Wire makes one attempt per call and never reconnects, so nothing used them.
+
+**What to do.** Nothing, unless a custom adapter reads `event.id` or `event.retry`, or matches the event without `..`. Remove those reads. `provider.event(name, data)` is unchanged. If your provider sends a value you need, read it from `event.data`.
+
+## Usage in every result
 
 **What changed.** Every result and failure reports the usage of the event that ended the response or, when that event has none, the last `UsageUpdate` before it. `Failure.usage` was `None` when the usage arrived in the event that ended the response, or when the output did not decode after an earlier `UsageUpdate`. It was also `None` when an Anthropic call ended early, such as on a dropped connection or a deadline, when the event that carried the usage was itself refused, and when a classification reply answered no question. A successful result had `usage: None` when a custom adapter sent a `UsageUpdate` and then ended the response without usage.
 

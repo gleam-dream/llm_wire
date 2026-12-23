@@ -23,8 +23,6 @@ pub fn event(elements: Int) -> sse.ServerSentEvent {
     data: "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"name\":\"calc\",\"id\":\"call_1\",\"args\":{\"items\":["
       <> items
       <> "]}}}]}}]}",
-    id: None,
-    retry: None,
   )
 }
 

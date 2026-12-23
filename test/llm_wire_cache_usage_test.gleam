@@ -20,11 +20,11 @@ import llm_wire/openai as openai_options
 import llm_wire/testing
 
 fn data(text: String) -> sse.ServerSentEvent {
-  sse.ServerSentEvent(event: None, data: text, id: None, retry: None)
+  sse.ServerSentEvent(event: None, data: text)
 }
 
 fn named(name: String, text: String) -> sse.ServerSentEvent {
-  sse.ServerSentEvent(event: Some(name), data: text, id: None, retry: None)
+  sse.ServerSentEvent(event: Some(name), data: text)
 }
 
 fn usage(

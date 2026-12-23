@@ -25,7 +25,7 @@ import llm_wire/tool
 import tool_fixtures
 
 fn event(data: String) -> sse.ServerSentEvent {
-  sse.ServerSentEvent(event: None, data: data, id: None, retry: None)
+  sse.ServerSentEvent(event: None, data: data)
 }
 
 fn google_config(key: String, endpoint: String) -> llm_wire.Config {
