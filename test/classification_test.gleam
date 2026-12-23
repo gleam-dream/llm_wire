@@ -1,6 +1,7 @@
 import classification_live_scenario
 import gleam/bit_array
 import gleam/erlang/process
+import gleam/http/response
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/string
@@ -138,6 +139,42 @@ pub fn classification_status_keeps_retry_after_and_completed_evidence_test() {
     llm_wire.ProviderDelay(duration.seconds(9)),
   ))
   http_gun.stop(http)
+}
+
+/// A proxy may answer with a compressed or binary body. The caller still
+/// needs the status and the delay it asks for.
+pub fn classification_error_with_an_unreadable_body_keeps_its_status_test() {
+  let call = prepared()
+  let respond = fn(status) {
+    let http =
+      http_testing.playback(
+        http_testing.script([
+          http_testing.exchange(
+            runtime.http_request(call),
+            http_testing.Respond(
+              response.Response(status, [#("retry-after", "9")], [
+                <<0xff, 0xfe>>,
+              ]),
+              http_testing.Finished([]),
+            ),
+          ),
+        ]),
+        http_config.default(),
+      )
+      |> should.be_ok
+    let failure = classify.run(http, call) |> should.be_error
+    http_gun.stop(http)
+    failure
+  }
+  let failure = respond(503)
+  let assert error.Status(status: 503, body: "", ..) = failure.error
+  llm_wire.advise(failure)
+  |> should.equal(llm_wire.RetryAdvice(
+    llm_wire.MayHelp,
+    llm_wire.ProviderDelay(duration.seconds(9)),
+  ))
+  respond(200).error
+  |> should.equal(error.Protocol("classification response is not UTF-8"))
 }
 
 pub fn classification_malformed_answer_is_typed_and_not_retried_test() {
