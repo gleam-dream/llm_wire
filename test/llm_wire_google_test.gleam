@@ -563,7 +563,7 @@ pub fn google_turn_with_another_call_than_its_raw_part_is_refused_test() {
 
 /// A tool receives the number the model wrote, also one that no float holds,
 /// and Gemini gets the same number back in its signed part.
-pub fn google_arguments_keep_every_number_test() {
+pub fn google_arguments_keep_every_number_test() -> Nil {
   use written <- list.each([
     "9007199254740993.0", "0.12345678901234567891", "1e400", "-1.5e-400",
     "123456789012345678901234567890", "1.00", "1e60",
@@ -578,11 +578,7 @@ pub fn google_arguments_keep_every_number_test() {
   let assert Ok(llm_wire.NeedsTools(turn:, ..)) =
     http_test_helpers.run_reply(
       prepared,
-      testing.events([
-        "data: {\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":["
-        <> signed_part(arguments)
-        <> "]}}]}\n\n",
-      ]),
+      one_part_reply(signed_part(arguments)),
     )
     as written
   let assert [call] = turn.calls
@@ -602,14 +598,61 @@ pub fn google_arguments_keep_every_number_test() {
     |> llm_wire.prepare(config, _)
 }
 
+/// The same, when the call has no signature: the next request then writes the
+/// arguments from the turn's text.
+pub fn google_unsigned_arguments_keep_every_number_test() -> Nil {
+  use written <- list.each(["9007199254740993.0", "1e400"])
+  let part =
+    "{\"functionCall\":{\"args\":{\"x\":"
+    <> written
+    <> "},\"id\":\"call_1\",\"name\":\"calc\"}}"
+  let config =
+    google_options.new("k")
+    |> google_options.config
+    |> llm_wire.with_tool_call_checks(tool.ReportInvalidToolCalls)
+  let request =
+    llm_wire.request("gemini-3.8-flash", [message.User("double it")])
+    |> llm_wire.with_tools([tool_fixtures.int_field_tool("calc", "x")])
+  let assert Ok(prepared) = llm_wire.prepare(config, request)
+  let assert Ok(llm_wire.NeedsTools(turn:, ..)) =
+    http_test_helpers.run_reply(prepared, one_part_reply(part))
+  let assert [call] = turn.calls
+  let assert Ok(next) =
+    llm_wire.request("gemini-3.8-flash", [
+      message.User("double it"),
+      message.Assistant(turn),
+      message.ToolResult("call_1", "14"),
+    ])
+    |> llm_wire.prepare(config, _)
+  assert string.contains(
+    llm_wire.request_json(next),
+    "\"args\":" <> call.arguments_json,
+  )
+}
+
 /// Which of the two the model meant cannot be known.
-pub fn google_arguments_with_a_repeated_name_are_refused_test() {
-  let payload =
-    "{\"candidates\":[{\"content\":{\"parts\":["
-    <> signed_part("{\"x\":1,\"x\":2}")
-    <> "]}}]}"
-  let assert Error(error.Protocol(_)) =
-    google.step(google.new(limits.default()), event(payload)).next
+pub fn google_arguments_with_a_repeated_name_are_refused_test() -> Nil {
+  let config = google_options.new("k") |> google_options.config
+  let assert Ok(prepared) =
+    llm_wire.prepare(
+      config,
+      llm_wire.request("gemini-3.8-flash", [message.User("double it")]),
+    )
+  let assert Error(failure) =
+    http_test_helpers.run_reply(
+      prepared,
+      one_part_reply(signed_part("{\"x\":1,\"x\":2}")),
+    )
+  let assert error.Protocol(_) = failure.error
+  Nil
+}
+
+fn one_part_reply(part: String) -> testing.Reply {
+  testing.events([
+    "data: {\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":["
+    <> part
+    <> "]}}]}\n\n",
+  ])
 }
 
 /// A caller appends the turn it received, whatever the call's arguments were.
