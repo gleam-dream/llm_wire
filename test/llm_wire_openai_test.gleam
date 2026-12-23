@@ -549,3 +549,97 @@ pub fn openai_a_second_item_done_is_still_a_duplicate_test() {
   let assert Error(error.Protocol("Duplicate tool block completion")) =
     run_events([added, delta, arguments_done, item_done, item_done, completed])
 }
+
+fn named_event(name: String, data: String) -> sse.ServerSentEvent {
+  sse.ServerSentEvent(event: Some(name), data:, id: None, retry: None)
+}
+
+fn is_protocol(result: Result(a, error.Error)) -> Bool {
+  case result {
+    Error(error.Protocol(_)) -> True
+    _ -> False
+  }
+}
+
+pub fn openai_duplicate_output_index_is_a_protocol_error_test() {
+  let reducer = openai.new(limits.default())
+  let assert Ok(#(reducer, _)) =
+    openai.step(
+      reducer,
+      named_event(
+        "response.output_item.added",
+        "{\"output_index\": 0, \"item\": {\"id\": \"item_1\", \"type\": \"message\", \"role\": \"assistant\"}}",
+      ),
+    )
+  // Second item with duplicate output_index 0 but different item_id must fail
+  // with a protocol error, not overwrite the index routing.
+  openai.step(
+    reducer,
+    named_event(
+      "response.output_item.added",
+      "{\"output_index\": 0, \"item\": {\"id\": \"item_2\", \"type\": \"message\", \"role\": \"assistant\"}}",
+    ),
+  )
+  |> is_protocol
+  |> should.be_true
+}
+
+pub fn openai_delta_routed_to_another_item_is_a_protocol_error_test() {
+  let reducer = openai.new(limits.default())
+  let assert Ok(#(reducer, _)) =
+    openai.step(
+      reducer,
+      named_event(
+        "response.output_item.added",
+        "{\"output_index\": 0, \"item\": {\"id\": \"item_1\", \"type\": \"message\", \"role\": \"assistant\"}}",
+      ),
+    )
+  let assert Ok(#(reducer, _)) =
+    openai.step(
+      reducer,
+      named_event(
+        "response.output_item.added",
+        "{\"output_index\": 1, \"item\": {\"id\": \"item_2\", \"type\": \"message\", \"role\": \"assistant\"}}",
+      ),
+    )
+  // Delta specifies output_index 0 (item_1) but item_id "item_2"
+  openai.step(
+    reducer,
+    named_event(
+      "response.output_text.delta",
+      "{\"output_index\": 0, \"item_id\": \"item_2\", \"delta\": \"mismatch\"}",
+    ),
+  )
+  |> is_protocol
+  |> should.be_true
+}
+
+pub fn openai_completed_with_an_open_text_block_is_a_protocol_error_test() {
+  let reducer = openai.new(limits.default())
+  let assert Ok(#(reducer, _)) =
+    openai.step(
+      reducer,
+      named_event(
+        "response.output_item.added",
+        "{\"output_index\": 0, \"item\": {\"id\": \"item_1\", \"type\": \"message\", \"role\": \"assistant\"}}",
+      ),
+    )
+  let assert Ok(#(reducer, _)) =
+    openai.step(
+      reducer,
+      named_event(
+        "response.output_text.delta",
+        "{\"output_index\": 0, \"item_id\": \"item_1\", \"delta\": \"unfinished...\"}",
+      ),
+    )
+  // response.completed arriving without response.output_item.done for item_1
+  openai.step(
+    reducer,
+    named_event(
+      "response.completed",
+      "{\"response\": {\"id\": \"resp_1\", \"status\": \"completed\"}}",
+    ),
+  )
+  |> is_protocol
+  |> should.be_true
+}

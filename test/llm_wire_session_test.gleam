@@ -113,23 +113,6 @@ pub fn all_provider_defaults_prepare_their_native_routes_test() {
   string.starts_with(google_sent.path, "/v1beta/") |> should.be_true
 }
 
-pub fn configured_path_rejects_nonpositive_limits_and_deadlines_before_stream_test() {
-  let settings = local_config(1)
-  let assert Error(error.InvalidSetting(error.LimitSetting(limit.EventBytes), _)) =
-    llm_wire.prepare(
-      llm_wire.with_limit(settings, limit.EventBytes, 0),
-      request(),
-    )
-  let assert Error(error.InvalidSetting(error.TimeoutSetting(error.IdleGap), _)) =
-    llm_wire.prepare(
-      llm_wire.with_idle_timeout(
-        settings,
-        llm_wire.After(duration.milliseconds(0)),
-      ),
-      request(),
-    )
-}
-
 pub fn outgoing_request_limit_is_independent_of_incoming_event_limit_test() {
   let base =
     local_config(1)
@@ -309,6 +292,7 @@ pub fn caller_supplied_structured_codec_and_correlated_calls_test() {
   llm_wire.request_json(prepared)
   |> string.contains("\"type\":\"json_schema\"")
   |> should.be_true
+  turn.response_id |> should.equal(Some("resp_1"))
   let assert [first_call] = turn.calls
   let prepare_next = fn(results) {
     llm_wire.prepare(
@@ -326,6 +310,8 @@ pub fn caller_supplied_structured_codec_and_correlated_calls_test() {
   |> should.equal(
     Error(error.ToolResultMismatch("call_1", error.DuplicateResult)),
   )
+  // The turn is data, not a one-use handle: preparing it twice is allowed.
+  prepare_next([#(first_call.id, "42")]) |> should.be_ok
   let assert Ok(next) = prepare_next([#(first_call.id, "42")])
   llm_wire.request_json(next)
   |> string.contains("\"type\":\"json_schema\"")

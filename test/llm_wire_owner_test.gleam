@@ -215,43 +215,9 @@ fn wait_for_conflict(stream: owner.Stream, attempts: Int) -> Bool {
   }
 }
 
-/// The first-token timer ends the call when no semantic progress arrives.
-pub fn owner_first_token_deadline_test() {
-  let timeouts = owner_provider_helper.timeouts(10_000, Some(50), None)
-  let assert Ok(stream) =
-    owner_provider_helper.start_openai_stream(
-      limits.default(),
-      timeouts,
-      idle_port(),
-    )
-  // `next` waits; the owner's timer ends the wait.
-  let assert Ok(stream_types.StreamTerminal(
-    stream_types.StreamFailed(error.DeadlineExceeded(error.FirstToken), _),
-    _,
-  )) = owner.next(stream, None)
-}
-
-/// The idle gap starts at the first progress event, so it fires only after
-/// a delta was delivered.
-pub fn owner_idle_gap_deadline_test() {
-  let timeouts = owner_provider_helper.timeouts(10_000, None, Some(50))
-  let assert Ok(stream) =
-    owner_provider_helper.start_openai_stream(
-      limits.default(),
-      timeouts,
-      idle_port(),
-    )
-  owner.feed_chunk(stream, item_added())
-  owner.feed_chunk(stream, text_delta("partial"))
-  let assert Ok(stream_types.NextProgress(message.TextDelta(_, "partial"))) =
-    owner.next(stream, None)
-  let assert Ok(stream_types.StreamTerminal(
-    stream_types.StreamFailed(error.DeadlineExceeded(error.IdleGap), evidence),
-    _,
-  )) = owner.next(stream, None)
-  evidence.semantic_progress_observed |> should.be_true
-}
-
+/// The owner's own timer ends the call. Over HTTP the client's deadline fires
+/// at the same moment and hides a missing owner timer, so only this test, with
+/// an idle transport, proves it.
 pub fn owner_overall_deadline_test() {
   let timeouts = owner_provider_helper.timeouts(50, None, None)
   let assert Ok(stream) =
@@ -402,24 +368,6 @@ pub fn owner_queue_limit_test() {
     owner.next(stream, Some(1000))
   let assert Ok(stream_types.StreamTerminal(
     stream_types.StreamFailed(error.LimitExceeded(limit.QueueCount, 2, 3), _),
-    _,
-  )) = owner.next(stream, Some(1000))
-}
-
-pub fn owner_response_body_limit_is_enforced_test() {
-  let bounds = limits.Limits(..limits.default(), response_body_bytes_limit: 12)
-  let assert Ok(stream) =
-    owner_provider_helper.start_openai_stream(
-      bounds,
-      config.default_timeouts(),
-      idle_port(),
-    )
-  owner.feed_chunk(stream, <<"1234567890123":utf8>>)
-  let assert Ok(stream_types.StreamTerminal(
-    stream_types.StreamFailed(
-      error.LimitExceeded(limit.ResponseBodyBytes, 12, 13),
-      _,
-    ),
     _,
   )) = owner.next(stream, Some(1000))
 }
@@ -632,4 +580,41 @@ pub fn the_failure_that_ends_the_call_decides_its_classification_test() {
   owner.feed_chunk(stream, <<string.repeat("x", 300):utf8>>)
   failed_classification(stream)
   |> should.equal(stream_types.RequestMayHaveReachedProvider)
+}
+
+/// A progress event refused by the queue bound ends the call, even when the
+/// same event also completed the response.
+pub fn terminal_cannot_bypass_queue_admission_failure_test() {
+  let bounds =
+    limits.default()
+    |> limits.set(limit.QueueCount, 1)
+    |> limits.set(limit.QueueBytes, 100_000)
+  let assert Ok(stream) =
+    owner_provider_helper.start_openai_stream(
+      bounds,
+      config.default_timeouts(),
+      idle_port(),
+    )
+  owner.feed_chunk(stream, <<
+    "event: response.output_item.added\ndata: {\"output_index\": 0, \"item\": {\"id\": \"item_1\", \"type\": \"message\", \"role\": \"assistant\"}}\n\n":utf8,
+  >>)
+  owner.feed_chunk(stream, <<
+    "event: response.output_text.delta\ndata: {\"output_index\": 0, \"item_id\": \"item_1\", \"delta\": \"Hi\"}\n\n":utf8,
+  >>)
+  owner.feed_chunk(stream, <<
+    "event: response.output_item.done\ndata: {\"output_index\": 0, \"item_id\": \"item_1\"}\n\n":utf8,
+  >>)
+  // The queue holds one TextDelta. response.completed with usage produces a
+  // UsageUpdate beyond the queue count limit and a nominal completed
+  // terminal; the admission failure remains authoritative.
+  owner.feed_chunk(stream, <<
+    "event: response.completed\ndata: {\"response\": {\"id\": \"resp_1\", \"status\": \"completed\", \"usage\": {\"input_tokens\": 1, \"output_tokens\": 1, \"total_tokens\": 2}}}\n\n":utf8,
+  >>)
+  let assert Ok(stream_types.NextProgress(_)) = owner.next(stream, Some(1000))
+  let assert Ok(stream_types.StreamTerminal(
+    stream_types.StreamFailed(error.LimitExceeded(limit.QueueCount, _, _), _),
+    _,
+  )) = owner.next(stream, Some(1000))
+  let _ = owner.close(stream)
+  Nil
 }

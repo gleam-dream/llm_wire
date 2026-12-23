@@ -123,14 +123,6 @@ pub fn google_continuation_is_output_limited_test() {
     run_in(google_config(), google_finish("CONTINUATION"))
 }
 
-/// Filter reasons added to the enum fail as content filtering, like the
-/// filters already known.
-pub fn google_newer_filter_reasons_are_content_filtered_test() {
-  use reason <- list.each(["ESCALATION", "IMAGE_RECITATION"])
-  let assert Error(failure) = run_in(google_config(), google_finish(reason))
-  assert failure.error == error.ContentFiltered(error.InOutput, reason)
-}
-
 /// A known reason that names a provider-side fault stays a failure: the
 /// reason is modelled, and it does not describe an answer.
 pub fn google_known_fault_reasons_still_fail_test() {

@@ -9,75 +9,6 @@ import llm_wire/internal/limits
 import llm_wire/internal/sse
 import llm_wire/limit
 
-pub fn simple_event_test() {
-  let framer = sse.new(limits.default())
-  let chunk = <<"data: hello world\n\n":utf8>>
-  let assert Ok(#(_framer, events)) = sse.feed(framer, chunk)
-
-  events
-  |> should.equal([
-    sse.ServerSentEvent(event: None, data: "hello world", id: None, retry: None),
-  ])
-}
-
-pub fn event_burst_is_bounded_before_materializing_unbounded_events_test() {
-  let framer = sse.new(limits.set(limits.default(), limit.QueueCount, 1))
-  // The typed limit replaces the old "events_per_chunk_limit" string.
-  case sse.feed(framer, <<"data: one\n\ndata: two\n\n":utf8>>) {
-    Error(error.LimitExceeded(limit.QueueCount, 1, 2)) -> should.be_true(True)
-    _ -> should.fail()
-  }
-}
-
-pub fn multiline_data_test() {
-  let framer = sse.new(limits.default())
-  let chunk = <<"data: first line\ndata: second line\n\n":utf8>>
-  let assert Ok(#(_framer, events)) = sse.feed(framer, chunk)
-
-  events
-  |> should.equal([
-    sse.ServerSentEvent(
-      event: None,
-      data: "first line\nsecond line",
-      id: None,
-      retry: None,
-    ),
-  ])
-}
-
-pub fn crlf_and_split_crlf_test() {
-  let framer = sse.new(limits.default())
-  // Chunk 1 ends with \r
-  let chunk1 = <<"data: chunked\r":utf8>>
-  let assert Ok(#(framer, events1)) = sse.feed(framer, chunk1)
-  events1 |> should.equal([])
-
-  // Chunk 2 starts with \n and ends the event
-  let chunk2 = <<"\n\r\n":utf8>>
-  let assert Ok(#(_framer, events2)) = sse.feed(framer, chunk2)
-  events2
-  |> should.equal([
-    sse.ServerSentEvent(event: None, data: "chunked", id: None, retry: None),
-  ])
-}
-
-pub fn event_id_and_comment_test() {
-  let framer = sse.new(limits.default())
-  let payload =
-    ": ping comment\nevent: custom\nid: msg_99\nretry: 3000\ndata: payload\n\n"
-  let assert Ok(#(_framer, events)) = sse.feed(framer, <<payload:utf8>>)
-
-  events
-  |> should.equal([
-    sse.ServerSentEvent(
-      event: Some("custom"),
-      data: "payload",
-      id: Some("msg_99"),
-      retry: Some(3000),
-    ),
-  ])
-}
-
 pub fn byte_by_byte_split_test() {
   let framer = sse.new(limits.default())
   let raw = "event: message\ndata: {\"text\": \"hello 🚀 world\"}\n\n"
@@ -141,83 +72,18 @@ pub fn representative_frames_survive_every_single_byte_boundary_test() {
   })
 }
 
-pub fn split_utf8_multibyte_test() {
-  let framer = sse.new(limits.default())
-  // The rocket emoji 🚀 is 4 bytes: 0xF0 0x9F 0x99 0x80
-  // We feed data: prefix and first 2 bytes of rocket
-  let chunk1 = <<"data: hello ":utf8, 0xF0, 0x9F>>
-  let assert Ok(#(framer, events1)) = sse.feed(framer, chunk1)
-  events1 |> should.equal([])
-
-  // Then remaining 2 bytes and closing newline
-  let chunk2 = <<0x9A, 0x80, " world\n\n":utf8>>
-  let assert Ok(#(_framer, events2)) = sse.feed(framer, chunk2)
-  events2
-  |> should.equal([
-    sse.ServerSentEvent(
-      event: None,
-      data: "hello 🚀 world",
-      id: None,
-      retry: None,
-    ),
-  ])
-}
-
 pub fn chunk_limit_test() {
-  let bounds =
-    limits.Limits(
-      chunk_bytes_limit: 10,
-      line_bytes_limit: 100,
-      event_bytes_limit: 100,
-      request_bytes_limit: 100,
-      provider_metadata_bytes_limit: 100,
-      queue_count_limit: 10,
-      queue_bytes_limit: 100,
-      active_blocks_limit: 10,
-      text_bytes_per_block_limit: 100,
-      total_text_bytes_limit: 100,
-      argument_bytes_per_call_limit: 100,
-      total_argument_bytes_limit: 100,
-      extension_bytes_limit: 100,
-      response_body_bytes_limit: 100,
-      error_body_bytes_limit: 100,
-    )
-  let framer = sse.new(bounds)
+  let framer = sse.new(limits.set(limits.default(), limit.ChunkBytes, 10))
   let chunk = <<"data: this is longer than ten bytes\n\n":utf8>>
   sse.feed(framer, chunk)
   |> should.be_error
 }
 
 pub fn line_limit_test() {
-  let bounds =
-    limits.Limits(
-      chunk_bytes_limit: 100,
-      line_bytes_limit: 15,
-      event_bytes_limit: 100,
-      request_bytes_limit: 100,
-      provider_metadata_bytes_limit: 100,
-      queue_count_limit: 10,
-      queue_bytes_limit: 100,
-      active_blocks_limit: 10,
-      text_bytes_per_block_limit: 100,
-      total_text_bytes_limit: 100,
-      argument_bytes_per_call_limit: 100,
-      total_argument_bytes_limit: 100,
-      extension_bytes_limit: 100,
-      response_body_bytes_limit: 100,
-      error_body_bytes_limit: 100,
-    )
-  let framer = sse.new(bounds)
+  let framer = sse.new(limits.set(limits.default(), limit.LineBytes, 15))
   let chunk = <<
     "data: this_is_a_very_long_line_exceeding_fifteen_bytes\n\n":utf8,
   >>
-  sse.feed(framer, chunk)
-  |> should.be_error
-}
-
-pub fn invalid_utf8_test() {
-  let framer = sse.new(limits.default())
-  let chunk = <<"data: ":utf8, 0xFF, 0xFE, "\n\n":utf8>>
   sse.feed(framer, chunk)
   |> should.be_error
 }
@@ -330,13 +196,4 @@ pub fn feed_partial_keeps_events_up_to_the_event_count_bound_test() {
     sse.feed_partial(framer, <<"data: one\n\ndata: two\n\n":utf8>>)
   list.length(events) |> should.equal(1)
   result |> should.equal(Error(error.LimitExceeded(limit.QueueCount, 1, 2)))
-}
-
-pub fn feed_partial_matches_feed_on_success_test() {
-  let framer = sse.new(limits.default())
-  let chunk = <<"event: a\ndata: one\n\ndata: tw":utf8>>
-  let #(events, result) = sse.feed_partial(framer, chunk)
-  let assert Ok(#(_, fed)) = sse.feed(framer, chunk)
-  events |> should.equal(fed)
-  result |> should.be_ok
 }

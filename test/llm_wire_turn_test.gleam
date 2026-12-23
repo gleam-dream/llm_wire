@@ -46,8 +46,9 @@ pub fn caller_can_reuse_a_complete_signed_turn_in_a_fresh_request_test() {
   let assert Ok(next) =
     llm_wire.prepare(google.new("rotated-key") |> google.config, request)
   let body = llm_wire.request_json(next)
-  string.contains(body, "text-sig") |> should.be_true
-  string.contains(body, "call-sig") |> should.be_true
+  // The signed parts keep their order.
+  let assert Ok(#(_, after_text)) = string.split_once(body, "text-sig")
+  string.contains(after_text, "call-sig") |> should.be_true
   string.contains(body, "\"opaque\":true") |> should.be_true
   string.contains(body, "\"output\":\"14\"") |> should.be_true
 }
