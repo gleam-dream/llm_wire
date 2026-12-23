@@ -13,6 +13,7 @@ import llm_wire/internal/adapter
 import llm_wire/internal/anthropic
 import llm_wire/internal/api
 import llm_wire/internal/google
+import llm_wire/internal/json_value
 import llm_wire/internal/limits
 import llm_wire/internal/openai
 import llm_wire/internal/schema
@@ -1660,7 +1661,10 @@ fn google_signed_turn(
   let by_value = fn(call: message.ToolCall) {
     value.parse(call.arguments_json, replay_limits())
     |> result.map(fn(arguments) {
-      #(message.ToolCall(..call, arguments_json: ""), arguments)
+      #(
+        message.ToolCall(..call, arguments_json: ""),
+        json_value.canonical(arguments),
+      )
     })
   }
   let verified = case

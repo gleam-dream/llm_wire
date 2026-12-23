@@ -19,6 +19,7 @@ import llm_wire/internal/classification/batch
 import llm_wire/internal/classification/wire as json_wire
 import llm_wire/internal/endpoint
 import llm_wire/internal/http_client
+import llm_wire/internal/json_value
 import llm_wire/internal/observe
 import llm_wire/limit
 import llm_wire/message
@@ -385,7 +386,7 @@ pub fn receipt_codec(
     use sent <- result.try(json_wire.parse(request))
     use expected <- result.try(json_wire.parse(expected))
     use Nil <- result.try(json_wire.require(
-      json_wire.canonical(sent) == json_wire.canonical(expected),
+      json_value.canonical(sent) == json_value.canonical(expected),
       "saved classifier questions differ from the deployed batch",
     ))
     use decoded <- result.try(
