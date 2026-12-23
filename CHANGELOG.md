@@ -25,6 +25,7 @@ Release notes begin with the first published version ([ADR 0016](docs/adr/0016-r
   - The counts are still lost with an Anthropic `message_start` or `message_delta` that is refused, and with a TypeSafe reply whose answers cannot be parsed.
 - **Every other result reports the last usage too.** `Answer`, `NeedsTools`, `OutputLimited`, `Refused` and `UnrecognizedStop` had `usage: None` when a custom adapter sent a `UsageUpdate` and then ended the response without usage. They now report that update. Usage in the ending event still replaces an earlier update. The built-in adapters report the same usage as before.
 - **A classification error keeps its status when its body cannot be read.** A 503 with a compressed or binary body was reported as `error.Protocol`, without the status or `Retry-After`. It is now `error.Status`, and `llm_wire.advise` says that a retry may help.
+- **A transcription error keeps its status when its body is truncated.** With a client that truncates long bodies (`http_gun.with_body_limit(_, _, Truncate)`), a 429 with a long body was reported as `error.Protocol("truncated transcription response")`, without the status or `Retry-After`. It is now `error.Status`, and `llm_wire.advise` passes on the wait the provider asked for. `Failure.sent` is still `MaybeSent`. A truncated successful reply is still `error.Protocol`.
 
 ## 0.7.0
 
