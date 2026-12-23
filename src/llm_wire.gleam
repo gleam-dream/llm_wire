@@ -67,6 +67,7 @@ import llm_wire/internal/adapter
 import llm_wire/internal/api
 import llm_wire/internal/call
 import llm_wire/internal/config
+import llm_wire/internal/error_body
 import llm_wire/internal/google
 import llm_wire/internal/http_client
 import llm_wire/internal/limits
@@ -167,15 +168,24 @@ pub type Sent {
   /// Nothing reached the network; another attempt cannot repeat any work.
   NotSent
   /// The provider may have received the request and spent tokens on it.
-  /// A failure the provider reports after one of its own hosted tools
-  /// started (Anthropic `server_tool_use`, or an OpenAI hosted tool item
-  /// such as `web_search_call`) is also MaybeSent: that tool may already
-  /// have had its effect.
+  /// Every failure after one of the provider's own hosted tools started
+  /// (Anthropic `server_tool_use`, or an OpenAI hosted tool item such as
+  /// `web_search_call`) is also MaybeSent: that tool may already have had
+  /// its effect.
   MaybeSent
   /// The provider finished its response, with an error status, a reported
-  /// error or content that failed admission, and no provider-hosted tool had
-  /// started. Application tool calls in the failed response do not change
-  /// this: the application runs them, and only after a successful call.
+  /// error or content that failed admission, and LLM Wire saw no
+  /// provider-hosted tool start. Application tool calls in the failed
+  /// response do not change this: the application runs them, and only after a
+  /// successful call.
+  ///
+  /// LLM Wire has no option that turns a hosted tool on, and it does not see
+  /// every one: not Anthropic's MCP connector (`mcp_tool_use`), Gemini's code
+  /// execution and grounding, or a kind of tool it does not know. If your
+  /// gateway or a custom adapter turns such a tool on, `Completed` does not
+  /// say that none ran. A successful outcome never says that one ran, so
+  /// asking again, for example after `OutputLimited`, can run it a second
+  /// time.
   Completed
 }
 
@@ -692,8 +702,8 @@ pub fn next_within(
 fn read(stream: Stream(o), wait: Option(Int)) -> Result(Event(o), ReadError) {
   case owner.next(call.source(stream), wait) {
     Ok(stream_types.NextProgress(progress)) -> Ok(Progress(progress))
-    Ok(stream_types.StreamTerminal(terminal, usage)) ->
-      Ok(Done(outcome(stream, terminal, usage)))
+    Ok(stream_types.StreamTerminal(terminal, observed)) ->
+      Ok(Done(outcome(stream, terminal, observed)))
     Error(stream_types.StreamClosed) -> Error(StreamEnded)
     Error(stream_types.ConcurrentReadConflict) -> Error(ConcurrentRead)
     Error(stream_types.OwnerUnavailable) -> Error(OwnerGone)
@@ -704,7 +714,7 @@ fn read(stream: Stream(o), wait: Option(Int)) -> Result(Event(o), ReadError) {
 fn outcome(
   stream: Stream(o),
   terminal: stream_types.TerminalOutcome,
-  last_usage: Option(Usage),
+  observed: stream_types.Observed,
 ) -> Result(Outcome(o), Failure) {
   let provider = call.provider(stream)
   let turn = fn(text, calls, response_id, provider_data) {
@@ -719,14 +729,13 @@ fn outcome(
   case terminal {
     stream_types.StreamFinished(stream_types.CompletedText(text)) ->
       case call.decode(stream, text) {
-        Ok(#(output, text)) -> Ok(Answer(output:, text:, usage: last_usage))
+        Ok(#(output, text)) -> Ok(Answer(output:, text:, usage: observed.usage))
         Error(#(problem, text)) ->
-          Error(Failure(
+          Error(failure(
             error.InvalidOutput(text, problem),
-            Completed,
-            True,
+            stream_types.ResponseCompleted,
+            observed,
             provider,
-            last_usage,
           ))
       }
     stream_types.StreamFinished(stream_types.CompletedToolCalls(
@@ -739,56 +748,85 @@ fn outcome(
       Ok(NeedsTools(
         turn(text, calls, response_id, provider_data),
         issues,
-        last_usage,
+        observed.usage,
       ))
     stream_types.StreamFinished(stream_types.OutputLimited(text, calls)) ->
-      Ok(OutputLimited(text, calls, last_usage))
+      Ok(OutputLimited(text, calls, observed.usage))
     stream_types.StreamFinished(stream_types.Refused(reason)) ->
-      Ok(Refused(reason, last_usage))
+      Ok(Refused(reason, observed.usage))
     stream_types.StreamFinished(stream_types.UnrecognizedStop(
       reason,
       text,
       calls,
-    )) -> Ok(UnrecognizedStop(reason, text, calls, last_usage))
-    stream_types.StreamFailed(problem, evidence) ->
-      Error(Failure(
-        problem,
-        sent(evidence),
-        evidence.semantic_progress_observed,
-        provider,
-        last_usage,
-      ))
-    stream_types.StreamCancelledLocally(evidence) ->
-      Error(Failure(
+    )) -> Ok(UnrecognizedStop(reason, text, calls, observed.usage))
+    stream_types.StreamFailed(problem, delivery) ->
+      Error(failure(problem, delivery, observed, provider))
+    stream_types.StreamCancelledLocally ->
+      Error(failure(
         error.Cancelled,
-        sent(evidence),
-        evidence.semantic_progress_observed,
+        stream_types.MayHaveReachedProvider,
+        observed,
         provider,
-        last_usage,
       ))
   }
 }
 
-fn sent(evidence: stream_types.RetryEvidence) -> Sent {
-  case evidence.classification {
-    stream_types.NoRequestSent -> NotSent
-    stream_types.RequestMayHaveReachedProvider | stream_types.EffectUnknown ->
-      MaybeSent
-    stream_types.ResponseCompleted -> Completed
-  }
+/// The failure of a call, from what was observed during it. A tool that the
+/// provider ran leaves its effect unknown, however far the reply got.
+@internal
+pub fn failure(
+  problem: error.Error,
+  delivery: stream_types.Delivery,
+  observed: stream_types.Observed,
+  provider: message.Provider,
+) -> Failure {
+  Failure(
+    error: stream_types.reported(problem, observed.error_reply),
+    sent: case observed.hosted_tool, delivery {
+      False, stream_types.NoRequestSent -> NotSent
+      False, stream_types.ResponseCompleted -> Completed
+      False, stream_types.MayHaveReachedProvider | True, _ -> MaybeSent
+    },
+    partial_output: observed.output_started,
+    provider:,
+    usage: observed.usage,
+  )
 }
 
 /// Read the stream to its outcome, discarding progress.
 pub fn collect(stream: Stream(o)) -> Result(Outcome(o), Failure) {
+  // When the owner is gone, what it had observed is too: output may have
+  // started, and only the counts read here are known.
+  collect_from(
+    stream,
+    stream_types.Observed(..stream_types.nothing_observed, output_started: True),
+  )
+}
+
+fn collect_from(
+  stream: Stream(o),
+  observed: stream_types.Observed,
+) -> Result(Outcome(o), Failure) {
   case next(stream) {
-    Ok(Progress(_)) -> collect(stream)
+    Ok(Progress(progress)) ->
+      collect_from(stream, stream_types.with_counts(observed, [progress]))
     Ok(Done(result)) -> result
     Error(_) ->
-      Error(Failure(error.Stopped, MaybeSent, True, call.provider(stream), None))
+      Error(failure(
+        error.Stopped,
+        stream_types.MayHaveReachedProvider,
+        observed,
+        call.provider(stream),
+      ))
   }
 }
 
 /// End the call early. Safe to call more than once.
+///
+/// It does not say what the call cost. The last `message.UsageUpdate` you read
+/// is the newest count you get; counts that arrived after it are lost, and the
+/// provider may charge for more. That one of the provider's own tools started,
+/// or the status of an error reply, is lost too.
 pub fn close(stream: Stream(o)) -> CloseOutcome {
   case owner.close(call.source(stream)) {
     stream_types.ConsumerClosed -> Closed
@@ -817,11 +855,13 @@ pub fn describe_failure(failure: Failure) -> String {
 /// HTTP Gun failures are classified by their `Kind`: unavailable, network
 /// and timeout failures may help; refused destinations, invalid requests
 /// and limits will not, nor will a provider's content filter
-/// (`error.ContentFiltered`): the prompt must change. HTTP statuses 408, 429, 500, 502, 503 and 504 (and
-/// Anthropic's 529) may help. Provider error codes are matched exactly per
-/// provider, in a stream error and in an error status's `code`, where a
-/// known code decides before the status: OpenAI's `insufficient_quota` 429
-/// will not help. A Google `RESOURCE_EXHAUSTED` status whose `QuotaFailure`
+/// (`error.ContentFiltered`): the prompt must change. HTTP statuses 408,
+/// 429, 500, 502, 503 and 504 (and Anthropic's 529) may help. Provider error
+/// codes are matched exactly per provider, in a stream error and in an error
+/// status's `code`, where a known code decides before the status: OpenAI's
+/// `insufficient_quota` 429 will not help. A 429 whose JSON body was cut
+/// before its code could be read is `Unknown`: it may be a passing limit or a
+/// used-up quota. A Google `RESOURCE_EXHAUSTED` status whose `QuotaFailure`
 /// details name a per-day quota will not help unchanged, with `Backoff`;
 /// other quota overruns may help. Prose is never parsed. The `delay` is
 /// `ProviderDelay` when the provider sent a readable `Retry-After` (delay
@@ -871,12 +911,25 @@ pub fn advise(failure: Failure) -> RetryAdvice {
           RetryAdvice(MayHelp, delay(option.or(after, details.retry_delay)))
       }
     }
-    error.Status(status, code, _, _, after) ->
+    error.Status(status, code, _, body, after) ->
       RetryAdvice(
         case option.map(code, assess_code(failure.provider, _)) {
           Some(MayHelp) -> MayHelp
           Some(WillNotHelpUnchanged) -> WillNotHelpUnchanged
-          Some(Unknown) | None -> assess_status(failure.provider, status)
+          Some(Unknown) -> assess_status(failure.provider, status)
+          None ->
+            case status, failure.provider {
+              // A code of a custom provider is never judged.
+              429, message.OpenAI
+              | 429, message.Anthropic
+              | 429, message.Google
+              ->
+                case error_body.is_cut(body) {
+                  True -> Unknown
+                  False -> MayHelp
+                }
+              _, _ -> assess_status(failure.provider, status)
+            }
         },
         delay(after),
       )

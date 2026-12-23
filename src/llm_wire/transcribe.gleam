@@ -23,7 +23,6 @@ import llm_wire/error
 import llm_wire/internal/endpoint
 import llm_wire/internal/http_client
 import llm_wire/internal/observe
-import llm_wire/internal/retry_after
 import llm_wire/limit
 import llm_wire/message
 import llm_wire/telemetry
@@ -208,7 +207,7 @@ pub fn run(
       http_gun.send(client, prepared.request())
       |> result.map_error(fn(problem) {
         failure(
-          http_client.wire_error(problem),
+          http_client.buffered_error(problem),
           case http_error.evidence(problem) {
             http_error.NotSent -> llm_wire.NotSent
             http_error.MaybeSent -> llm_wire.MaybeSent
@@ -284,17 +283,7 @@ fn decode_response(
   reply: response.Response(BitArray),
   truncated: Bool,
 ) -> Result(String, error.Error) {
-  use Nil <- result.try(case reply.status {
-    200 -> Ok(Nil)
-    status ->
-      Error(error.Status(
-        status:,
-        code: None,
-        message: None,
-        body: "",
-        retry_after: retry_after.from_headers(reply.headers),
-      ))
-  })
+  use Nil <- result.try(http_client.check_status(reply.status, reply.headers))
   // After the status: an error reply says more than its missing body.
   use Nil <- result.try(case truncated {
     True -> Error(error.Protocol("truncated transcription response"))

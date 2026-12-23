@@ -1,8 +1,8 @@
 import gleam/erlang/process
 import google_part_encoding_bench
-import llm_wire/internal/google
 import llm_wire/internal/limits
 import llm_wire/message
+import reading
 
 /// One event may carry function-call arguments with a very large array. The
 /// reducer runs inside the call's owner, which cannot serve its timers or a
@@ -13,10 +13,10 @@ pub fn google_large_argument_array_is_read_in_bounded_time_test() {
   let done = process.new_subject()
   let worker =
     process.spawn_unlinked(fn() {
-      let reducer = google.new(limits.default())
+      let reducer = reading.google(limits.default())
       process.send(
         done,
-        google.step(reducer, google_part_encoding_bench.event(80_000)).next,
+        reading.step(reducer, google_part_encoding_bench.event(80_000)),
       )
     })
   let read = process.receive(done, 2000)

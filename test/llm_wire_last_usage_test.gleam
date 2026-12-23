@@ -13,11 +13,9 @@ import llm_wire/classify
 import llm_wire/classify/question
 import llm_wire/error
 import llm_wire/google
-import llm_wire/internal/anthropic as anthropic_reducer
 import llm_wire/internal/config
 import llm_wire/internal/limits
 import llm_wire/internal/owner
-import llm_wire/internal/sse
 import llm_wire/internal/stream_types
 import llm_wire/limit
 import llm_wire/message
@@ -71,6 +69,15 @@ fn scripted(
   failure_in(scripted_config(progress, terminal), scripted_events)
 }
 
+/// The event that ends the response carries `usage(1000, 500)`.
+fn counted(
+  progress: List(message.Progress),
+  terminal: provider.Terminal,
+) -> llm_wire.Failure {
+  ending_config(progress, terminal, [message.UsageUpdate(usage(1000, 500))])
+  |> failure_in(scripted_events)
+}
+
 const scripted_events = ["event: a\ndata: x\n\n", "event: b\ndata: x\n\n"]
 
 /// A provider whose first event reports `progress` and whose second ends the
@@ -79,51 +86,45 @@ fn scripted_config(
   progress: List(message.Progress),
   terminal: provider.Terminal,
 ) -> llm_wire.Config {
+  ending_config(progress, terminal, [])
+}
+
+fn ending_config(
+  progress: List(message.Progress),
+  terminal: provider.Terminal,
+  last: List(message.Progress),
+) -> llm_wire.Config {
   provider.new(
     message.Custom("scripted"),
     "https://provider.invalid",
     fn(_request, _tools, _format) { Ok(provider.encoded("/events", "{}")) },
     fn() {
-      provider.reducer(
-        0,
-        fn(seen, _event) {
-          Ok(
-            #(seen + 1, case seen {
-              0 -> progress
-              _ -> []
-            }),
-          )
-        },
-        fn(seen) {
-          case seen {
-            2 -> Some(terminal)
-            _ -> None
-          }
-        },
-      )
+      provider.reducer(0, fn(seen, _event) {
+        case seen {
+          0 -> provider.continue(1, progress)
+          _ -> provider.end(terminal, last)
+        }
+      })
     },
   )
   |> provider.config
 }
 
 pub fn usage_in_a_failed_terminal_reaches_the_failure_test() {
-  let failure = scripted([], provider.failed(boom, Some(usage(1000, 500))))
+  let failure = counted([], provider.failed(boom))
   assert failure.error == boom
   assert failure.usage == Some(usage(1000, 500))
 }
 
 pub fn usage_in_a_failed_terminal_replaces_an_earlier_update_test() {
   let failure =
-    scripted(
-      [message.UsageUpdate(usage(1000, 1))],
-      provider.failed(boom, Some(usage(1000, 500))),
-    )
+    counted([message.UsageUpdate(usage(1000, 1))], provider.failed(boom))
   assert failure.usage == Some(usage(1000, 500))
 }
 
 pub fn an_earlier_update_stands_when_the_failed_terminal_has_no_usage_test() {
   let failure =
-    scripted([message.UsageUpdate(usage(1000, 1))], provider.failed(boom, None))
+    scripted([message.UsageUpdate(usage(1000, 1))], provider.failed(boom))
   assert failure.error == boom
   assert failure.usage == Some(usage(1000, 1))
 }
@@ -132,11 +133,7 @@ pub fn an_earlier_update_stands_when_the_failed_terminal_has_no_usage_test() {
 /// generated and counted.
 pub fn usage_in_a_terminal_that_fails_admission_reaches_the_failure_test() {
   let call = message.tool_call("call_1", "undeclared", "{}")
-  let failure =
-    scripted(
-      [],
-      provider.tool_calls("", [call], None, None, Some(usage(1000, 500))),
-    )
+  let failure = counted([], provider.tool_calls("", [call], None, None))
   let assert error.Protocol(_) = failure.error
   assert failure.usage == Some(usage(1000, 500))
 }
@@ -146,7 +143,7 @@ pub fn an_earlier_update_stands_when_the_output_is_invalid_test() {
   let failure =
     scripted_config(
       [message.UsageUpdate(usage(1000, 500))],
-      provider.text("not json", None),
+      provider.text("not json"),
     )
     |> failure_of(
       request() |> llm_wire.with_output("count", codec.int()),
@@ -163,8 +160,12 @@ pub fn an_earlier_update_stands_when_the_output_is_invalid_test() {
 fn outcome_after_update(
   terminal: provider.Terminal,
 ) -> llm_wire.Outcome(String) {
+  outcome_of(scripted_config([message.UsageUpdate(usage(1000, 1))], terminal))
+}
+
+fn outcome_of(config: llm_wire.Config) -> llm_wire.Outcome(String) {
   let config =
-    scripted_config([message.UsageUpdate(usage(1000, 1))], terminal)
+    config
     |> llm_wire.with_tool_call_checks(tool.ReportInvalidToolCalls)
   let assert Ok(prepared) = llm_wire.prepare(config, request())
   let assert Ok(outcome) =
@@ -174,38 +175,42 @@ fn outcome_after_update(
 
 pub fn an_earlier_update_stands_on_an_answer_without_usage_test() {
   let assert llm_wire.Answer(text: "Hi", usage: reported, ..) =
-    outcome_after_update(provider.text("Hi", None))
+    outcome_after_update(provider.text("Hi"))
   assert reported == Some(usage(1000, 1))
 }
 
 pub fn an_earlier_update_stands_on_needs_tools_without_usage_test() {
   let call = message.tool_call("call_1", "undeclared", "{}")
   let assert llm_wire.NeedsTools(usage: reported, ..) =
-    outcome_after_update(provider.tool_calls("", [call], None, None, None))
+    outcome_after_update(provider.tool_calls("", [call], None, None))
   assert reported == Some(usage(1000, 1))
 }
 
 pub fn an_earlier_update_stands_on_output_limited_without_usage_test() {
   let assert llm_wire.OutputLimited(partial_text: "Hi", usage: reported, ..) =
-    outcome_after_update(provider.output_limited("Hi", [], None))
+    outcome_after_update(provider.output_limited("Hi", []))
   assert reported == Some(usage(1000, 1))
 }
 
 pub fn an_earlier_update_stands_on_refused_without_usage_test() {
   let assert llm_wire.Refused(reason: "no", usage: reported) =
-    outcome_after_update(provider.refused("no", None))
+    outcome_after_update(provider.refused("no"))
   assert reported == Some(usage(1000, 1))
 }
 
 pub fn an_earlier_update_stands_on_unrecognized_stop_without_usage_test() {
   let assert llm_wire.UnrecognizedStop(reason: "new", usage: reported, ..) =
-    outcome_after_update(provider.unrecognized_stop("new", "Hi", [], None))
+    outcome_after_update(provider.unrecognized_stop("new", "Hi", []))
   assert reported == Some(usage(1000, 1))
 }
 
 pub fn usage_in_the_terminal_replaces_an_earlier_update_on_an_answer_test() {
   let assert llm_wire.Answer(usage: reported, ..) =
-    outcome_after_update(provider.text("Hi", Some(usage(1000, 500))))
+    outcome_of(
+      ending_config([message.UsageUpdate(usage(1000, 1))], provider.text("Hi"), [
+        message.UsageUpdate(usage(1000, 500)),
+      ]),
+    )
   assert reported == Some(usage(1000, 500))
 }
 
@@ -291,23 +296,6 @@ pub fn anthropic_error_before_message_start_has_no_usage_test() {
   assert failure.usage == None
 }
 
-/// The counts of message_start are partial: they reach the caller only on
-/// the failure, never as a usage update of a response still running.
-pub fn anthropic_partial_usage_is_not_reported_as_an_update_test() {
-  let step = fn(reducer, name, data) {
-    let assert Ok(#(reducer, progress)) =
-      anthropic_reducer.step(
-        reducer,
-        sse.ServerSentEvent(event: Some(name), data:),
-      ).next
-    assert progress == []
-    reducer
-  }
-  anthropic_reducer.new(limits.default())
-  |> step("message_start", anthropic_start_data)
-  |> step("error", anthropic_error_data)
-}
-
 const anthropic_text_events = [
   "event: message_start\ndata: " <> anthropic_start_data <> "\n\n",
   "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
@@ -369,8 +357,9 @@ pub fn google_usage_beside_a_refused_part_reaches_the_failure_test() {
   assert failure.usage == Some(usage(1000, 2))
 }
 
-/// The update itself is what overflows the queue, because nobody read.
-pub fn usage_in_an_update_the_full_queue_refuses_is_kept_test() {
+/// Nobody read, and the queue has room for one item. The next read gets the
+/// newest counts, and the failure carries them too.
+pub fn a_slow_reader_gets_the_newest_counts_first_test() {
   let assert Ok(stream) =
     owner_provider_helper.start_anthropic_stream_with_tools(
       limits.default() |> limits.set(limit.QueueCount, 1),
@@ -384,11 +373,20 @@ pub fn usage_in_an_update_the_full_queue_refuses_is_kept_test() {
   owner.feed_chunk(stream, <<
     "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{},\"usage\":{\"output_tokens\":50}}\n\n":utf8,
   >>)
-  let assert Ok(stream_types.NextProgress(_)) = owner.next(stream, Some(1000))
+  owner.feed_chunk(stream, <<
+    "event: error\ndata: ":utf8,
+    anthropic_error_data:utf8,
+    "\n\n":utf8,
+  >>)
+  let assert Ok(stream_types.NextProgress(message.UsageUpdate(shown))) =
+    owner.next(stream, Some(1000))
+  assert Some(shown) == anthropic_usage(50)
+  let assert Ok(stream_types.NextProgress(message.TextDelta(..))) =
+    owner.next(stream, Some(1000))
   let assert Ok(stream_types.StreamTerminal(outcome, reported)) =
     owner.next(stream, Some(1000))
-  let assert stream_types.StreamFailed(error.LimitExceeded(..), _) = outcome
-  assert reported == anthropic_usage(50)
+  let assert stream_types.StreamFailed(error.Provider(..), _) = outcome
+  assert reported.usage == anthropic_usage(50)
 }
 
 /// The caller stops waiting; the counts so far come with the timeout.
@@ -402,13 +400,15 @@ pub fn a_timeout_keeps_the_usage_reported_so_far_test() {
     )
   let assert [start, ..] = anthropic_text_events
   owner.feed_chunk(stream, <<start:utf8>>)
+  let assert Ok(stream_types.NextProgress(message.UsageUpdate(_))) =
+    owner.next(stream, Some(2000))
   let assert Ok(stream_types.StreamTerminal(outcome, reported)) =
     owner.next(stream, Some(2000))
   let assert stream_types.StreamFailed(
     error.DeadlineExceeded(error.WholeCall),
     _,
   ) = outcome
-  assert reported == anthropic_usage(1)
+  assert reported.usage == anthropic_usage(1)
 }
 
 // --- Classification ----------------------------------------------------------

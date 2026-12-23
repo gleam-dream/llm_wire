@@ -1,5 +1,8 @@
-import gleam/option.{type Option}
+import gleam/list
+import gleam/option.{type Option, None, Some}
+import gleam/time/duration.{type Duration}
 import llm_wire/error.{type Error}
+import llm_wire/internal/error_body
 import llm_wire/message.{type Progress, type ToolCall, type Usage}
 import llm_wire/tool.{type ToolCallIssue}
 
@@ -24,32 +27,79 @@ pub type Outcome {
   )
 }
 
-/// What the runtime observed about delivery when a call ended.
-pub type RetryClassification {
+/// How far the request and its reply got when the call ended.
+pub type Delivery {
   NoRequestSent
-  RequestMayHaveReachedProvider
-  EffectUnknown
+  MayHaveReachedProvider
   /// The provider finished its response, with an error or invalid content.
   ResponseCompleted
 }
 
-pub type RetryEvidence {
-  RetryEvidence(
-    classification: RetryClassification,
-    semantic_progress_observed: Bool,
-  )
-}
-
 pub type TerminalOutcome {
   StreamFinished(outcome: Outcome)
-  StreamFailed(error: Error, retry: RetryEvidence)
-  StreamCancelledLocally(retry: RetryEvidence)
+  StreamFailed(error: Error, delivery: Delivery)
+  StreamCancelledLocally
 }
 
 pub type ReadResult {
   NextProgress(Progress)
-  /// `usage` is the last usage the stream reported, kept for failures.
-  StreamTerminal(TerminalOutcome, usage: Option(Usage))
+  StreamTerminal(TerminalOutcome, observed: Observed)
+}
+
+/// Facts learned during a call. They stay true however it ends.
+pub type Observed {
+  Observed(
+    /// The last usage the provider reported.
+    usage: Option(Usage),
+    /// A tool that the provider runs itself started.
+    hosted_tool: Bool,
+    /// The first piece of output was accepted.
+    output_started: Bool,
+    error_reply: Option(ErrorReply),
+  )
+}
+
+/// An answer with an error status. The status and the wait are known at its
+/// head. `body` is what has arrived of the body.
+pub type ErrorReply {
+  ErrorReply(status: Int, retry_after: Option(Duration), body: BitArray)
+}
+
+pub const nothing_observed =
+  Observed(
+    usage: None,
+    hosted_tool: False,
+    output_started: False,
+    error_reply: None,
+  )
+
+/// Adds the counts in `progress`: each update replaces the last.
+pub fn with_counts(observed: Observed, progress: List(Progress)) -> Observed {
+  let usage =
+    list.fold(progress, observed.usage, fn(last, item) {
+      case item {
+        message.UsageUpdate(usage) -> Some(usage)
+        _ -> last
+      }
+    })
+  Observed(..observed, usage:)
+}
+
+/// What a failed call reports. The provider's refusal says what to do next,
+/// so it outranks what then broke its body off. A caller who cancelled knows
+/// why the call ended.
+pub fn reported(problem: Error, error_reply: Option(ErrorReply)) -> Error {
+  case problem, error_reply {
+    error.Cancelled, _ | _, None -> problem
+    _, Some(reply) -> status_error(reply)
+  }
+}
+
+pub fn status_error(reply: ErrorReply) -> Error {
+  let ErrorReply(status:, retry_after:, body:) = reply
+  let body = error_body.text(body)
+  let #(code, message) = error_body.read(body)
+  error.Status(status:, code:, message:, body:, retry_after:)
 }
 
 pub type ReadError {

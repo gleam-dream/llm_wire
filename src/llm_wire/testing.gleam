@@ -641,13 +641,7 @@ pub fn config() -> llm_wire.Config {
     message.Custom("scripted"),
     "https://scripted.llm-wire.invalid",
     encode_request,
-    fn() {
-      provider.reducer(
-        Turn(text: "", calls: [], usage: None, terminal: None),
-        step,
-        fn(state: Turn) { state.terminal },
-      )
-    },
+    fn() { provider.reducer(Turn(text: "", calls: []), step) },
   )
   |> provider.config
 }
@@ -701,12 +695,7 @@ fn sse_event(name: String, data: json.Json) -> String {
 }
 
 type Turn {
-  Turn(
-    text: String,
-    calls: List(message.ToolCall),
-    usage: Option(Usage),
-    terminal: Option(adapter.Terminal),
-  )
+  Turn(text: String, calls: List(message.ToolCall))
 }
 
 fn encode_request(
@@ -813,77 +802,60 @@ fn assistant_calls(text: String, calls: List(message.ToolCall)) -> json.Json {
   ])
 }
 
-fn step(
+fn step(turn: Turn, event: adapter.Event) -> adapter.Step(Turn) {
+  case reduce(turn, event) {
+    Ok(step) -> step
+    Error(problem) -> adapter.reject(problem, [])
+  }
+}
+
+fn reduce(
   turn: Turn,
   event: adapter.Event,
-) -> Result(#(Turn, List(message.Progress)), error.Error) {
-  case turn.terminal, event.event {
-    Some(_), _ -> Error(error.Protocol("Scripted event after end"))
-    None, Some("text") -> {
+) -> Result(adapter.Step(Turn), error.Error) {
+  case event.event {
+    Some("text") -> {
       use text <- parse(event.data, decode.at(["text"], decode.string))
       Ok(
-        #(Turn(..turn, text: turn.text <> text), [message.TextDelta("0", text)]),
+        adapter.continue(Turn(..turn, text: turn.text <> text), [
+          message.TextDelta("0", text),
+        ]),
       )
     }
-    None, Some("tool_call") -> {
+    Some("tool_call") -> {
       use #(raw_id, raw_name, arguments) <- parse(event.data, call_decoder())
       use id <- result.try(ids.call_id(raw_id))
       use name <- result.try(ids.provider_tool_name(raw_name))
+      let calls = [message.tool_call(id, name, arguments), ..turn.calls]
       Ok(
-        #(
-          Turn(..turn, calls: [
-            message.tool_call(id, name, arguments),
-            ..turn.calls
-          ]),
-          [
-            message.ToolArgumentsDelta(id, arguments),
-          ],
-        ),
+        adapter.continue(Turn(..turn, calls:), [
+          message.ToolArgumentsDelta(id, arguments),
+        ]),
       )
     }
-    None, Some("usage") -> {
+    Some("usage") -> {
       use usage <- parse(event.data, usage_decoder())
-      Ok(#(Turn(..turn, usage: Some(usage)), [message.UsageUpdate(usage)]))
+      Ok(adapter.continue(turn, [message.UsageUpdate(usage)]))
     }
-    None, Some("error") -> {
+    Some("error") -> {
       use #(code, reason) <- parse(event.data, error_decoder())
-      Ok(
-        #(
-          Turn(
-            ..turn,
-            terminal: Some(adapter.Failed(
-              error.Provider(Some(code), reason),
-              turn.usage,
-              False,
-            )),
-          ),
-          [],
-        ),
-      )
+      Ok(adapter.end(adapter.Failed(error.Provider(Some(code), reason)), []))
     }
-    None, Some("end") -> {
+    Some("end") -> {
       use #(stop, reason) <- parse(event.data, end_decoder())
       let calls = list.reverse(turn.calls)
       let terminal = case stop, calls {
-        "complete", [] -> Ok(adapter.Text(turn.text, turn.usage))
+        "complete", [] -> Ok(adapter.Text(turn.text))
         "tool_calls", [_, ..] ->
-          Ok(adapter.ToolCalls(turn.text, calls, None, None, turn.usage))
-        "refusal", [] -> Ok(adapter.Refusal(reason, turn.usage))
-        "length", _ -> Ok(adapter.OutputLimited(turn.text, calls, turn.usage))
+          Ok(adapter.ToolCalls(turn.text, calls, None, None))
+        "refusal", [] -> Ok(adapter.Refusal(reason))
+        "length", _ -> Ok(adapter.OutputLimited(turn.text, calls))
         "unrecognized", _ ->
-          Ok(adapter.UnrecognizedStop(reason, turn.text, calls, turn.usage))
+          Ok(adapter.UnrecognizedStop(reason, turn.text, calls))
         "filtered", _ ->
-          Ok(adapter.Failed(
-            error.ContentFiltered(error.InOutput, reason),
-            turn.usage,
-            False,
-          ))
+          Ok(adapter.Failed(error.ContentFiltered(error.InOutput, reason)))
         "blocked", [] ->
-          Ok(adapter.Failed(
-            error.ContentFiltered(error.InPrompt, reason),
-            turn.usage,
-            False,
-          ))
+          Ok(adapter.Failed(error.ContentFiltered(error.InPrompt, reason)))
         _, _ ->
           Error(error.Protocol(
             "Scripted end does not match its calls: "
@@ -893,10 +865,10 @@ fn step(
             <> " calls",
           ))
       }
-      use terminal <- result.try(terminal)
-      Ok(#(Turn(..turn, terminal: Some(terminal)), []))
+      use terminal <- result.map(terminal)
+      adapter.end(terminal, [])
     }
-    None, other ->
+    other ->
       Error(error.Protocol(
         "Unknown scripted event: " <> option.unwrap(other, "<unnamed>"),
       ))

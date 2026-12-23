@@ -48,9 +48,9 @@ pub type Error {
   /// `"insufficient_quota"` or `"context_length_exceeded"`; Anthropic's
   /// `error.type`, such as `"overloaded_error"`; Google's `error.status`,
   /// such as `"RESOURCE_EXHAUSTED"`. Each is `None` when the body does not
-  /// carry it, as with a proxy's page. `body` is the body as sent, at most
-  /// `limit.ErrorBodyBytes`. `retry_after` comes from a `Retry-After` header
-  /// in seconds or as an HTTP date.
+  /// carry it, as with a proxy's page. `body` is what arrived of the body,
+  /// at most `limit.ErrorBodyBytes`. `retry_after` comes from a `Retry-After`
+  /// header in seconds or as an HTTP date.
   Status(
     status: Int,
     code: Option(String),

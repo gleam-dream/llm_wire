@@ -307,10 +307,6 @@ fn collect_before(
 
 // --- a custom adapter --------------------------------------------------------
 
-type AcmeState {
-  AcmeState(text: String, usage: Option(message.Usage), done: Bool)
-}
-
 /// A provider the built-in adapters do not cover: it streams `delta`
 /// events and ends with `done`. The key stays inside the header closure.
 pub fn acme_config(api_key: String) -> llm_wire.Config {
@@ -318,7 +314,7 @@ pub fn acme_config(api_key: String) -> llm_wire.Config {
     message.Custom("acme"),
     "https://llm.acme.test/v1",
     acme_encode,
-    fn() { provider.reducer(AcmeState("", None, False), acme_step, acme_end) },
+    fn() { provider.reducer("", acme_step) },
   )
   |> provider.with_headers(fn() { [#("authorization", "Bearer " <> api_key)] })
   |> provider.config
@@ -347,37 +343,28 @@ fn acme_encode(
   ))
 }
 
-fn acme_step(
-  state: AcmeState,
-  event: provider.Event,
-) -> Result(#(AcmeState, List(message.Progress)), error.Error) {
+/// The state is the text so far.
+fn acme_step(text: String, event: provider.Event) -> provider.Step(String) {
   case event.event {
     Some("delta") ->
-      Ok(
-        #(AcmeState(..state, text: state.text <> event.data), [
-          message.TextDelta("0", event.data),
-        ]),
-      )
+      provider.continue(text <> event.data, [message.TextDelta("0", event.data)])
     Some("done") ->
       case int.parse(event.data) {
-        Ok(tokens) -> {
-          let usage = message.Usage(0, tokens, tokens, None, None, None)
-          Ok(
-            #(AcmeState(..state, usage: Some(usage), done: True), [
-              message.UsageUpdate(usage),
-            ]),
-          )
-        }
-        Error(Nil) -> Error(error.Protocol("done carries a token count"))
+        Ok(tokens) ->
+          provider.end(provider.text(text), [
+            message.UsageUpdate(message.Usage(
+              0,
+              tokens,
+              tokens,
+              None,
+              None,
+              None,
+            )),
+          ])
+        Error(Nil) ->
+          provider.reject(error.Protocol("done carries a token count"), [])
       }
-    _ -> Ok(#(state, []))
-  }
-}
-
-fn acme_end(state: AcmeState) -> Option(provider.Terminal) {
-  case state.done {
-    True -> Some(provider.text(state.text, state.usage))
-    False -> None
+    _ -> provider.continue(text, [])
   }
 }
 

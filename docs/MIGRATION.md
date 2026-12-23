@@ -2,13 +2,120 @@
 
 These changes are on `main` and not released yet.
 
+| Change                                                                                                   | Who must act                                                               |
+| -------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| [A custom adapter's step says what one event showed](#a-custom-adapters-step-says-what-one-event-showed) | Everyone who wrote an adapter with `llm_wire/provider`                     |
+| [`provider.Event` has no `id` and `retry`](#providerevent-has-no-id-and-retry)                           | Custom adapters that read them                                             |
+| [An error reply that breaks off is a `Status`](#an-error-reply-that-breaks-off-is-a-status)              | Code that retries only on `MayHelp`, or reads `error.kind` or `error.name` |
+| [A usage update is a running total](#a-usage-update-is-a-running-total)                                  | Code that adds `UsageUpdate` values together                               |
+| [A transcription deadline is `DeadlineExceeded`](#a-transcription-deadline-is-deadlineexceeded)          | Code that handles a transcription failure                                  |
+| [Gemini's numbers are exact](#geminis-numbers-are-exact)                                                 | Code that parses `arguments_json` itself                                   |
+
+## A custom adapter's step says what one event showed
+
+**What changed.** `provider.reducer` takes a state and one function. That function reads an event and answers with one of three steps. There is no second function that is asked for the ending.
+
+| The step returns                     | It means                                                                        | `Failure.sent` |
+| ------------------------------------ | ------------------------------------------------------------------------------- | -------------- |
+| `provider.continue(state, progress)` | the reply goes on                                                               |                |
+| `provider.end(terminal, progress)`   | the provider finished; with `provider.failed(error)`, it finished with an error | `Completed`    |
+| `provider.reject(error, progress)`   | the event is not acceptable, and the provider had not finished                  | `MaybeSent`    |
+
+`provider.text`, `tool_calls`, `output_limited`, `refused`, `unrecognized_stop` and `failed` take no usage. `provider.step`, `provider.terminal` and `provider.event` are gone.
+
+**Why.** Usage could travel in two ways, and an ending could lose what an earlier event had shown ([ADR 0035](https://github.com/gleam-dream/llm_wire/blob/main/docs/adr/0035-let-a-step-state-what-its-event-showed.md)).
+
+**What to do.** Merge the two functions into one, and drop the fields of the state that only remembered the ending:
+
+```gleam
+// Before: provider.reducer(State("", None, False), step, terminal)
+fn step(state: State, event: provider.Event) {
+  case event.event {
+    Some("delta") ->
+      Ok(#(State(..state, text: state.text <> event.data), [
+        message.TextDelta("0", event.data),
+      ]))
+    Some("done") ->
+      case read_usage(event.data) {
+        Ok(usage) ->
+          Ok(#(State(..state, usage: Some(usage), done: True), []))
+        Error(Nil) -> Error(error.Protocol("done carries a token count"))
+      }
+    _ -> Ok(#(state, []))
+  }
+}
+
+fn terminal(state: State) {
+  case state.done {
+    True -> Some(provider.text(state.text, state.usage))
+    False -> None
+  }
+}
+
+// After: provider.reducer("", step)
+fn step(text: String, event: provider.Event) -> provider.Step(String) {
+  case event.event {
+    Some("delta") ->
+      provider.continue(text <> event.data, [message.TextDelta("0", event.data)])
+    Some("done") ->
+      case read_usage(event.data) {
+        Ok(usage) ->
+          provider.end(provider.text(text), [message.UsageUpdate(usage)])
+        Error(Nil) ->
+          provider.reject(error.Protocol("done carries a token count"), [])
+      }
+    _ -> provider.continue(text, [])
+  }
+}
+```
+
+**The compiler does not catch these four.** Check them by hand:
+
+1. **A final count that is not sent.** Send it as a `UsageUpdate` in the step that ends the reply. Without it the call reports no usage.
+2. **A partial count that stands as the final one.** This happens when you send partial counts and drop the last.
+3. **A hosted tool that is not marked.** If your provider runs tools itself, pass the step that sees one start through `provider.hosted_tool_started`. Without it a failure can say `Completed`, although the tool may have done something.
+4. **`reject` where you mean `end(failed(..))`,** or the other way round. The table above shows what each says in `sent`.
+
+Tests that called `provider.step` or `provider.terminal` run the adapter through a scripted client instead, with `llm_wire/testing`.
+
 ## `provider.Event` has no `id` and `retry`
 
 **What changed.** The event a custom adapter's step receives has two fields, `event` and `data`. `id` and `retry` are gone. A frame that holds only an `id` line no longer reaches the step, so it no longer restarts the idle timer (`IdleGap`) either. A provider that keeps a quiet stream open with such frames alone can now run into that timer.
 
 **Why.** The two fields tell a client how to reconnect to a stream. LLM Wire makes one attempt per call and never reconnects, so nothing used them.
 
-**What to do.** Nothing, unless a custom adapter reads `event.id` or `event.retry`, or matches the event without `..`. Remove those reads. `provider.event(name, data)` is unchanged. If your provider sends a value you need, read it from `event.data`.
+**What to do.** Nothing, unless a custom adapter reads `event.id` or `event.retry`, or matches the event without `..`. Remove those reads. If your provider sends a value you need, read it from `event.data`.
+
+## An error reply that breaks off is a `Status`
+
+**What changed.** A provider can answer with an error status, and a deadline, a dropped connection or a size limit can then cut the body. The error was `DeadlineExceeded`, `Http` or `LimitExceeded`. It is now `error.Status`, with the status, the `Retry-After` and the part of the body that arrived. This holds for generation, classification and transcription.
+
+**Why.** The status and the wait say what to do next, and they were lost ([ADR 0036](https://github.com/gleam-dream/llm_wire/blob/main/docs/adr/0036-report-an-error-reply-from-its-head.md)).
+
+**What to do.** Decide what your code does with `Unknown`. For a 429 whose JSON body was cut, `llm_wire.advise` now answers `Unknown`: the lost part may say that a quota is used up. If you retry only on `MayHelp`, you stop retrying there. To go on as before, for a limited number of attempts:
+
+```gleam
+// Before
+case advice.prospect {
+  llm_wire.MayHelp -> retry_later(advice.delay)
+  _ -> give_up()
+}
+
+// After
+case advice.prospect {
+  llm_wire.MayHelp -> retry_later(advice.delay)
+  llm_wire.Unknown if attempts < 3 -> retry_later(advice.delay)
+  _ -> give_up()
+}
+```
+
+`error.kind` and `error.name` of such a failure change too, in logs and stored records.
+
+## A usage update is a running total
+
+**What changed.** A read gets the newest `UsageUpdate`, and older ones that nobody had read are dropped. An update can come before text that arrived earlier. Anthropic sends one more, near the start, with the input tokens.
+
+**What to do.** Take the last update; never add them together. The outcome carries the last one.
 
 ## A transcription deadline is `DeadlineExceeded`
 
@@ -36,8 +143,6 @@ Names and kinds change too, in logs, stored records and code that reads them:
 | `error.name` of a passed deadline | `http.deadline_exceeded` | `deadline_exceeded.whole_call` |
 | `error.name` of a cancellation    | `http.cancelled`         | `cancelled`                    |
 | `error.kind` of a cancellation    | `Transport`              | `Ended`                        |
-
-**What is lost.** When the deadline passes while the response body is being read, the error no longer holds the response's status and headers. `llm_wire.advise` then cannot see a `Retry-After`: after a 429 with `Retry-After: 9` it gave `ProviderDelay` of 9 seconds, and now gives `Backoff`. In every other case the advice is the same. `Failure.sent` does not change.
 
 ## Gemini's numbers are exact
 

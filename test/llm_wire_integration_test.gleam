@@ -577,8 +577,9 @@ pub fn a_success_status_without_an_event_stream_is_refused_test() {
   fake_server.stop(server)
 }
 
-/// An error status body is retained only up to `ErrorBodyBytes`.
-pub fn an_error_body_past_its_bound_fails_with_the_limit_test() {
+/// An error status body is retained only up to `ErrorBodyBytes`. Past it the
+/// status still says what the provider answered.
+pub fn an_error_body_past_its_bound_keeps_the_status_test() {
   use owned_http <- http_test_helpers.with_client
   let assert Ok(server) = fake_server.start()
   process.spawn_unlinked(fn() {
@@ -601,8 +602,8 @@ pub fn an_error_body_past_its_bound_fails_with_the_limit_test() {
       [],
     )
   let assert Error(failure) = opening_failure(result)
-  let assert error.LimitExceeded(limit.ErrorBodyBytes, 16, measured) =
+  let assert error.Status(status: 500, body: "xxxxxxxxxxxxxxxx", ..) =
     failure.error
-  { measured > 16 } |> should.be_true
+  assert failure.sent == llm_wire.MaybeSent
   fake_server.stop(server)
 }

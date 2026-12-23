@@ -10,7 +10,7 @@ import gleam/erlang/process
 import gleam/int
 import gleam/json
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{Some}
 import gleam/string
 import gleam/time/duration
 import gleeunit/should
@@ -61,10 +61,6 @@ fn google_options() -> google.Options {
   google.new(padded()) |> google.with_api_version("v1")
 }
 
-type CustomState {
-  CustomState(text: String, done: Bool)
-}
-
 /// A custom adapter whose credential lives only in its header closure.
 fn custom_adapter() -> provider.Adapter {
   let key = padded() |> string.trim
@@ -78,27 +74,16 @@ fn custom_adapter() -> provider.Adapter {
       ))
     },
     fn() {
-      provider.reducer(
-        CustomState("", False),
-        fn(state: CustomState, event: provider.Event) {
-          case event.event {
-            Some("text") ->
-              Ok(
-                #(CustomState(..state, text: state.text <> event.data), [
-                  message.TextDelta("0", event.data),
-                ]),
-              )
-            Some("done") -> Ok(#(CustomState(..state, done: True), []))
-            _ -> Ok(#(state, []))
-          }
-        },
-        fn(state: CustomState) {
-          case state.done {
-            True -> Some(provider.text(state.text, None))
-            False -> None
-          }
-        },
-      )
+      provider.reducer("", fn(text, event: provider.Event) {
+        case event.event {
+          Some("text") ->
+            provider.continue(text <> event.data, [
+              message.TextDelta("0", event.data),
+            ])
+          Some("done") -> provider.end(provider.text(text), [])
+          _ -> provider.continue(text, [])
+        }
+      })
     },
   )
   |> provider.with_headers(fn() { [#("authorization", "Bearer " <> key)] })

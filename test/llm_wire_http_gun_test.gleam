@@ -54,11 +54,9 @@ pub fn reducer_exception_releases_http_and_preserves_shared_client_test() {
       "http://127.0.0.1:" <> int.to_string(server.port),
       fn(_request, _tools, _format) { Ok(provider.encoded("/events", "{}")) },
       fn() {
-        provider.reducer(
-          Nil,
-          fn(_, _) { panic as "controlled reducer exception" },
-          fn(_) { None },
-        )
+        provider.reducer(Nil, fn(_, _) {
+          panic as "controlled reducer exception"
+        })
       },
     )
     |> provider.config
@@ -384,7 +382,7 @@ pub fn keepalive_bytes_do_not_extend_semantic_idle_test() {
   fake_server.stop(server)
 }
 
-pub fn partial_status_body_keeps_bytes_when_semantic_idle_wins_test() {
+pub fn partial_status_body_keeps_its_status_when_the_timer_wins_test() {
   let assert Ok(server) = fake_server.start()
   let _ =
     process.spawn_unlinked(fn() {
@@ -408,7 +406,7 @@ pub fn partial_status_body_keeps_bytes_when_semantic_idle_wins_test() {
   // reported separately: the request reached the provider, so `MaybeSent`.
   let assert Error(failure) =
     llm_wire.run(client, prepared(server.port, configure))
-  failure.error |> should.equal(error.DeadlineExceeded(error.FirstToken))
+  failure.error |> should.equal(error.Status(429, None, None, "err", None))
   failure.sent |> should.equal(llm_wire.MaybeSent)
   failure.partial_output |> should.be_false
   http_gun.stop(client)

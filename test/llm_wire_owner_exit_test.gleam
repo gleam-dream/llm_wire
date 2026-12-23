@@ -46,11 +46,9 @@ pub fn a_crashing_owner_fails_the_call_without_ending_the_caller_test() {
       "https://provider.invalid",
       fn(_request, _tools, _format) { Ok(provider.encoded("/events", "{}")) },
       fn() {
-        provider.reducer(
-          Nil,
-          fn(_, _) { panic as "controlled reducer exception" },
-          fn(_) { None },
-        )
+        provider.reducer(Nil, fn(_, _) {
+          panic as "controlled reducer exception"
+        })
       },
     )
     |> provider.config

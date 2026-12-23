@@ -2,13 +2,13 @@ import gleam/option.{None, Some}
 import gleeunit/should
 import llm_wire/error
 import llm_wire/internal/adapter
-import llm_wire/internal/anthropic
 import llm_wire/internal/limits
 import llm_wire/internal/sse
 import llm_wire/message
+import reading
 
 pub fn anthropic_text_stream_test() {
-  let reducer = anthropic.new(limits.default())
+  let reducer = reading.anthropic(limits.default())
 
   // message_start
   let ev1 =
@@ -16,8 +16,11 @@ pub fn anthropic_text_stream_test() {
       event: Some("message_start"),
       data: "{\"type\": \"message_start\", \"message\": {\"id\": \"msg_1\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"claude-3-5\", \"usage\": {\"input_tokens\": 15, \"output_tokens\": 1}}}",
     )
-  let assert Ok(#(reducer, p1)) = anthropic.step(reducer, ev1).next
-  p1 |> should.equal([])
+  let assert Ok(#(reducer, p1)) = reading.step(reducer, ev1)
+  p1
+  |> should.equal([
+    message.UsageUpdate(message.Usage(15, 1, 16, None, None, None)),
+  ])
 
   // content_block_start (text, index 0)
   let ev2 =
@@ -25,7 +28,7 @@ pub fn anthropic_text_stream_test() {
       event: Some("content_block_start"),
       data: "{\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"text\", \"text\": \"\"}}",
     )
-  let assert Ok(#(reducer, p2)) = anthropic.step(reducer, ev2).next
+  let assert Ok(#(reducer, p2)) = reading.step(reducer, ev2)
   p2 |> should.equal([])
 
   // content_block_delta (text)
@@ -34,14 +37,14 @@ pub fn anthropic_text_stream_test() {
       event: Some("content_block_delta"),
       data: "{\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"text_delta\", \"text\": \"Hello \"}}",
     )
-  let assert Ok(#(reducer, p3)) = anthropic.step(reducer, ev3).next
+  let assert Ok(#(reducer, p3)) = reading.step(reducer, ev3)
   p3
   |> should.equal([message.TextDelta(block_id: "0", text: "Hello ")])
 
   // ping event (should be ignored)
   let ev_ping =
     sse.ServerSentEvent(event: Some("ping"), data: "{\"type\": \"ping\"}")
-  let assert Ok(#(reducer, p_ping)) = anthropic.step(reducer, ev_ping).next
+  let assert Ok(#(reducer, p_ping)) = reading.step(reducer, ev_ping)
   p_ping |> should.equal([])
 
   // content_block_delta (second text)
@@ -50,7 +53,7 @@ pub fn anthropic_text_stream_test() {
       event: Some("content_block_delta"),
       data: "{\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"text_delta\", \"text\": \"Claude!\"}}",
     )
-  let assert Ok(#(reducer, p4)) = anthropic.step(reducer, ev4).next
+  let assert Ok(#(reducer, p4)) = reading.step(reducer, ev4)
   p4
   |> should.equal([message.TextDelta(block_id: "0", text: "Claude!")])
 
@@ -60,7 +63,7 @@ pub fn anthropic_text_stream_test() {
       event: Some("content_block_stop"),
       data: "{\"type\": \"content_block_stop\", \"index\": 0}",
     )
-  let assert Ok(#(reducer, p5)) = anthropic.step(reducer, ev5).next
+  let assert Ok(#(reducer, p5)) = reading.step(reducer, ev5)
   p5 |> should.equal([])
 
   // message_delta (cumulative usage + stop_reason)
@@ -69,7 +72,7 @@ pub fn anthropic_text_stream_test() {
       event: Some("message_delta"),
       data: "{\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"end_turn\"}, \"usage\": {\"output_tokens\": 10}}",
     )
-  let assert Ok(#(reducer, p6)) = anthropic.step(reducer, ev6).next
+  let assert Ok(#(reducer, p6)) = reading.step(reducer, ev6)
   p6
   |> should.equal([
     message.UsageUpdate(message.Usage(
@@ -88,28 +91,25 @@ pub fn anthropic_text_stream_test() {
       event: Some("message_stop"),
       data: "{\"type\": \"message_stop\"}",
     )
-  let assert Ok(#(reducer, p7)) = anthropic.step(reducer, ev7).next
+  let assert Ok(#(reducer, p7)) = reading.step(reducer, ev7)
   p7 |> should.equal([])
 
-  anthropic.terminal(reducer)
-  |> should.equal(
-    Some(adapter.Text(
-      "Hello Claude!",
-      Some(message.Usage(
-        input_tokens: 15,
-        output_tokens: 10,
-        total_tokens: 25,
-        thought_tokens: None,
-        cache_read_tokens: None,
-        cache_write_tokens: None,
-      )),
-    )),
-  )
+  reading.terminal(reducer)
+  |> should.equal(Some(adapter.Text("Hello Claude!")))
+  assert reading.usage(reducer)
+    == Some(message.Usage(
+      input_tokens: 15,
+      output_tokens: 10,
+      total_tokens: 25,
+      thought_tokens: None,
+      cache_read_tokens: None,
+      cache_write_tokens: None,
+    ))
 }
 
 pub fn anthropic_tool_use_stream_test() {
   // The runtime admits calls against declared tools at the terminal.
-  let reducer = anthropic.new(limits.default())
+  let reducer = reading.anthropic(limits.default())
 
   // message_start
   let ev1 =
@@ -117,7 +117,7 @@ pub fn anthropic_tool_use_stream_test() {
       event: Some("message_start"),
       data: "{\"type\": \"message_start\", \"message\": {\"id\": \"msg_2\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"claude-3-5\", \"usage\": {\"input_tokens\": 20, \"output_tokens\": 1}}}",
     )
-  let assert Ok(#(reducer, _)) = anthropic.step(reducer, ev1).next
+  let assert Ok(#(reducer, _)) = reading.step(reducer, ev1)
 
   // content_block_start index 0: tool_use
   let ev2 =
@@ -125,7 +125,7 @@ pub fn anthropic_tool_use_stream_test() {
       event: Some("content_block_start"),
       data: "{\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"tool_use\", \"id\": \"toolu_123\", \"name\": \"get_stock_price\"}}",
     )
-  let assert Ok(#(reducer, _)) = anthropic.step(reducer, ev2).next
+  let assert Ok(#(reducer, _)) = reading.step(reducer, ev2)
 
   // content_block_delta index 0: input_json_delta fragment 1
   let ev3 =
@@ -133,7 +133,7 @@ pub fn anthropic_tool_use_stream_test() {
       event: Some("content_block_delta"),
       data: "{\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"{\\\"symbol\\\": \"}}",
     )
-  let assert Ok(#(reducer, p3)) = anthropic.step(reducer, ev3).next
+  let assert Ok(#(reducer, p3)) = reading.step(reducer, ev3)
   // Argument text is progress; executable calls stay private until terminal.
   p3
   |> should.equal([message.ToolArgumentsDelta("toolu_123", "{\"symbol\": ")])
@@ -144,7 +144,7 @@ pub fn anthropic_tool_use_stream_test() {
       event: Some("content_block_delta"),
       data: "{\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"\\\"AAPL\\\"}\"}}",
     )
-  let assert Ok(#(reducer, p4)) = anthropic.step(reducer, ev4).next
+  let assert Ok(#(reducer, p4)) = reading.step(reducer, ev4)
   p4
   |> should.equal([message.ToolArgumentsDelta("toolu_123", "\"AAPL\"}")])
 
@@ -154,7 +154,7 @@ pub fn anthropic_tool_use_stream_test() {
       event: Some("content_block_stop"),
       data: "{\"type\": \"content_block_stop\", \"index\": 0}",
     )
-  let assert Ok(#(reducer, p5)) = anthropic.step(reducer, ev5).next
+  let assert Ok(#(reducer, p5)) = reading.step(reducer, ev5)
   let expected_call_id = "toolu_123"
   let expected_tool_name = "get_stock_price"
   p5 |> should.equal([])
@@ -165,7 +165,7 @@ pub fn anthropic_tool_use_stream_test() {
       event: Some("message_delta"),
       data: "{\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"tool_use\"}, \"usage\": {\"output_tokens\": 35}}",
     )
-  let assert Ok(#(reducer, _)) = anthropic.step(reducer, ev6).next
+  let assert Ok(#(reducer, _)) = reading.step(reducer, ev6)
 
   // message_stop
   let ev7 =
@@ -173,16 +173,15 @@ pub fn anthropic_tool_use_stream_test() {
       event: Some("message_stop"),
       data: "{\"type\": \"message_stop\"}",
     )
-  let assert Ok(#(reducer, _)) = anthropic.step(reducer, ev7).next
+  let assert Ok(#(reducer, _)) = reading.step(reducer, ev7)
 
   let assert Some(adapter.ToolCalls(
     calls:,
     response_id:,
     provider_data: None,
-    usage:,
     ..,
-  )) = anthropic.terminal(reducer)
-  usage
+  )) = reading.terminal(reducer)
+  reading.usage(reducer)
   |> should.equal(
     Some(message.Usage(
       input_tokens: 20,
@@ -208,39 +207,39 @@ pub fn anthropic_tool_use_stream_test() {
 }
 
 pub fn anthropic_server_tool_test() {
-  let reducer = anthropic.new(limits.default())
+  let reducer = reading.anthropic(limits.default())
   let ev1 =
     sse.ServerSentEvent(
       event: Some("content_block_start"),
       data: "{\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"server_tool_use\", \"id\": \"srv_1\", \"name\": \"web_search\"}}",
     )
-  let assert Ok(#(reducer, _)) = anthropic.step(reducer, ev1).next
+  let assert Ok(#(reducer, _)) = reading.step(reducer, ev1)
 
   let ev2 =
     sse.ServerSentEvent(
       event: Some("content_block_delta"),
       data: "{\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"{\\\"query\\\": \\\"gleam\\\"}\"}}",
     )
-  let assert Ok(#(reducer, _)) = anthropic.step(reducer, ev2).next
+  let assert Ok(#(reducer, _)) = reading.step(reducer, ev2)
 
   let ev3 =
     sse.ServerSentEvent(
       event: Some("content_block_stop"),
       data: "{\"type\": \"content_block_stop\", \"index\": 0}",
     )
-  let assert Ok(#(_reducer, progress)) = anthropic.step(reducer, ev3).next
+  let assert Ok(#(_reducer, progress)) = reading.step(reducer, ev3)
   // A server tool must not be emitted as an application tool call.
   progress |> should.equal([])
 }
 
 pub fn anthropic_incomplete_block_at_stop_test() {
-  let reducer = anthropic.new(limits.default())
+  let reducer = reading.anthropic(limits.default())
   let ev1 =
     sse.ServerSentEvent(
       event: Some("content_block_start"),
       data: "{\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"text\", \"text\": \"\"}}",
     )
-  let assert Ok(#(reducer, _)) = anthropic.step(reducer, ev1).next
+  let assert Ok(#(reducer, _)) = reading.step(reducer, ev1)
 
   // Send message_stop without closing block 0
   let ev2 =
@@ -248,63 +247,62 @@ pub fn anthropic_incomplete_block_at_stop_test() {
       event: Some("message_stop"),
       data: "{\"type\": \"message_stop\"}",
     )
-  anthropic.step(reducer, ev2).next
+  reading.step(reducer, ev2)
   |> should.be_error
 }
 
 pub fn anthropic_max_tokens_test() {
-  let reducer = anthropic.new(limits.default())
+  let reducer = reading.anthropic(limits.default())
   let ev1 =
     sse.ServerSentEvent(
       event: Some("content_block_start"),
       data: "{\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"text\", \"text\": \"\"}}",
     )
-  let assert Ok(#(reducer, _)) = anthropic.step(reducer, ev1).next
+  let assert Ok(#(reducer, _)) = reading.step(reducer, ev1)
 
   let ev2 =
     sse.ServerSentEvent(
       event: Some("content_block_delta"),
       data: "{\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"text_delta\", \"text\": \"Cut off...\"}}",
     )
-  let assert Ok(#(reducer, _)) = anthropic.step(reducer, ev2).next
+  let assert Ok(#(reducer, _)) = reading.step(reducer, ev2)
 
   let ev3 =
     sse.ServerSentEvent(
       event: Some("content_block_stop"),
       data: "{\"type\": \"content_block_stop\", \"index\": 0}",
     )
-  let assert Ok(#(reducer, _)) = anthropic.step(reducer, ev3).next
+  let assert Ok(#(reducer, _)) = reading.step(reducer, ev3)
 
   let ev4 =
     sse.ServerSentEvent(
       event: Some("message_delta"),
       data: "{\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"max_tokens\"}}",
     )
-  let assert Ok(#(reducer, _)) = anthropic.step(reducer, ev4).next
+  let assert Ok(#(reducer, _)) = reading.step(reducer, ev4)
 
   let ev5 =
     sse.ServerSentEvent(
       event: Some("message_stop"),
       data: "{\"type\": \"message_stop\"}",
     )
-  let assert Ok(#(reducer, _)) = anthropic.step(reducer, ev5).next
+  let assert Ok(#(reducer, _)) = reading.step(reducer, ev5)
 
   let assert Some(adapter.OutputLimited(
     partial_text: "Cut off...",
     partial_calls: [],
-    ..,
-  )) = anthropic.terminal(reducer)
+  )) = reading.terminal(reducer)
 }
 
 pub fn anthropic_cumulative_usage_replacement_test() {
-  let reducer = anthropic.new(limits.default())
+  let reducer = reading.anthropic(limits.default())
 
   let ev1 =
     sse.ServerSentEvent(
       event: Some("message_start"),
       data: "{\"type\": \"message_start\", \"message\": {\"id\": \"msg_3\", \"usage\": {\"input_tokens\": 100, \"output_tokens\": 1}}}",
     )
-  let assert Ok(#(reducer, _)) = anthropic.step(reducer, ev1).next
+  let assert Ok(#(reducer, _)) = reading.step(reducer, ev1)
 
   // delta 1: output_tokens: 10
   let ev2 =
@@ -312,7 +310,7 @@ pub fn anthropic_cumulative_usage_replacement_test() {
       event: Some("message_delta"),
       data: "{\"type\": \"message_delta\", \"delta\": {}, \"usage\": {\"output_tokens\": 10}}",
     )
-  let assert Ok(#(reducer, p2)) = anthropic.step(reducer, ev2).next
+  let assert Ok(#(reducer, p2)) = reading.step(reducer, ev2)
   p2
   |> should.equal([
     message.UsageUpdate(message.Usage(
@@ -331,7 +329,7 @@ pub fn anthropic_cumulative_usage_replacement_test() {
       event: Some("message_delta"),
       data: "{\"type\": \"message_delta\", \"delta\": {}, \"usage\": {\"output_tokens\": 25}}",
     )
-  let assert Ok(#(_reducer, p3)) = anthropic.step(reducer, ev3).next
+  let assert Ok(#(_reducer, p3)) = reading.step(reducer, ev3)
   p3
   |> should.equal([
     message.UsageUpdate(message.Usage(
@@ -346,58 +344,51 @@ pub fn anthropic_cumulative_usage_replacement_test() {
 }
 
 pub fn anthropic_error_test() {
-  let reducer = anthropic.new(limits.default())
+  let reducer = reading.anthropic(limits.default())
   let ev =
     sse.ServerSentEvent(
       event: Some("error"),
       data: "{\"type\": \"error\", \"error\": {\"type\": \"overloaded_error\", \"message\": \"Service is temporarily overloaded\"}}",
     )
-  let assert Ok(#(reducer, _)) = anthropic.step(reducer, ev).next
-  anthropic.terminal(reducer)
+  let assert Ok(#(reducer, _)) = reading.step(reducer, ev)
+  reading.terminal(reducer)
   |> should.equal(
-    Some(adapter.Failed(
-      error.Provider(
+    Some(
+      adapter.Failed(error.Provider(
         code: Some("overloaded_error"),
         message: "Service is temporarily overloaded",
-      ),
-      usage: None,
-      effect_unknown: False,
-    )),
+      )),
+    ),
   )
 }
 
-pub fn anthropic_successful_hosted_effect_remains_effect_unknown_test() {
-  let reducer = anthropic.new(limits.default())
+pub fn anthropic_hosted_tool_is_remembered_to_the_end_test() {
+  let reducer = reading.anthropic(limits.default())
   let start =
     sse.ServerSentEvent(
       event: Some("content_block_start"),
       data: "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"server_tool_use\",\"id\":\"srv_1\",\"name\":\"web_search\"}}",
     )
-  let assert Ok(#(reducer, _)) = anthropic.step(reducer, start).next
+  let assert Ok(#(reducer, _)) = reading.step(reducer, start)
   let stop_block =
     sse.ServerSentEvent(
       event: Some("content_block_stop"),
       data: "{\"type\":\"content_block_stop\",\"index\":0}",
     )
-  let assert Ok(#(reducer, _)) = anthropic.step(reducer, stop_block).next
+  let assert Ok(#(reducer, _)) = reading.step(reducer, stop_block)
   let stop_reason =
     sse.ServerSentEvent(
       event: Some("message_delta"),
       data: "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"pause_turn\"}}",
     )
-  let assert Ok(#(reducer, _)) = anthropic.step(reducer, stop_reason).next
+  let assert Ok(#(reducer, _)) = reading.step(reducer, stop_reason)
   let message_stop =
     sse.ServerSentEvent(
       event: Some("message_stop"),
       data: "{\"type\":\"message_stop\"}",
     )
-  let assert Ok(#(reducer, _)) = anthropic.step(reducer, message_stop).next
-  case anthropic.terminal(reducer) {
-    Some(adapter.Failed(
-      error.Provider(Some("pause_turn"), _),
-      _,
-      effect_unknown: True,
-    )) -> should.be_true(True)
-    _ -> should.fail()
-  }
+  let assert Ok(#(reducer, _)) = reading.step(reducer, message_stop)
+  let assert Some(adapter.Failed(error.Provider(Some("pause_turn"), _))) =
+    reading.terminal(reducer)
+  assert reading.hosted_tool(reducer)
 }

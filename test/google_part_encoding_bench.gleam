@@ -7,9 +7,9 @@ import gleam/io
 import gleam/list
 import gleam/option.{None}
 import gleam/string
-import llm_wire/internal/google
 import llm_wire/internal/limits
 import llm_wire/internal/sse
+import reading
 
 @external(erlang, "llm_wire_measure_ffi", "now")
 fn now_microseconds() -> Int
@@ -28,9 +28,9 @@ pub fn event(elements: Int) -> sse.ServerSentEvent {
 
 fn measure(elements: Int) -> Int {
   let input = event(elements)
-  let reducer = google.new(limits.default())
+  let reducer = reading.google(limits.default())
   let started = now_microseconds()
-  let _ = google.step(reducer, input).next
+  let _ = reading.step(reducer, input)
   now_microseconds() - started
 }
 

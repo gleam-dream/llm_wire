@@ -34,14 +34,10 @@ pub opaque type Reducer {
     /// types over time, so such an item and its completion are accepted and
     /// its content is not kept.
     ignored_items: Set(String),
-    /// Whether an item of a provider-hosted tool started. OpenAI runs such a
-    /// tool itself, so a failure after it leaves the tool's effect unknown.
-    hosted_tool_observed: Bool,
     seen_call_ids: List(String),
     active_blocks_count: Int,
     total_text_bytes: Int,
     total_argument_bytes: Int,
-    terminal_outcome: Option(adapter.Terminal),
   )
 }
 
@@ -64,28 +60,11 @@ pub fn new(limits: limits.Limits) -> Reducer {
     tool_order: [],
     index_to_item_id: dict.new(),
     ignored_items: set.new(),
-    hosted_tool_observed: False,
     seen_call_ids: [],
     active_blocks_count: 0,
     total_text_bytes: 0,
     total_argument_bytes: 0,
-    terminal_outcome: None,
   )
-}
-
-pub fn terminal(reducer: Reducer) -> Option(adapter.Terminal) {
-  reducer.terminal_outcome
-}
-
-/// A failure after a provider-hosted tool started leaves the tool's effect
-/// unknown. Application function calls never do: the application runs them,
-/// and only after the call succeeds.
-fn failed(
-  reducer: Reducer,
-  problem: error.Error,
-  usage: Option(message.Usage),
-) -> adapter.Terminal {
-  adapter.Failed(problem, usage, reducer.hosted_tool_observed)
 }
 
 /// The Responses output item types of the tools OpenAI hosts and runs
@@ -106,97 +85,84 @@ pub fn step(
   reducer: Reducer,
   event: sse.ServerSentEvent,
 ) -> adapter.Step(Reducer) {
-  let usage = case reducer.terminal_outcome, event.event {
-    None, Some("response.completed")
-    | None, Some("response.incomplete")
-    | None, Some("response.failed")
-    -> response_usage(event.data)
-    _, _ -> None
+  let counts = case event.event {
+    Some("response.completed")
+    | Some("response.incomplete")
+    | Some("response.failed") -> response_usage(event.data)
+    _ -> []
   }
-  adapter.Step(usage:, next: reduce(reducer, event, usage))
+  case reduce(reducer, event) {
+    Ok(step) ->
+      adapter.Step(..step, progress: list.append(counts, step.progress))
+    Error(problem) -> adapter.reject(problem, counts)
+  }
 }
 
 fn reduce(
   reducer: Reducer,
   event: sse.ServerSentEvent,
-  usage: Option(message.Usage),
-) -> Result(#(Reducer, List(message.Progress)), error.Error) {
-  // If already terminal, reject further events
-  case reducer.terminal_outcome {
-    Some(_) -> Error(error.Protocol("Event received after stream terminal"))
+) -> Result(adapter.Step(Reducer), error.Error) {
+  case event.event {
+    Some("response.created") -> Ok(adapter.continue(reducer, []))
+
+    Some("response.output_item.added") ->
+      handle_output_item_added(reducer, event.data)
+
+    Some("response.output_text.delta") | Some("response.text.delta") ->
+      handle_output_text_delta(reducer, event.data)
+
+    Some("response.refusal.delta") -> handle_refusal_delta(reducer, event.data)
+
+    Some("response.reasoning_summary_text.delta") ->
+      handle_reasoning_delta(reducer, event.data)
+
+    Some("response.function_call_arguments.delta") ->
+      handle_function_arguments_delta(reducer, event.data)
+
+    Some("response.function_call_arguments.done") ->
+      handle_function_arguments_done(reducer, event.data)
+
+    Some("response.output_item.done") ->
+      handle_output_item_done(reducer, event.data)
+
+    // `response.incomplete` carries the same response object with
+    // status "incomplete"; `incomplete_details.reason` says whether the
+    // output limit or the content filter ended it.
+    Some("response.completed") | Some("response.incomplete") ->
+      handle_response_completed(reducer, event.data)
+
+    Some("response.failed") -> handle_response_failed(event.data)
+
+    Some("error") -> handle_error_event(event.data)
+
+    Some(other_event) -> {
+      let event_bytes = bit_array.byte_size(bit_array.from_string(other_event))
+      case event_bytes > reducer.limits.extension_bytes_limit {
+        True ->
+          Error(error.LimitExceeded(
+            limit.ExtensionBytes,
+            reducer.limits.extension_bytes_limit,
+            event_bytes,
+          ))
+        False ->
+          Ok(
+            adapter.continue(reducer, [
+              message.UnrecognizedEvent(provider: "openai", name: other_event),
+            ]),
+          )
+      }
+    }
+
     None -> {
-      case event.event {
-        Some("response.created") -> Ok(#(reducer, []))
-
-        Some("response.output_item.added") ->
-          handle_output_item_added(reducer, event.data)
-
-        Some("response.output_text.delta") | Some("response.text.delta") ->
-          handle_output_text_delta(reducer, event.data)
-
-        Some("response.refusal.delta") ->
-          handle_refusal_delta(reducer, event.data)
-
-        Some("response.reasoning_summary_text.delta") ->
-          handle_reasoning_delta(reducer, event.data)
-
-        Some("response.function_call_arguments.delta") ->
-          handle_function_arguments_delta(reducer, event.data)
-
-        Some("response.function_call_arguments.done") ->
-          handle_function_arguments_done(reducer, event.data)
-
-        Some("response.output_item.done") ->
-          handle_output_item_done(reducer, event.data)
-
-        // `response.incomplete` carries the same response object with
-        // status "incomplete"; `incomplete_details.reason` says whether the
-        // output limit or the content filter ended it.
-        Some("response.completed") | Some("response.incomplete") ->
-          handle_response_completed(reducer, event.data, usage)
-
-        Some("response.failed") ->
-          handle_response_failed(reducer, event.data, usage)
-
-        Some("error") -> handle_error_event(reducer, event.data)
-
-        Some(other_event) -> {
-          let event_bytes =
-            bit_array.byte_size(bit_array.from_string(other_event))
-          case event_bytes > reducer.limits.extension_bytes_limit {
-            True ->
-              Error(error.LimitExceeded(
-                limit.ExtensionBytes,
-                reducer.limits.extension_bytes_limit,
-                event_bytes,
-              ))
-            False ->
-              Ok(
-                #(reducer, [
-                  message.UnrecognizedEvent(
-                    provider: "openai",
-                    name: other_event,
-                  ),
-                ]),
-              )
-          }
-        }
-
-        None -> {
-          // Check for data: [DONE]
-          case string.trim(event.data) {
-            "[DONE]" -> Ok(#(reducer, []))
-            _ ->
-              Ok(
-                #(reducer, [
-                  message.UnrecognizedEvent(
-                    provider: "openai",
-                    name: "data_only",
-                  ),
-                ]),
-              )
-          }
-        }
+      // Check for data: [DONE]
+      case string.trim(event.data) {
+        "[DONE]" -> Ok(adapter.continue(reducer, []))
+        _ ->
+          Ok(
+            adapter.continue(reducer, [
+              message.UnrecognizedEvent(provider: "openai", name: "data_only"),
+            ]),
+          )
       }
     }
   }
@@ -245,7 +211,7 @@ fn decode_output_item_added() -> decode.Decoder(OutputItemAdded) {
 fn handle_output_item_added(
   reducer: Reducer,
   data: String,
-) -> Result(#(Reducer, List(message.Progress)), error.Error) {
+) -> Result(adapter.Step(Reducer), error.Error) {
   case json.parse(data, decode_output_item_added()) {
     Error(_) ->
       Error(error.Protocol("Malformed response.output_item.added payload"))
@@ -291,7 +257,7 @@ fn handle_output_item_added(
                       let updated_done =
                         dict.insert(reducer.text_done, added.item_id, False)
                       Ok(
-                        #(
+                        adapter.continue(
                           Reducer(
                             ..reducer,
                             text_buffers: updated_text,
@@ -320,7 +286,7 @@ fn handle_output_item_added(
                           False,
                         )
                       Ok(
-                        #(
+                        adapter.continue(
                           Reducer(
                             ..reducer,
                             reasoning_buffers: updated_reasoning,
@@ -369,7 +335,7 @@ fn handle_output_item_added(
                                     ..reducer.seen_call_ids
                                   ]
                                   Ok(
-                                    #(
+                                    adapter.continue(
                                       Reducer(
                                         ..reducer,
                                         tool_buffers: updated_tools,
@@ -406,9 +372,9 @@ fn handle_output_item_added(
                             reducer.limits.extension_bytes_limit,
                             bytes,
                           ))
-                        False ->
-                          Ok(
-                            #(
+                        False -> {
+                          let step =
+                            adapter.continue(
                               Reducer(
                                 ..reducer,
                                 index_to_item_id: updated_indices,
@@ -416,8 +382,6 @@ fn handle_output_item_added(
                                   reducer.ignored_items,
                                   added.item_id,
                                 ),
-                                hosted_tool_observed: reducer.hosted_tool_observed
-                                  || is_hosted_tool_item(unknown),
                                 active_blocks_count: reducer.active_blocks_count
                                   + 1,
                               ),
@@ -427,8 +391,12 @@ fn handle_output_item_added(
                                   name: name,
                                 ),
                               ],
-                            ),
-                          )
+                            )
+                          Ok(case is_hosted_tool_item(unknown) {
+                            True -> adapter.hosted_tool_started(step)
+                            False -> step
+                          })
+                        }
                       }
                     }
                   }
@@ -468,7 +436,7 @@ fn decode_delta() -> decode.Decoder(DeltaPayload) {
 fn handle_output_text_delta(
   reducer: Reducer,
   data: String,
-) -> Result(#(Reducer, List(message.Progress)), error.Error) {
+) -> Result(adapter.Step(Reducer), error.Error) {
   use #(item_id, delta) <- result.try(item_delta(
     reducer,
     data,
@@ -490,7 +458,7 @@ fn handle_output_text_delta(
       let text_buffers =
         dict.insert(reducer.text_buffers, item_id, existing <> delta)
       Ok(
-        #(Reducer(..reducer, text_buffers:), [
+        adapter.continue(Reducer(..reducer, text_buffers:), [
           message.TextDelta(block_id: item_id, text: delta),
         ]),
       )
@@ -552,7 +520,7 @@ fn add_text_bytes(
 fn handle_refusal_delta(
   reducer: Reducer,
   data: String,
-) -> Result(#(Reducer, List(message.Progress)), error.Error) {
+) -> Result(adapter.Step(Reducer), error.Error) {
   use #(item_id, delta) <- result.try(item_delta(
     reducer,
     data,
@@ -582,7 +550,7 @@ fn handle_refusal_delta(
         Error(Nil) -> list.append(reducer.refusal_order, [item_id])
       }
       Ok(
-        #(Reducer(..reducer, refusal_buffers:, refusal_order:), [
+        adapter.continue(Reducer(..reducer, refusal_buffers:, refusal_order:), [
           message.RefusalDelta(block_id: item_id, text: delta),
         ]),
       )
@@ -593,7 +561,7 @@ fn handle_refusal_delta(
 fn handle_reasoning_delta(
   reducer: Reducer,
   data: String,
-) -> Result(#(Reducer, List(message.Progress)), error.Error) {
+) -> Result(adapter.Step(Reducer), error.Error) {
   use #(item_id, delta) <- result.try(item_delta(
     reducer,
     data,
@@ -616,7 +584,7 @@ fn handle_reasoning_delta(
       let reasoning_buffers =
         dict.insert(reducer.reasoning_buffers, item_id, existing <> delta)
       Ok(
-        #(Reducer(..reducer, reasoning_buffers:), [
+        adapter.continue(Reducer(..reducer, reasoning_buffers:), [
           message.ReasoningDelta(block_id: item_id, text: delta),
         ]),
       )
@@ -627,7 +595,7 @@ fn handle_reasoning_delta(
 fn handle_function_arguments_delta(
   reducer: Reducer,
   data: String,
-) -> Result(#(Reducer, List(message.Progress)), error.Error) {
+) -> Result(adapter.Step(Reducer), error.Error) {
   case json.parse(data, decode_delta()) {
     Error(_) ->
       Error(error.Protocol("Malformed function_call_arguments.delta payload"))
@@ -661,7 +629,7 @@ fn add_arguments(
   item_id: String,
   tool: ToolBuffer,
   delta: String,
-) -> Result(#(Reducer, List(message.Progress)), error.Error) {
+) -> Result(adapter.Step(Reducer), error.Error) {
   let delta_bytes = bit_array.byte_size(bit_array.from_string(delta))
   let tool_bytes =
     bit_array.byte_size(bit_array.from_string(tool.arguments)) + delta_bytes
@@ -685,7 +653,7 @@ fn add_arguments(
           let updated_tool =
             ToolBuffer(..tool, arguments: tool.arguments <> delta)
           Ok(
-            #(
+            adapter.continue(
               Reducer(
                 ..reducer,
                 tool_buffers: dict.insert(
@@ -736,7 +704,7 @@ fn decode_arguments_done() -> decode.Decoder(ArgumentsDone) {
 fn handle_function_arguments_done(
   reducer: Reducer,
   data: String,
-) -> Result(#(Reducer, List(message.Progress)), error.Error) {
+) -> Result(adapter.Step(Reducer), error.Error) {
   case json.parse(data, decode_arguments_done()) {
     Error(_) ->
       Error(error.Protocol("Malformed function_call_arguments.done payload"))
@@ -755,7 +723,7 @@ fn handle_function_arguments_done(
           ))
         Ok(tool) ->
           case tool.arguments == payload.arguments, tool.arguments {
-            True, _ -> Ok(#(reducer, []))
+            True, _ -> Ok(adapter.continue(reducer, []))
             False, "" ->
               add_arguments(reducer, item_id, tool, payload.arguments)
             False, _ ->
@@ -792,7 +760,7 @@ fn decode_output_item_done() -> decode.Decoder(OutputItemDone) {
 fn handle_output_item_done(
   reducer: Reducer,
   data: String,
-) -> Result(#(Reducer, List(message.Progress)), error.Error) {
+) -> Result(adapter.Step(Reducer), error.Error) {
   case json.parse(data, decode_output_item_done()) {
     Error(_) -> Error(error.Protocol("Malformed output_item.done payload"))
     Ok(payload) -> {
@@ -809,7 +777,12 @@ fn handle_output_item_done(
                   let updated_tool = ToolBuffer(..tool, is_done: True)
                   let updated_buffers =
                     dict.insert(reducer.tool_buffers, item_id, updated_tool)
-                  Ok(#(Reducer(..reducer, tool_buffers: updated_buffers), []))
+                  Ok(
+                    adapter.continue(
+                      Reducer(..reducer, tool_buffers: updated_buffers),
+                      [],
+                    ),
+                  )
                 }
               }
             }
@@ -818,7 +791,12 @@ fn handle_output_item_done(
                 Ok(_) -> {
                   let updated_done =
                     dict.insert(reducer.text_done, item_id, True)
-                  Ok(#(Reducer(..reducer, text_done: updated_done), []))
+                  Ok(
+                    adapter.continue(
+                      Reducer(..reducer, text_done: updated_done),
+                      [],
+                    ),
+                  )
                 }
                 Error(Nil) ->
                   case dict.get(reducer.reasoning_buffers, item_id) {
@@ -826,12 +804,15 @@ fn handle_output_item_done(
                       let updated_done =
                         dict.insert(reducer.reasoning_done, item_id, True)
                       Ok(
-                        #(Reducer(..reducer, reasoning_done: updated_done), []),
+                        adapter.continue(
+                          Reducer(..reducer, reasoning_done: updated_done),
+                          [],
+                        ),
                       )
                     }
                     Error(Nil) ->
                       case set.contains(reducer.ignored_items, item_id) {
-                        True -> Ok(#(reducer, []))
+                        True -> Ok(adapter.continue(reducer, []))
                         False ->
                           Error(error.Protocol(
                             "Unknown output item completed: " <> item_id,
@@ -905,28 +886,22 @@ fn valid_usage(usage: message.Usage) -> Option(message.Usage) {
   }
 }
 
-/// The usage a response object reports. Absent or malformed usage is none, so
-/// it never hides the provider's own error.
-fn response_usage(data: String) -> Option(message.Usage) {
-  json.parse(data, decode.at(["response", "usage"], decode_usage()))
-  |> option.from_result
-  |> option.then(valid_usage)
+/// The usage a response object reports, as progress. Absent or malformed
+/// usage is none: it never fails the reply or hides the provider's error.
+fn response_usage(data: String) -> List(message.Progress) {
+  let usage =
+    json.parse(data, decode.at(["response", "usage"], decode_usage()))
+    |> option.from_result
+    |> option.then(valid_usage)
+  case usage {
+    Some(usage) -> [message.UsageUpdate(usage)]
+    None -> []
+  }
 }
 
 fn decode_response_completed() -> decode.Decoder(ResponseCompleted) {
   use id <- decode.subfield(["response", "id"], decode.string)
   use status <- decode.subfield(["response", "status"], decode.string)
-  // Malformed usage makes the payload malformed.
-  use _ <- decode.optional_field(
-    "response",
-    None,
-    decode.optional_field(
-      "usage",
-      None,
-      decode.optional(decode_usage()),
-      decode.success,
-    ),
-  )
   decode.success(ResponseCompleted(id, status))
 }
 
@@ -969,20 +944,16 @@ fn response_error(data: String) -> #(Option(String), String) {
 }
 
 fn handle_response_failed(
-  reducer: Reducer,
   data: String,
-  usage: Option(message.Usage),
-) -> Result(#(Reducer, List(message.Progress)), error.Error) {
+) -> Result(adapter.Step(Reducer), error.Error) {
   let #(code, reason) = response_error(data)
-  let terminal = failed(reducer, error.Provider(code:, message: reason), usage)
-  Ok(#(Reducer(..reducer, terminal_outcome: Some(terminal)), []))
+  Ok(adapter.end(adapter.Failed(error.Provider(code:, message: reason)), []))
 }
 
 fn handle_response_completed(
   reducer: Reducer,
   data: String,
-  usage: Option(message.Usage),
-) -> Result(#(Reducer, List(message.Progress)), error.Error) {
+) -> Result(adapter.Step(Reducer), error.Error) {
   case json.parse(data, decode_response_completed()) {
     Error(_) -> Error(error.Protocol("Malformed response.completed payload"))
     Ok(completed) -> {
@@ -1031,63 +1002,48 @@ fn handle_response_completed(
           let terminal = case completed.status {
             "completed" ->
               case refusal_text, all_calls {
-                refusal, _ if refusal != "" -> adapter.Refusal(refusal, usage)
-                _, [] -> adapter.Text(all_text, usage)
+                refusal, _ if refusal != "" -> adapter.Refusal(refusal)
+                _, [] -> adapter.Text(all_text)
                 _, _ ->
                   adapter.ToolCalls(
                     all_text,
                     all_calls,
                     Some(completed.id),
                     None,
-                    usage,
                   )
               }
             "incomplete" ->
               case incomplete_reason(data) {
                 None | Some("max_output_tokens") ->
-                  adapter.OutputLimited(all_text, all_calls, usage)
+                  adapter.OutputLimited(all_text, all_calls)
                 Some("content_filter") ->
-                  failed(
-                    reducer,
-                    error.ContentFiltered(error.InOutput, "content_filter"),
-                    usage,
-                  )
+                  adapter.Failed(error.ContentFiltered(
+                    error.InOutput,
+                    "content_filter",
+                  ))
                 // `max_messages`, `steered`, and any reason added after
                 // this version: the caller decides what it means.
                 Some(other) ->
-                  adapter.UnrecognizedStop(other, all_text, all_calls, usage)
+                  adapter.UnrecognizedStop(other, all_text, all_calls)
               }
             "failed" -> {
               let #(code, reason) = response_error(data)
-              failed(reducer, error.Provider(code:, message: reason), usage)
+              adapter.Failed(error.Provider(code:, message: reason))
             }
             "cancelled" ->
-              failed(
-                reducer,
-                error.Provider(
-                  code: Some("cancelled"),
-                  message: "Provider cancelled the response",
-                ),
-                usage,
-              )
+              adapter.Failed(error.Provider(
+                code: Some("cancelled"),
+                message: "Provider cancelled the response",
+              ))
             other -> {
-              failed(
-                reducer,
-                error.Provider(
-                  code: None,
-                  message: "Unknown response status: " <> other,
-                ),
-                usage,
-              )
+              adapter.Failed(error.Provider(
+                code: None,
+                message: "Unknown response status: " <> other,
+              ))
             }
           }
 
-          let progress = case usage {
-            Some(u) -> [message.UsageUpdate(u)]
-            None -> []
-          }
-
-          Ok(#(Reducer(..reducer, terminal_outcome: Some(terminal)), progress))
+          Ok(adapter.end(terminal, []))
         }
       }
     }
@@ -1111,20 +1067,17 @@ fn decode_error_payload() -> decode.Decoder(ErrorPayload) {
 }
 
 fn handle_error_event(
-  reducer: Reducer,
   data: String,
-) -> Result(#(Reducer, List(message.Progress)), error.Error) {
+) -> Result(adapter.Step(Reducer), error.Error) {
   case json.parse(data, decode_error_payload()) {
     Error(_) -> Error(error.Protocol("Malformed error event payload"))
-    Ok(err) -> {
-      let terminal =
-        failed(
-          reducer,
-          error.Provider(code: err.code, message: err.message),
-          None,
-        )
-      Ok(#(Reducer(..reducer, terminal_outcome: Some(terminal)), []))
-    }
+    Ok(err) ->
+      Ok(
+        adapter.end(
+          adapter.Failed(error.Provider(code: err.code, message: err.message)),
+          [],
+        ),
+      )
   }
 }
 

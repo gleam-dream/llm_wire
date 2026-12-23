@@ -13,7 +13,7 @@
 ////
 //// let config =
 ////   provider.new(message.Custom("acme"), "https://llm.acme.test/v1", encode, fn() {
-////     provider.reducer(initial_state, step, terminal)
+////     provider.reducer(initial_state, step)
 ////   })
 ////   |> provider.with_headers(fn() { [#("authorization", "Bearer " <> key())] })
 ////   |> provider.config
@@ -39,8 +39,7 @@
 //// them (see `llm_wire/cache`).
 ////
 //// Credentials belong in the `with_headers` closure, so they never print
-//// with the adapter or a configuration. `step` and `terminal` drive a
-//// reducer directly, for testing it without a server.
+//// with the adapter or a configuration.
 
 import gleam/json
 import gleam/option.{type Option, None}
@@ -50,8 +49,7 @@ import llm_wire/error.{type Error, type PrepareError}
 import llm_wire/internal/adapter
 import llm_wire/internal/config
 import llm_wire/internal/schema
-import llm_wire/internal/sse
-import llm_wire/message.{type Progress, type Provider, type ToolCall, type Usage}
+import llm_wire/message.{type Progress, type Provider, type ToolCall}
 
 /// An HTTP/SSE provider adapter.
 pub type Adapter =
@@ -84,6 +82,10 @@ pub type Encoded =
 /// One server-sent event.
 pub type Event =
   adapter.Event
+
+/// What a reducer makes of one event: `continue`, `end` or `reject`.
+pub type Step(state) =
+  adapter.Step(state)
 
 /// How a reducer's response ended.
 pub type Terminal =
@@ -150,44 +152,46 @@ pub fn blueprint_schema(schema: codec.Schema) -> Result(json.Json, String) {
   schema.codec_schema_to_json(schema)
 }
 
-/// A reducer from an initial state, a step function and a terminal check.
-pub fn reducer(
-  state: state,
-  step: fn(state, Event) -> Result(#(state, List(Progress)), Error),
-  terminal: fn(state) -> Option(Terminal),
-) -> Reducer {
-  adapter.reducer(
-    state,
-    fn(state, event) { adapter.custom_step(step(state, event), terminal) },
-    terminal,
-  )
+/// A reducer from an initial state and a function that reads one event.
+pub fn reducer(state: state, step: fn(state, Event) -> Step(state)) -> Reducer {
+  adapter.reducer(state, step)
+}
+
+/// The event was read and the reply goes on.
+pub fn continue(state: state, progress: List(Progress)) -> Step(state) {
+  adapter.continue(state, progress)
+}
+
+/// The provider finished its reply. An error it reports as the end is
+/// `end(failed(error), progress)`, and the call's `sent` is `Completed`.
+///
+/// Send the final counts here as a `message.UsageUpdate` in `progress`. The
+/// call reports the last counts it was sent, so without them it reports a
+/// partial count, or none.
+pub fn end(terminal: Terminal, progress: List(Progress)) -> Step(state) {
+  adapter.end(terminal, progress)
+}
+
+/// The event is not acceptable, so the call fails before the provider
+/// finished: `sent` is `MaybeSent`. `progress` is what the event still
+/// showed, such as its counts.
+pub fn reject(error: Error, progress: List(Progress)) -> Step(state) {
+  adapter.reject(error, progress)
+}
+
+/// The event also started a tool that the provider runs itself. A failure
+/// after it is `MaybeSent`, however the call ends.
+pub fn hosted_tool_started(step: Step(state)) -> Step(state) {
+  adapter.hosted_tool_started(step)
 }
 
 pub fn encoded(path: String, body: String) -> Encoded {
   adapter.Encoded(path:, body:, binding: None)
 }
 
-/// A server-sent event with this event name and data, for tests.
-pub fn event(name: Option(String), data: String) -> Event {
-  sse.ServerSentEvent(event: name, data:)
-}
-
-/// Step a reducer with one event.
-pub fn step(
-  reducer: Reducer,
-  event: Event,
-) -> Result(#(Reducer, List(Progress)), Error) {
-  reducer.step(event).next
-}
-
-/// The reducer's terminal, once its response ended.
-pub fn terminal(reducer: Reducer) -> Option(Terminal) {
-  reducer.terminal()
-}
-
 /// A final text answer.
-pub fn text(text: String, usage: Option(Usage)) -> Terminal {
-  adapter.Text(text, usage)
+pub fn text(text: String) -> Terminal {
+  adapter.Text(text)
 }
 
 /// Tool calls awaiting results. `provider_data` is opaque replay data the
@@ -197,22 +201,20 @@ pub fn tool_calls(
   calls: List(ToolCall),
   response_id: Option(String),
   provider_data: Option(String),
-  usage: Option(Usage),
 ) -> Terminal {
-  adapter.ToolCalls(text, calls, response_id, provider_data, usage)
+  adapter.ToolCalls(text, calls, response_id, provider_data)
 }
 
 /// Output cut off by the provider's token limit.
 pub fn output_limited(
   partial_text: String,
   partial_calls: List(ToolCall),
-  usage: Option(Usage),
 ) -> Terminal {
-  adapter.OutputLimited(partial_text, partial_calls, usage)
+  adapter.OutputLimited(partial_text, partial_calls)
 }
 
-pub fn refused(reason: String, usage: Option(Usage)) -> Terminal {
-  adapter.Refusal(reason, usage)
+pub fn refused(reason: String) -> Terminal {
+  adapter.Refusal(reason)
 }
 
 /// The provider ended its response with a stop reason the adapter does not
@@ -224,12 +226,11 @@ pub fn unrecognized_stop(
   reason reason: String,
   partial_text partial_text: String,
   partial_calls partial_calls: List(ToolCall),
-  usage usage: Option(Usage),
 ) -> Terminal {
-  adapter.UnrecognizedStop(reason, partial_text, partial_calls, usage)
+  adapter.UnrecognizedStop(reason, partial_text, partial_calls)
 }
 
 /// The provider ended its response with an error.
-pub fn failed(error: Error, usage: Option(Usage)) -> Terminal {
-  adapter.Failed(error, usage, False)
+pub fn failed(error: Error) -> Terminal {
+  adapter.Failed(error)
 }

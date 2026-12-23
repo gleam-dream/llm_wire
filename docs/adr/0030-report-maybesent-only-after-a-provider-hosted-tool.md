@@ -2,6 +2,8 @@
 
 <a id="adr-0030"></a>
 
+> Amended by [ADR 0035](0035-let-a-step-state-what-its-event-showed.md): every failure after a recognised hosted tool started is `MaybeSent`, also one that LLM Wire raises after the provider finished, such as an answer that does not decode. Which tools are recognised is unchanged.
+
 ## Decision
 
 - A failure the provider reports in the stream has `sent: MaybeSent` only when a provider-hosted tool had started before it: Anthropic `server_tool_use`, or an OpenAI output item of a hosted tool (`web_search_call`, `file_search_call`, `code_interpreter_call`, `image_generation_call` or `mcp_call`). The provider runs such a tool itself, so its effect may already have happened. Any other provider-reported failure is `Completed`.

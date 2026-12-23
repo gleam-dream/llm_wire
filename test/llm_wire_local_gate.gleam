@@ -57,10 +57,6 @@ fn sampling(control: process.Subject(Sampling), maximum: Sample) -> Nil {
   }
 }
 
-type Reply {
-  Reply(text: String, done: Bool)
-}
-
 /// A minimal custom adapter for the local files: `text` events carry the
 /// answer and `done` ends it.
 fn adapter(endpoint: String, path: String) -> provider.Adapter {
@@ -74,27 +70,16 @@ fn adapter(endpoint: String, path: String) -> provider.Adapter {
       ))
     },
     fn() {
-      provider.reducer(
-        Reply("", False),
-        fn(state, event) {
-          case event.event {
-            Some("text") ->
-              Ok(
-                #(Reply(..state, text: state.text <> event.data), [
-                  message.TextDelta("0", event.data),
-                ]),
-              )
-            Some("done") -> Ok(#(Reply(..state, done: True), []))
-            _ -> Ok(#(state, []))
-          }
-        },
-        fn(state) {
-          case state.done {
-            True -> Some(provider.text(state.text, None))
-            False -> None
-          }
-        },
-      )
+      provider.reducer("", fn(text, event: provider.Event) {
+        case event.event {
+          Some("text") ->
+            provider.continue(text <> event.data, [
+              message.TextDelta("0", event.data),
+            ])
+          Some("done") -> provider.end(provider.text(text), [])
+          _ -> provider.continue(text, [])
+        }
+      })
     },
   )
 }

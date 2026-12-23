@@ -20,7 +20,6 @@ import llm_wire/internal/classification/wire as json_wire
 import llm_wire/internal/endpoint
 import llm_wire/internal/http_client
 import llm_wire/internal/observe
-import llm_wire/internal/retry_after
 import llm_wire/limit
 import llm_wire/message
 import llm_wire/telemetry
@@ -287,7 +286,7 @@ pub fn run(
       |> result.map_error(fn(failure) {
         failure_for(
           prepared,
-          http_client.wire_error(failure),
+          http_client.buffered_error(failure),
           case http_error.evidence(failure) {
             http_error.NotSent -> llm_wire.NotSent
             http_error.MaybeSent -> llm_wire.MaybeSent
@@ -298,27 +297,18 @@ pub fn run(
     observe.emit(context, telemetry.RequestSent, telemetry.ResponseStarted)
     let response = buffered.response
     // Only a 200 body is read, so an error reply cannot fail on its body.
-    use body <- result.try(case response.status {
-      200 ->
-        bit_array.to_string(response.body)
-        |> result.replace_error(failure_for(
-          prepared,
-          error.Protocol("classification response is not UTF-8"),
-          llm_wire.Completed,
-        ))
-      status ->
-        Error(failure_for(
-          prepared,
-          error.Status(
-            status:,
-            code: None,
-            message: None,
-            body: "",
-            retry_after: retry_after.from_headers(response.headers),
-          ),
-          llm_wire.Completed,
-        ))
-    })
+    use Nil <- result.try(
+      http_client.check_status(response.status, response.headers)
+      |> result.map_error(failure_for(prepared, _, llm_wire.Completed)),
+    )
+    use body <- result.try(
+      bit_array.to_string(response.body)
+      |> result.replace_error(failure_for(
+        prepared,
+        error.Protocol("classification response is not UTF-8"),
+        llm_wire.Completed,
+      )),
+    )
     use decoded <- result.try(
       decode_body(prepared.wire.decode, body)
       |> result.map_error(failure_for(prepared, _, llm_wire.Completed)),

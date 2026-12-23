@@ -1483,7 +1483,7 @@ fn google_tool_json(tool: adapter.ProjectedTool) -> json.Json {
 }
 
 fn openai_reducer(limits: limits.Limits, _: Option(String)) -> adapter.Reducer {
-  adapter.reducer(openai.new(limits), openai.step, openai.terminal)
+  adapter.reducer(openai.new(limits), openai.step)
 }
 
 /// The replay data of a turn records `prefix`, the digest of the content
@@ -1492,31 +1492,35 @@ fn anthropic_reducer(
   limits: limits.Limits,
   prefix: Option(String),
 ) -> adapter.Reducer {
-  adapter.reducer(anthropic.new(limits), anthropic.step, fn(current) {
-    case anthropic.terminal(current), prefix {
-      Some(adapter.ToolCalls(text, calls, response_id, Some(blocks), usage)),
+  adapter.reducer(anthropic.new(limits), fn(state, event) {
+    let step = anthropic.step(state, event)
+    case step.next, prefix {
+      adapter.Ended(adapter.ToolCalls(text, calls, response_id, Some(blocks))),
         Some(prefix)
-      ->
-        Some(adapter.ToolCalls(
-          text,
-          calls,
-          response_id,
-          Some(
-            "{\"prefix\":"
-            <> json.to_string(json.string(prefix))
-            <> ",\"blocks\":"
-            <> blocks
-            <> "}",
-          ),
-          usage,
-        ))
-      terminal, _ -> terminal
+      -> {
+        let provider_data =
+          "{\"prefix\":"
+          <> json.to_string(json.string(prefix))
+          <> ",\"blocks\":"
+          <> blocks
+          <> "}"
+        adapter.Step(
+          ..step,
+          next: adapter.Ended(adapter.ToolCalls(
+            text,
+            calls,
+            response_id,
+            Some(provider_data),
+          )),
+        )
+      }
+      _, _ -> step
     }
   })
 }
 
 fn google_reducer(limits: limits.Limits, _: Option(String)) -> adapter.Reducer {
-  adapter.reducer(google.new(limits), google.step, google.terminal)
+  adapter.reducer(google.new(limits), google.step)
 }
 
 fn require_canonical_data(
@@ -1662,20 +1666,16 @@ fn google_signed_turn(
   let verified = case
     google.step(google.new(bounds), sse.ServerSentEvent(None, payload)).next
   {
-    Ok(#(reducer, _)) ->
-      case google.terminal(reducer) {
-        Some(adapter.ToolCalls(text:, calls:, ..)) ->
-          text == turn.text
-          && case
-            list.try_map(calls, by_value),
-            list.try_map(turn.calls, by_value)
-          {
-            Ok(sent), Ok(stored) -> sent == stored
-            _, _ -> False
-          }
-        _ -> False
+    adapter.Ended(adapter.ToolCalls(text:, calls:, ..)) ->
+      text == turn.text
+      && case
+        list.try_map(calls, by_value),
+        list.try_map(turn.calls, by_value)
+      {
+        Ok(sent), Ok(stored) -> sent == stored
+        _, _ -> False
       }
-    Error(_) -> False
+    _ -> False
   }
   use Nil <- result.try(case verified {
     True -> Ok(Nil)

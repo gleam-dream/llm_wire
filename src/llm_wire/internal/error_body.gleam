@@ -11,9 +11,33 @@
 //// envelopes is read the same way. A body without one yields no code and
 //// no message.
 
+import gleam/bit_array
 import gleam/dynamic/decode
 import gleam/json
 import gleam/option.{type Option, None, Some}
+import gleam/string
+
+/// The body as text. A body cut inside a character keeps the ones before it.
+pub fn text(body: BitArray) -> String {
+  whole_characters(body, 3)
+}
+
+fn whole_characters(body: BitArray, may_drop: Int) -> String {
+  let kept = bit_array.byte_size(body) - 1
+  case bit_array.to_string(body), body {
+    Ok(text), _ -> text
+    Error(Nil), <<rest:bytes-size(kept), _>> if may_drop > 0 ->
+      whole_characters(rest, may_drop - 1)
+    Error(Nil), _ -> "Invalid UTF-8 error response"
+  }
+}
+
+/// Whether the body is a JSON object that broke off, so that a code it may
+/// have carried cannot be read.
+pub fn is_cut(body: String) -> Bool {
+  string.starts_with(string.trim_start(body), "{")
+  && json.parse(body, decode.success(Nil)) == Error(json.UnexpectedEndOfInput)
+}
 
 /// The provider's error code and message, each `None` when the body does
 /// not carry it.

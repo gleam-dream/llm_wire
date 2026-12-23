@@ -20,9 +20,13 @@ import llm_wire/error
 import llm_wire/internal/api
 import llm_wire/internal/call
 import llm_wire/internal/classification/runtime
+import llm_wire/internal/limits
+import llm_wire/internal/owner
+import llm_wire/internal/stream_types
 import llm_wire/limit
 import llm_wire/message
 import llm_wire/openai
+import owner_provider_helper
 
 fn reply(chunks, ending) {
   http_testing.Respond(
@@ -147,6 +151,30 @@ pub fn a_buffered_error_body_cut_short_test() {
 }
 
 /// The owner's own timer ends the call while the error body is read.
+pub fn the_owner_timer_keeps_the_error_reply_test() {
+  let assert Ok(stream) =
+    owner_provider_helper.start_openai_stream(
+      limits.default(),
+      owner_provider_helper.timeouts(50, None, None),
+      owner.TransportPort(fn() { Nil }, fn() { Nil }, fn() { Nil }),
+    )
+  let reply = stream_types.ErrorReply(429, Some(duration.seconds(9)), <<>>)
+  owner.request_was_sent(stream, Some(reply))
+  owner.feed_error_body(stream, <<"{\"err":utf8>>)
+  let assert Ok(stream_types.StreamTerminal(
+    stream_types.StreamFailed(problem, _),
+    observed,
+  )) = owner.next(stream, Some(1000))
+  assert problem == error.DeadlineExceeded(error.WholeCall)
+  assert stream_types.reported(problem, observed.error_reply)
+    == error.Status(429, None, None, "{\"err", Some(duration.seconds(9)))
+}
+
+pub fn a_cancelled_call_stays_cancelled_test() {
+  let reply = stream_types.ErrorReply(429, Some(duration.seconds(9)), <<>>)
+  assert stream_types.reported(error.Cancelled, Some(reply)) == error.Cancelled
+}
+
 /// A break in a successful reply is not an error status.
 pub fn a_successful_reply_cut_short_keeps_its_own_error_test() {
   let ok =
