@@ -72,7 +72,7 @@
         [Shared formatting and design integrity], [separate CI commands], [separate CI commands], [`nix flake check` and imported `design-gate-check`],
         [Gleam build with warnings as errors], [yes], [clean build], [Public types and compiler checks],
         [Authored Erlang bridges with warnings as errors], [yes], [yes], [Independent native FFI compilation],
-        [Gleam and classifier Python tests], [yes], [yes], [Named semantic, local H1, TLS and server cases],
+        [Gleam tests], [yes], [yes], [Named semantic, local H1, TLS and server cases],
         [External positive and negative consumers], [no], [yes], [Public adoption and intended opacity errors],
         [Usage examples in the public consumer], [no], [build and run], [Documented usage compiles and runs against the current public API (#adr(17))],
         [Local nghttpd H2 and concurrency harness], [no], [yes], [Finite local trust, isolation and resource observations],

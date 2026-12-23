@@ -20,12 +20,6 @@ pub fn start() -> #(Server, String)
 @external(erlang, "classification_test_ffi", "stop_server")
 pub fn stop(server: Server) -> Nil
 
-@external(erlang, "classification_test_ffi", "temp_dir")
-pub fn temp_dir() -> String
-
-@external(erlang, "classification_test_ffi", "remove_dir")
-pub fn remove_dir(path: String) -> Nil
-
 pub fn http() -> http_gun.Client {
   http_with(http_config.default())
 }
