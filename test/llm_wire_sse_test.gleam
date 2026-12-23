@@ -197,3 +197,10 @@ pub fn feed_partial_keeps_events_up_to_the_event_count_bound_test() {
   list.length(events) |> should.equal(1)
   result |> should.equal(Error(error.LimitExceeded(limit.QueueCount, 1, 2)))
 }
+
+/// `id` and `retry` serve a client that reconnects; this one never does.
+pub fn a_frame_with_only_an_id_is_no_event_test() {
+  let assert Ok(#(_, events)) =
+    sse.new(limits.default()) |> sse.feed(<<"id: 7\nretry: 3000\n\n">>)
+  assert events == []
+}
