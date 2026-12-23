@@ -299,7 +299,7 @@ pub fn anthropic_partial_usage_is_not_reported_as_an_update_test() {
       anthropic_reducer.step(
         reducer,
         sse.ServerSentEvent(event: Some(name), data:, id: None, retry: None),
-      )
+      ).next
     assert progress == []
     reducer
   }

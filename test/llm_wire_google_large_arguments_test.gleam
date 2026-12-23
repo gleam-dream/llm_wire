@@ -16,7 +16,7 @@ pub fn google_large_argument_array_is_read_in_bounded_time_test() {
       let reducer = google.new(limits.default())
       process.send(
         done,
-        google.step(reducer, google_part_encoding_bench.event(80_000)),
+        google.step(reducer, google_part_encoding_bench.event(80_000)).next,
       )
     })
   let read = process.receive(done, 2000)

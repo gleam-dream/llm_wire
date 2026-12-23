@@ -101,9 +101,25 @@ fn is_hosted_tool_item(item_type: String) -> Bool {
   }
 }
 
+/// Only the event that ends a response carries usage.
 pub fn step(
   reducer: Reducer,
   event: sse.ServerSentEvent,
+) -> adapter.Step(Reducer) {
+  let usage = case reducer.terminal_outcome, event.event {
+    None, Some("response.completed")
+    | None, Some("response.incomplete")
+    | None, Some("response.failed")
+    -> response_usage(event.data)
+    _, _ -> None
+  }
+  adapter.Step(usage:, next: reduce(reducer, event, usage))
+}
+
+fn reduce(
+  reducer: Reducer,
+  event: sse.ServerSentEvent,
+  usage: Option(message.Usage),
 ) -> Result(#(Reducer, List(message.Progress)), error.Error) {
   // If already terminal, reject further events
   case reducer.terminal_outcome {
@@ -137,9 +153,10 @@ pub fn step(
         // status "incomplete"; `incomplete_details.reason` says whether the
         // output limit or the content filter ended it.
         Some("response.completed") | Some("response.incomplete") ->
-          handle_response_completed(reducer, event.data)
+          handle_response_completed(reducer, event.data, usage)
 
-        Some("response.failed") -> handle_response_failed(reducer, event.data)
+        Some("response.failed") ->
+          handle_response_failed(reducer, event.data, usage)
 
         Some("error") -> handle_error_event(reducer, event.data)
 
@@ -831,7 +848,7 @@ fn handle_output_item_done(
 }
 
 type ResponseCompleted {
-  ResponseCompleted(id: String, status: String, usage: Option(message.Usage))
+  ResponseCompleted(id: String, status: String)
 }
 
 fn decode_usage() -> decode.Decoder(message.Usage) {
@@ -888,9 +905,9 @@ fn valid_usage(usage: message.Usage) -> Option(message.Usage) {
   }
 }
 
-/// The usage of a failed response. Absent or malformed usage is none, so it
-/// never hides the provider's own error.
-fn failed_usage(data: String) -> Option(message.Usage) {
+/// The usage a response object reports. Absent or malformed usage is none, so
+/// it never hides the provider's own error.
+fn response_usage(data: String) -> Option(message.Usage) {
   json.parse(data, decode.at(["response", "usage"], decode_usage()))
   |> option.from_result
   |> option.then(valid_usage)
@@ -899,14 +916,18 @@ fn failed_usage(data: String) -> Option(message.Usage) {
 fn decode_response_completed() -> decode.Decoder(ResponseCompleted) {
   use id <- decode.subfield(["response", "id"], decode.string)
   use status <- decode.subfield(["response", "status"], decode.string)
-  use usage <- decode.optional_field(
+  // Malformed usage makes the payload malformed.
+  use _ <- decode.optional_field(
     "response",
     None,
-    decode.optional_field("usage", None, decode.optional(decode_usage()), fn(u) {
-      decode.success(u)
-    }),
+    decode.optional_field(
+      "usage",
+      None,
+      decode.optional(decode_usage()),
+      decode.success,
+    ),
   )
-  decode.success(ResponseCompleted(id, status, option.then(usage, valid_usage)))
+  decode.success(ResponseCompleted(id, status))
 }
 
 /// `response.incomplete_details.reason` of an incomplete response, such as
@@ -950,16 +971,17 @@ fn response_error(data: String) -> #(Option(String), String) {
 fn handle_response_failed(
   reducer: Reducer,
   data: String,
+  usage: Option(message.Usage),
 ) -> Result(#(Reducer, List(message.Progress)), error.Error) {
   let #(code, reason) = response_error(data)
-  let terminal =
-    failed(reducer, error.Provider(code:, message: reason), failed_usage(data))
+  let terminal = failed(reducer, error.Provider(code:, message: reason), usage)
   Ok(#(Reducer(..reducer, terminal_outcome: Some(terminal)), []))
 }
 
 fn handle_response_completed(
   reducer: Reducer,
   data: String,
+  usage: Option(message.Usage),
 ) -> Result(#(Reducer, List(message.Progress)), error.Error) {
   case json.parse(data, decode_response_completed()) {
     Error(_) -> Error(error.Protocol("Malformed response.completed payload"))
@@ -1009,45 +1031,35 @@ fn handle_response_completed(
           let terminal = case completed.status {
             "completed" ->
               case refusal_text, all_calls {
-                refusal, _ if refusal != "" ->
-                  adapter.Refusal(refusal, completed.usage)
-                _, [] -> adapter.Text(all_text, completed.usage)
+                refusal, _ if refusal != "" -> adapter.Refusal(refusal, usage)
+                _, [] -> adapter.Text(all_text, usage)
                 _, _ ->
                   adapter.ToolCalls(
                     all_text,
                     all_calls,
                     Some(completed.id),
                     None,
-                    completed.usage,
+                    usage,
                   )
               }
             "incomplete" ->
               case incomplete_reason(data) {
                 None | Some("max_output_tokens") ->
-                  adapter.OutputLimited(all_text, all_calls, completed.usage)
+                  adapter.OutputLimited(all_text, all_calls, usage)
                 Some("content_filter") ->
                   failed(
                     reducer,
                     error.ContentFiltered(error.InOutput, "content_filter"),
-                    completed.usage,
+                    usage,
                   )
                 // `max_messages`, `steered`, and any reason added after
                 // this version: the caller decides what it means.
                 Some(other) ->
-                  adapter.UnrecognizedStop(
-                    other,
-                    all_text,
-                    all_calls,
-                    completed.usage,
-                  )
+                  adapter.UnrecognizedStop(other, all_text, all_calls, usage)
               }
             "failed" -> {
               let #(code, reason) = response_error(data)
-              failed(
-                reducer,
-                error.Provider(code:, message: reason),
-                completed.usage,
-              )
+              failed(reducer, error.Provider(code:, message: reason), usage)
             }
             "cancelled" ->
               failed(
@@ -1056,7 +1068,7 @@ fn handle_response_completed(
                   code: Some("cancelled"),
                   message: "Provider cancelled the response",
                 ),
-                completed.usage,
+                usage,
               )
             other -> {
               failed(
@@ -1065,12 +1077,12 @@ fn handle_response_completed(
                   code: None,
                   message: "Unknown response status: " <> other,
                 ),
-                completed.usage,
+                usage,
               )
             }
           }
 
-          let progress = case completed.usage {
+          let progress = case usage {
             Some(u) -> [message.UsageUpdate(u)]
             None -> []
           }

@@ -2,11 +2,9 @@
 
 These changes are on `main` and not released yet. No signature changes.
 
-**What changed.** Every result and failure reports the usage of the event that ended the response or, when that event has none, the last `UsageUpdate` before it. `Failure.usage` was `None` when the usage arrived in the event that ended the response, or when the output did not decode after an earlier `UsageUpdate`. A successful result had `usage: None` when a custom adapter sent a `UsageUpdate` and then ended the response without usage.
+**What changed.** Every result and failure reports the usage of the event that ended the response or, when that event has none, the last `UsageUpdate` before it. `Failure.usage` was `None` when the usage arrived in the event that ended the response, or when the output did not decode after an earlier `UsageUpdate`. It was also `None` when an Anthropic call ended early, such as on a dropped connection or a deadline, when the event that carried the usage was itself refused, and when a classification reply answered no question. A successful result had `usage: None` when a custom adapter sent a `UsageUpdate` and then ended the response without usage.
 
-**What to do.** Nothing, unless your code reads `usage: None` as "the call cost nothing" or adds the usage of `UsageUpdate` progress to the usage of the result. The result's usage is the last report, not an addition to it. After an Anthropic `error` event, the output count is what Anthropic had reported by then.
-
-**What still reports no usage.** `Failure.usage` stays `None` when an Anthropic stream ends without an ending event before its first `message_delta`, for example when the connection drops. Anthropic has counted the input by then, so `None` does not mean the call was free.
+**What to do.** Nothing, unless your code reads `usage: None` as "the call cost nothing" or adds the usage of `UsageUpdate` progress to the usage of the result. The result's usage is the last report, not an addition to it. When an Anthropic stream fails after `message_start`, the output count is what Anthropic had reported by then.
 
 # Migrating from LLM Wire 0.6 to 0.7
 

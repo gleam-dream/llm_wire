@@ -156,7 +156,11 @@ pub fn reducer(
   step: fn(state, Event) -> Result(#(state, List(Progress)), Error),
   terminal: fn(state) -> Option(Terminal),
 ) -> Reducer {
-  adapter.reducer(state, step, terminal)
+  adapter.reducer(
+    state,
+    fn(state, event) { adapter.custom_step(step(state, event), terminal) },
+    terminal,
+  )
 }
 
 pub fn encoded(path: String, body: String) -> Encoded {
@@ -173,7 +177,7 @@ pub fn step(
   reducer: Reducer,
   event: Event,
 ) -> Result(#(Reducer, List(Progress)), Error) {
-  reducer.step(event)
+  reducer.step(event).next
 }
 
 /// The reducer's terminal, once its response ended.

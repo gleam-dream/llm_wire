@@ -1677,7 +1677,7 @@ fn google_signed_turn(
     google.step(
       google.new(bounds),
       sse.ServerSentEvent(None, payload, None, None),
-    )
+    ).next
   {
     Ok(#(reducer, _)) ->
       case google.terminal(reducer) {

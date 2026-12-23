@@ -12,7 +12,7 @@ Release notes begin with the first published version ([ADR 0016](docs/adr/0016-r
   - Conversations stored by earlier versions still replay.
 - **A failed call keeps the usage that arrived with the failure.** `Failure.usage` was `None` when the provider reported usage in the event that ended the response, such as OpenAI's `response.failed`, an Anthropic error after `message_start`, a prompt Google blocked, or a custom adapter's `provider.failed(error, usage)`. It also lost an earlier `UsageUpdate` when the output did not decode (`error.InvalidOutput`) ([#60](https://github.com/gleam-dream/llm_wire/pull/60)).
   - After an Anthropic error that follows `message_start`, the output count is partial: it is what Anthropic had reported by then.
-  - An Anthropic stream that ends without an ending event before its first `message_delta`, such as a dropped connection, still reports `usage: None`.
+- **Usage survives however a call ends.** `Failure.usage` holds the last counts the provider sent also when the connection drops, a deadline passes, a limit is exceeded, or the event that carried the counts is itself refused. A classification whose reply arrived but answers no question reports its usage too. After an Anthropic stream that breaks off, the output count is partial.
 - **Every other result reports the last usage too.** `Answer`, `NeedsTools`, `OutputLimited`, `Refused` and `UnrecognizedStop` had `usage: None` when a custom adapter sent a `UsageUpdate` and then ended the response without usage. They now report that update. Usage in the ending event still replaces an earlier update. The built-in adapters report the same usage as before.
 
 ## 0.7.0
