@@ -2,6 +2,8 @@
 
 <a id="adr-0021"></a>
 
+> Amended by [ADR 0034](0034-give-a-tool-the-value-the-model-wrote.md): a tool gets the values the model wrote, every number exact, and not always the same text.
+
 ## Decision and alternatives
 
 - **The problem.** dash-crm moves every agent from Gemini to OpenAI's Responses API, and the owner ruled on 2026-11-19 that LLM Wire closes three gaps itself instead of the application working around them or forking.

@@ -8,7 +8,9 @@ Release notes begin with the first published version ([ADR 0016](docs/adr/0016-r
 
 - **`provider.Event` has no `id` and `retry`.** They serve a client that reconnects to a stream, and a provider call never reconnects. A custom adapter that read them must stop. See the [migration note](docs/MIGRATION.md).
   - A frame with only an `id` line is no longer an event, as in the server-sent events standard.
-- **A transcription deadline or cancellation has the same error as in the other call types.** It is now `error.DeadlineExceeded(error.WholeCall)` or `error.Cancelled`, where it was `error.Http(_)`. Other HTTP failures are still `error.Http(_)`, and the retry advice is the same as before. See the [migration note](docs/MIGRATION.md).
+- **A transcription deadline or cancellation has the same error as in the other call types.** It is now `error.DeadlineExceeded(error.WholeCall)` or `error.Cancelled`, where it was `error.Http(_)`. Other HTTP failures, connect and idle timeouts included, are still `error.Http(_)`. The compiler does not show the change. See the [migration note](docs/MIGRATION.md).
+  - When the deadline passes while the response body is being read, the response's status and headers are no longer in the error. `llm_wire.advise` then gives `Backoff` where it gave the provider's `Retry-After` as `ProviderDelay`. In every other case the advice is the same as before.
+  - `error.name` changes from `http.deadline_exceeded` to `deadline_exceeded.whole_call` and from `http.cancelled` to `cancelled`. `error.kind` of a cancellation changes from `Transport` to `Ended`.
 
 ### Changed
 
@@ -17,14 +19,18 @@ Release notes begin with the first published version ([ADR 0016](docs/adr/0016-r
 ### Fixed
 
 - **A stored Gemini turn replays however its tool arguments are written.** `prepare` compared the turn's `arguments_json` with Gemini's raw part as text, so it refused the turn when the two wrote the same arguments differently: `1e60` or `1.0e60`, a space after a colon, or the keys in another order. It now compares them as JSON values. Arguments with another value are still refused.
-  - A later version may keep the text of Gemini's arguments as Gemini wrote it. This version can replay the conversations that such a version stores, so you can roll back to it. 0.7.0 refuses many of them.
-  - What a tool receives is unchanged.
+- **A tool receives the number that Gemini wrote.** Gemini's arguments passed through a float, so `9007199254740993.0` reached the tool as `9007199254740992.0`, with no error, and `1e400` failed the whole call. Every number is now exact. OpenAI's and Anthropic's arguments were exact before. The same holds for the raw parts that go back to Gemini in the next request.
+  - The text of a number in `arguments_json` can change, not its value: `1.0` and `1.00` become `1`. Code that reads the text with a parser that tells `1` from `1.0`, such as `gleam/json` with `decode.float`, must accept both. `tool.decode_arguments` does.
+  - A Gemini reply that repeats a name inside one JSON object now fails with `error.Protocol`. One of the two values was dropped before, with no error. Google's own service is not known to send such a reply.
+  - 0.7.0 refuses to replay a stored turn when it would write one of its numbers differently, such as `1e60` or a number with more digits than a float holds. This matters only if you go back to 0.7.0.
 - **A failed call keeps the usage that arrived with the failure.** `Failure.usage` was `None` when the provider reported usage in the event that ended the response, such as OpenAI's `response.failed`, an Anthropic error after `message_start`, a prompt Google blocked, or a custom adapter's `provider.failed(error, usage)`. It also lost an earlier `UsageUpdate` when the output did not decode (`error.InvalidOutput`) ([#60](https://github.com/gleam-dream/llm_wire/pull/60)).
   - After an Anthropic error that follows `message_start`, the output count is partial: it is what Anthropic had reported by then.
 - **Usage survives however a call ends.** `Failure.usage` holds the last counts the provider sent also when the connection drops, a deadline passes, a limit is exceeded, or an OpenAI or Gemini event carries counts that can be read and is refused for another reason. A classification whose answers can be read but do not fit the questions reports its usage too. After an Anthropic stream that breaks off, the output count is partial.
   - The counts are still lost with an Anthropic `message_start` or `message_delta` that is refused, and with a TypeSafe reply whose answers cannot be parsed.
 - **Every other result reports the last usage too.** `Answer`, `NeedsTools`, `OutputLimited`, `Refused` and `UnrecognizedStop` had `usage: None` when a custom adapter sent a `UsageUpdate` and then ended the response without usage. They now report that update. Usage in the ending event still replaces an earlier update. The built-in adapters report the same usage as before.
 - **A classification error keeps its status when its body cannot be read.** A 503 with a compressed or binary body was reported as `error.Protocol`, without the status or `Retry-After`. It is now `error.Status`, and `llm_wire.advise` says that a retry may help.
+- **A transcription error keeps its status when its body is truncated.** With a client that truncates long bodies (`http_gun.with_body_limit(_, _, Truncate)`), a 429 with a long body was reported as `error.Protocol("truncated transcription response")`, without the status or `Retry-After`. It is now `error.Status`, and `llm_wire.advise` passes on the wait the provider asked for. `Failure.sent` is still `MaybeSent`. A truncated successful reply is still `error.Protocol`.
+- **A large streamed event no longer costs time that grows with the square of its size.** Such an event, for example long tool arguments sent whole, was copied again for every network chunk. On one machine, reading one event took 32 ms at the default limit of 1 MiB and 550 ms at 4 MiB, in chunks of 1 kB. It now takes 4 ms and 15 ms. Results and limits are unchanged.
 
 ## 0.7.0
 

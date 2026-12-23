@@ -81,9 +81,12 @@ pub fn inline_file(
   )
 }
 
-/// A tool call the model made. `arguments_json` is the argument text exactly
-/// as the model produced it. `provider_id` and `provider_state` carry
-/// provider replay data, such as Gemini's call id and thought signature.
+/// A tool call the model made. `arguments_json` holds the values the model
+/// wrote, every number exact. OpenAI and Anthropic send it as text, which is
+/// kept. Gemini sends it as JSON inside its reply, which is written again: the
+/// same number can look different, `1.0` as `1`. `provider_id` and
+/// `provider_state` carry provider replay data, such as Gemini's call id and
+/// thought signature.
 pub type ToolCall {
   ToolCall(
     id: String,

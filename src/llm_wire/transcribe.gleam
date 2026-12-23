@@ -217,16 +217,13 @@ pub fn run(
       }),
     )
     observe.emit(context, telemetry.RequestSent, telemetry.ResponseStarted)
-    case buffered.truncated {
-      True ->
-        Error(failure(
-          error.Protocol("truncated transcription response"),
-          llm_wire.MaybeSent,
-        ))
-      False ->
-        decode_response(buffered.response)
-        |> result.map_error(failure(_, llm_wire.Completed))
-    }
+    decode_response(buffered.response, buffered.truncated)
+    |> result.map_error(
+      failure(_, case buffered.truncated {
+        True -> llm_wire.MaybeSent
+        False -> llm_wire.Completed
+      }),
+    )
   }
   observe.emit(context, telemetry.Terminal, case outcome {
     Ok(_) -> telemetry.Answered
@@ -285,6 +282,7 @@ fn encode(settings: Settings, input: Audio) -> json.Json {
 
 fn decode_response(
   reply: response.Response(BitArray),
+  truncated: Bool,
 ) -> Result(String, error.Error) {
   use Nil <- result.try(case reply.status {
     200 -> Ok(Nil)
@@ -296,6 +294,11 @@ fn decode_response(
         body: "",
         retry_after: retry_after.from_headers(reply.headers),
       ))
+  })
+  // After the status: an error reply says more than its missing body.
+  use Nil <- result.try(case truncated {
+    True -> Error(error.Protocol("truncated transcription response"))
+    False -> Ok(Nil)
   })
   use body <- result.try(
     bit_array.to_string(reply.body)
