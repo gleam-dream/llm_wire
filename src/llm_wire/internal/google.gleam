@@ -60,32 +60,38 @@ fn failed(reducer: Reducer, problem: error.Error) -> adapter.Terminal {
 pub fn step(
   reducer: Reducer,
   event: sse.ServerSentEvent,
-) -> Result(#(Reducer, List(message.Progress)), error.Error) {
-  case reducer.terminal_outcome {
-    Some(_) -> Error(error.Protocol("Event received after stream terminal"))
-    None -> {
-      let data = string.trim(event.data)
-      case data {
-        "" -> Ok(#(reducer, []))
-        _ -> handle_json_chunk(reducer, data)
-      }
-    }
+) -> adapter.Step(Reducer) {
+  case reducer.terminal_outcome, string.trim(event.data) {
+    Some(_), _ ->
+      adapter.Step(
+        None,
+        Error(error.Protocol("Event received after stream terminal")),
+      )
+    None, "" -> adapter.Step(None, Ok(#(reducer, [])))
+    None, data -> handle_json_chunk(reducer, data)
   }
 }
 
-fn handle_json_chunk(
-  reducer: Reducer,
-  data: String,
-) -> Result(#(Reducer, List(message.Progress)), error.Error) {
+fn handle_json_chunk(reducer: Reducer, data: String) -> adapter.Step(Reducer) {
   case json.parse(data, decode.dynamic) {
-    Error(_) -> Error(error.Protocol("Malformed Google response JSON"))
-    Ok(json_val) -> process_google_payload(reducer, json_val)
+    Error(_) ->
+      adapter.Step(
+        None,
+        Error(error.Protocol("Malformed Google response JSON")),
+      )
+    Ok(payload) -> {
+      // Read before the rest of the payload, which may be refused.
+      let usage = reported_usage(payload)
+      let reducer = Reducer(..reducer, usage: option.or(usage, reducer.usage))
+      adapter.Step(usage, process_google_payload(reducer, payload, usage))
+    }
   }
 }
 
 fn process_google_payload(
   reducer: Reducer,
   payload: Dynamic,
+  usage: Option(message.Usage),
 ) -> Result(#(Reducer, List(message.Progress)), error.Error) {
   // 1. Check for top-level error object: {"error": {"code": 400, "message": "...", "status": "..."}}
   case get_field(payload, "error") {
@@ -107,14 +113,13 @@ fn process_google_payload(
         Ok(feedback) ->
           case get_field(feedback, "blockReason") |> result.try(get_string) {
             Ok(reason) -> {
-              let #(reducer, _) = extract_usage(reducer, payload)
               let outcome =
                 failed(reducer, error.ContentFiltered(error.InPrompt, reason))
               Ok(#(Reducer(..reducer, terminal_outcome: Some(outcome)), []))
             }
-            Error(Nil) -> process_candidates(reducer, payload)
+            Error(Nil) -> process_candidates(reducer, payload, usage)
           }
-        Error(Nil) -> process_candidates(reducer, payload)
+        Error(Nil) -> process_candidates(reducer, payload, usage)
       }
     }
   }
@@ -123,6 +128,7 @@ fn process_google_payload(
 fn process_candidates(
   reducer: Reducer,
   payload: Dynamic,
+  usage: Option(message.Usage),
 ) -> Result(#(Reducer, List(message.Progress)), error.Error) {
   let response_id =
     get_field(payload, "responseId")
@@ -133,17 +139,16 @@ fn process_candidates(
     None -> reducer.response_id
   }
 
-  // Extract usage metadata if present
-  let #(reducer_with_usage, usage_progress) = extract_usage(reducer, payload)
+  let usage_progress = case usage {
+    Some(usage) -> [message.UsageUpdate(usage)]
+    None -> []
+  }
 
   // Extract candidates list
   case get_field(payload, "candidates") {
     Error(Nil) -> {
       // Chunk may contain only usage or metadata without candidates
-      Ok(#(
-        Reducer(..reducer_with_usage, response_id: current_response_id),
-        usage_progress,
-      ))
+      Ok(#(Reducer(..reducer, response_id: current_response_id), usage_progress))
     }
     Ok(candidates_val) -> {
       use candidates <- result.try(case get_list(candidates_val) {
@@ -154,13 +159,13 @@ fn process_candidates(
       case candidates {
         [] ->
           Ok(#(
-            Reducer(..reducer_with_usage, response_id: current_response_id),
+            Reducer(..reducer, response_id: current_response_id),
             usage_progress,
           ))
         [first_candidate, ..] -> {
           // Process parts of the primary candidate
           use #(reducer_after_parts, part_progress) <- result.try(
-            process_candidate_content(reducer_with_usage, first_candidate),
+            process_candidate_content(reducer, first_candidate),
           )
 
           // Process finishReason if present
@@ -192,59 +197,49 @@ fn process_candidates(
   }
 }
 
-fn extract_usage(
-  reducer: Reducer,
-  payload: Dynamic,
-) -> #(Reducer, List(message.Progress)) {
-  case get_field(payload, "usageMetadata") {
-    Error(Nil) -> #(reducer, [])
-    Ok(meta) -> {
-      // Google leaves out a count that is zero, so an absent candidate or
-      // thought count reads as 0; output counts both (ADR 0020).
-      let count = fn(name) {
-        case get_field(meta, name) {
-          Error(Nil) -> Ok(None)
-          Ok(value) -> get_int(value) |> result.map(Some)
-        }
-      }
+fn reported_usage(payload: Dynamic) -> Option(message.Usage) {
+  use meta <- option.then(
+    get_field(payload, "usageMetadata") |> option.from_result,
+  )
+  // Google leaves out a count that is zero, so an absent candidate or
+  // thought count reads as 0; output counts both (ADR 0020).
+  let count = fn(name) {
+    case get_field(meta, name) {
+      Error(Nil) -> Ok(None)
+      Ok(value) -> get_int(value) |> result.map(Some)
+    }
+  }
+  case
+    get_field(meta, "promptTokenCount") |> result.try(get_int),
+    count("candidatesTokenCount"),
+    count("thoughtsTokenCount"),
+    count("cachedContentTokenCount"),
+    get_field(meta, "totalTokenCount") |> result.try(get_int)
+  {
+    Ok(prompt), Ok(candidates), Ok(thoughts), Ok(cached), Ok(total) -> {
+      let candidates = option.unwrap(candidates, 0)
       case
-        get_field(meta, "promptTokenCount") |> result.try(get_int),
-        count("candidatesTokenCount"),
-        count("thoughtsTokenCount"),
-        count("cachedContentTokenCount"),
-        get_field(meta, "totalTokenCount") |> result.try(get_int)
+        prompt >= 0
+        && candidates >= 0
+        && option.unwrap(thoughts, 0) >= 0
+        && option.unwrap(cached, 0) >= 0
+        && total >= 0
       {
-        Ok(prompt), Ok(candidates), Ok(thoughts), Ok(cached), Ok(total) -> {
-          let candidates = option.unwrap(candidates, 0)
-          case
-            prompt >= 0
-            && candidates >= 0
-            && option.unwrap(thoughts, 0) >= 0
-            && option.unwrap(cached, 0) >= 0
-            && total >= 0
-          {
-            True -> {
-              let usage =
-                message.Usage(
-                  input_tokens: prompt,
-                  output_tokens: candidates + option.unwrap(thoughts, 0),
-                  total_tokens: total,
-                  thought_tokens: thoughts,
-                  // Cached tokens are part of the prompt count; Google
-                  // reports no cache writes (ADR 0028).
-                  cache_read_tokens: cached,
-                  cache_write_tokens: None,
-                )
-              #(Reducer(..reducer, usage: Some(usage)), [
-                message.UsageUpdate(usage),
-              ])
-            }
-            False -> #(reducer, [])
-          }
-        }
-        _, _, _, _, _ -> #(reducer, [])
+        True ->
+          Some(message.Usage(
+            input_tokens: prompt,
+            output_tokens: candidates + option.unwrap(thoughts, 0),
+            total_tokens: total,
+            thought_tokens: thoughts,
+            // Cached tokens are part of the prompt count; Google
+            // reports no cache writes (ADR 0028).
+            cache_read_tokens: cached,
+            cache_write_tokens: None,
+          ))
+        False -> None
       }
     }
+    _, _, _, _, _ -> None
   }
 }
 

@@ -96,7 +96,20 @@ pub fn terminal(reducer: Reducer) -> Option(adapter.Terminal) {
   reducer.terminal_outcome
 }
 
+/// Reports the counts Anthropic gave so far, from `message_start` on.
 pub fn step(
+  reducer: Reducer,
+  event: sse.ServerSentEvent,
+) -> adapter.Step(Reducer) {
+  let next = reduce(reducer, event)
+  let usage = case next {
+    Ok(#(reducer, _)) -> reported_usage(reducer)
+    Error(_) -> None
+  }
+  adapter.Step(usage:, next:)
+}
+
+fn reduce(
   reducer: Reducer,
   event: sse.ServerSentEvent,
 ) -> Result(#(Reducer, List(message.Progress)), error.Error) {

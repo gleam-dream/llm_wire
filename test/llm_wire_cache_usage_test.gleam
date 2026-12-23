@@ -65,7 +65,7 @@ fn anthropic_usage(start_usage: String, delta_usage: String) {
   let #(reducer, progress) =
     list.fold(events, #(reducer, []), fn(acc, event) {
       let #(reducer, seen) = acc
-      let assert Ok(#(reducer, progress)) = anthropic.step(reducer, event)
+      let assert Ok(#(reducer, progress)) = anthropic.step(reducer, event).next
       #(reducer, list.append(seen, progress))
     })
   let assert Some(adapter.Text(usage: Some(final), ..)) =
@@ -120,7 +120,7 @@ fn anthropic_events(
   let #(reducer, progress) =
     list.fold(events, #(anthropic.new(limits.default()), []), fn(acc, event) {
       let #(reducer, seen) = acc
-      let assert Ok(#(reducer, progress)) = anthropic.step(reducer, event)
+      let assert Ok(#(reducer, progress)) = anthropic.step(reducer, event).next
       #(reducer, list.append(seen, progress))
     })
   let assert Some(adapter.Text(usage: final, ..)) = anthropic.terminal(reducer)
@@ -256,7 +256,7 @@ fn openai_usage(fields: String) -> List(message.Progress) {
           <> fields
           <> "}}}",
       ),
-    )
+    ).next
   progress
 }
 
@@ -294,7 +294,7 @@ pub fn openai_negative_counts_are_not_usage_test() {
             <> total
             <> ",\"output_tokens_details\":{\"reasoning_tokens\":0}}}}",
         ),
-      )
+      ).next
     progress
   }
   report("-1", "3", "2") |> should.equal([])
@@ -313,7 +313,7 @@ fn google_usage(fields: String) -> List(message.Progress) {
         <> fields
         <> "}}",
       ),
-    )
+    ).next
   progress
 }
 

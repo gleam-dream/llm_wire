@@ -2,7 +2,8 @@
 //// built-in adapters build them directly.
 
 import gleam/json
-import gleam/option.{type Option}
+import gleam/list
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import json/blueprint/codec
 import llm_wire/cache
@@ -82,11 +83,15 @@ pub type Terminal {
   Failed(error: Error, usage: Option(Usage), effect_unknown: Bool)
 }
 
+/// What one event did. `usage` stands beside the result, not inside it: the
+/// tokens are spent even when the event is refused, so a step that fails
+/// still says what usage it saw.
+pub type Step(state) {
+  Step(usage: Option(Usage), next: Result(#(state, List(Progress)), Error))
+}
+
 pub type Reducer {
-  Reducer(
-    step: fn(Event) -> Result(#(Reducer, List(Progress)), Error),
-    terminal: fn() -> Option(Terminal),
-  )
+  Reducer(step: fn(Event) -> Step(Reducer), terminal: fn() -> Option(Terminal))
 }
 
 pub opaque type Adapter {
@@ -103,18 +108,55 @@ pub opaque type Adapter {
   )
 }
 
+/// A reducer whose step reports the usage it saw.
 pub fn reducer(
   state: state,
-  step: fn(state, Event) -> Result(#(state, List(Progress)), Error),
+  step: fn(state, Event) -> Step(state),
   terminal: fn(state) -> Option(Terminal),
 ) -> Reducer {
   Reducer(
     step: fn(event) {
-      use #(next_state, progress) <- result.try(step(state, event))
-      Ok(#(reducer(next_state, step, terminal), progress))
+      let Step(usage:, next:) = step(state, event)
+      Step(usage:, next: {
+        use #(next_state, progress) <- result.map(next)
+        #(reducer(next_state, step, terminal), progress)
+      })
     },
     terminal: fn() { terminal(state) },
   )
+}
+
+/// A custom adapter's step. It reports usage in its terminal or as a
+/// `UsageUpdate`; the terminal's count is the later one.
+pub fn custom_step(
+  next: Result(#(state, List(Progress)), Error),
+  terminal: fn(state) -> Option(Terminal),
+) -> Step(state) {
+  let usage = case next {
+    Error(_) -> None
+    Ok(#(state, progress)) ->
+      option.then(terminal(state), terminal_usage)
+      |> option.or(
+        list.fold(progress, None, fn(last, item) {
+          case item {
+            message.UsageUpdate(usage) -> Some(usage)
+            _ -> last
+          }
+        }),
+      )
+  }
+  Step(usage:, next:)
+}
+
+fn terminal_usage(terminal: Terminal) -> Option(Usage) {
+  case terminal {
+    Text(usage:, ..)
+    | ToolCalls(usage:, ..)
+    | OutputLimited(usage:, ..)
+    | Refusal(usage:, ..)
+    | UnrecognizedStop(usage:, ..)
+    | Failed(usage:, ..) -> usage
+  }
 }
 
 pub fn new(

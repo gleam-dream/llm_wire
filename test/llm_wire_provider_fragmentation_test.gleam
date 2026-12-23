@@ -37,7 +37,7 @@ fn openai_interaction_splits() {
     let assert Ok(reducer) =
       list.fold(events, Ok(openai.new(limits.default())), fn(acc, event) {
         use current <- result.try(acc)
-        openai.step(current, event)
+        openai.step(current, event).next
         |> result.map(fn(pair) {
           let #(next, _) = pair
           next
@@ -61,7 +61,7 @@ fn anthropic_interaction_splits() {
     let assert Ok(reducer) =
       list.fold(events, Ok(anthropic.new(limits.default())), fn(acc, event) {
         use current <- result.try(acc)
-        anthropic.step(current, event)
+        anthropic.step(current, event).next
         |> result.map(fn(pair) {
           let #(next, _) = pair
           next
@@ -83,7 +83,7 @@ fn google_interaction_splits() {
     let assert Ok(reducer) =
       list.fold(events, Ok(google.new(limits.default())), fn(acc, event) {
         use current <- result.try(acc)
-        google.step(current, event)
+        google.step(current, event).next
         |> result.map(fn(pair) {
           let #(next, _) = pair
           next

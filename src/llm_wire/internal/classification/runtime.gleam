@@ -326,10 +326,14 @@ pub fn run(
     use answer <- result.map(
       question.decode(prepared.request.questions, decoded.answers)
       |> result.map_error(fn(problem) {
-        failure_for(
-          prepared,
-          error.Protocol(question.describe_error(problem)),
-          llm_wire.Completed,
+        // The reply was read and its tokens were spent.
+        llm_wire.Failure(
+          ..failure_for(
+            prepared,
+            error.Protocol(question.describe_error(problem)),
+            llm_wire.Completed,
+          ),
+          usage: decoded.usage,
         )
       }),
     )
