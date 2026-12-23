@@ -8,7 +8,7 @@ These changes are on `main` and not released yet. No signature changes.
 
 **Why.** Generation and classification already report these errors, so code that handled a deadline once missed it for transcription.
 
-**What to do.** If your code matches `error.Http(_)` to find a transcription timeout, match the new error:
+**What to do.** The compiler shows none of this. Search the code that handles a transcription failure for `error.Http(_)`. If it finds a timeout there, keep that arm and add the new one:
 
 ```gleam
 // Before
@@ -16,9 +16,20 @@ error.Http(failure) if http_gun_error.kind(failure) == http_gun_error.TimedOut -
 
 // After
 error.DeadlineExceeded(_) -> ask_again()
+error.Http(failure) if http_gun_error.kind(failure) == http_gun_error.TimedOut -> ask_again()
 ```
 
-Code that uses only `llm_wire.advise` or `Failure.sent` needs no change. `error.Http(_)` still holds every other HTTP failure, such as a refused connection.
+The old arm is still needed: a connect timeout and an idle timeout are still `error.Http(_)`, like every other HTTP failure. Code that looks for a cancellation in `error.Http(_)` matches `error.Cancelled` instead.
+
+Names and kinds change too, in logs, stored records and code that reads them:
+
+|                                   | Before                   | After                          |
+| --------------------------------- | ------------------------ | ------------------------------ |
+| `error.name` of a passed deadline | `http.deadline_exceeded` | `deadline_exceeded.whole_call` |
+| `error.name` of a cancellation    | `http.cancelled`         | `cancelled`                    |
+| `error.kind` of a cancellation    | `Transport`              | `Ended`                        |
+
+**What is lost.** When the deadline passes while the response body is being read, the error no longer holds the response's status and headers. `llm_wire.advise` then cannot see a `Retry-After`: after a 429 with `Retry-After: 9` it gave `ProviderDelay` of 9 seconds, and now gives `Backoff`. In every other case the advice is the same. `Failure.sent` does not change.
 
 ## Usage in every result
 

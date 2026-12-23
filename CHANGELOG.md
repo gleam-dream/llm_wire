@@ -6,7 +6,9 @@ Release notes begin with the first published version ([ADR 0016](docs/adr/0016-r
 
 ### Breaking
 
-- **A transcription deadline or cancellation has the same error as in the other call types.** It is now `error.DeadlineExceeded(error.WholeCall)` or `error.Cancelled`, where it was `error.Http(_)`. Other HTTP failures are still `error.Http(_)`, and the retry advice is the same as before. See the [migration note](docs/MIGRATION.md).
+- **A transcription deadline or cancellation has the same error as in the other call types.** It is now `error.DeadlineExceeded(error.WholeCall)` or `error.Cancelled`, where it was `error.Http(_)`. Other HTTP failures, connect and idle timeouts included, are still `error.Http(_)`. The compiler does not show the change. See the [migration note](docs/MIGRATION.md).
+  - When the deadline passes while the response body is being read, the response's status and headers are no longer in the error. `llm_wire.advise` then gives `Backoff` where it gave the provider's `Retry-After` as `ProviderDelay`. In every other case the advice is the same as before.
+  - `error.name` changes from `http.deadline_exceeded` to `deadline_exceeded.whole_call` and from `http.cancelled` to `cancelled`. `error.kind` of a cancellation changes from `Transport` to `Ended`.
 
 ### Changed
 
