@@ -1,6 +1,7 @@
 import conversation_fixture
 import fake_server
 import gleam/bit_array
+import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
 import gleam/json
@@ -12,6 +13,7 @@ import gleeunit/should
 import http_test_helpers
 import json/blueprint/codec
 import json/blueprint/number
+import json/blueprint/value
 import llm_wire
 import llm_wire/error
 import llm_wire/google as google_options
@@ -557,6 +559,57 @@ pub fn google_turn_with_another_call_than_its_raw_part_is_refused_test() {
   let part = signed_part(arguments) |> string.replace(each: ours, with: other)
   let assert Error(error.InvalidRequest(error.InvalidProviderData(_))) =
     replay(arguments:, part:)
+}
+
+/// A tool receives the number the model wrote, also one that no float holds,
+/// and Gemini gets the same number back in its signed part.
+pub fn google_arguments_keep_every_number_test() {
+  use written <- list.each([
+    "9007199254740993.0", "0.12345678901234567891", "1e400", "-1.5e-400",
+    "123456789012345678901234567890", "1.00", "1e60",
+  ])
+  let arguments = "{\"x\":" <> written <> "}"
+  let config = google_options.new("k") |> google_options.config
+  let x = tool_fixtures.one_field("x", codec.number())
+  let request =
+    llm_wire.request("gemini-3.8-flash", [message.User("double it")])
+    |> llm_wire.with_tools([tool.new("calc", "Fixture tool", x)])
+  let assert Ok(prepared) = llm_wire.prepare(config, request)
+  let assert Ok(llm_wire.NeedsTools(turn:, ..)) =
+    http_test_helpers.run_reply(
+      prepared,
+      testing.events([
+        "data: {\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":["
+        <> signed_part(arguments)
+        <> "]}}]}\n\n",
+      ]),
+    )
+    as written
+  let assert [call] = turn.calls
+  let assert Ok(expected) = number.from_json_token(written)
+  assert tool.decode_arguments(call, x) == Ok(expected) as written
+  let assert Some(data) = turn.provider_data
+  let assert Ok([part]) = json.parse(data, decode.list(decode.string))
+  assert value.parse(part, value.default_limits())
+    == value.parse(signed_part(arguments), value.default_limits())
+    as written
+  let assert Ok(_) =
+    llm_wire.request("gemini-3.8-flash", [
+      message.User("double it"),
+      message.Assistant(turn),
+      message.ToolResult("call_1", "14"),
+    ])
+    |> llm_wire.prepare(config, _)
+}
+
+/// Which of the two the model meant cannot be known.
+pub fn google_arguments_with_a_repeated_name_are_refused_test() {
+  let payload =
+    "{\"candidates\":[{\"content\":{\"parts\":["
+    <> signed_part("{\"x\":1,\"x\":2}")
+    <> "]}}]}"
+  let assert Error(error.Protocol(_)) =
+    google.step(google.new(limits.default()), event(payload)).next
 }
 
 /// A caller appends the turn it received, whatever the call's arguments were.
