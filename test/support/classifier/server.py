@@ -1,4 +1,4 @@
-"""A loopback TypeSafe protocol fixture. It does not run a classifier model."""
+"""A loopback server for the failures of a classification call."""
 
 import json
 import socket
@@ -15,7 +15,6 @@ class Fixture(ThreadingHTTPServer):
         self.lock = threading.Lock()
         self.calls = 0
         self.disconnected = 0
-        self.last_body = None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -36,23 +35,20 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.flush()
 
     def do_POST(self):
-        raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        self.rfile.read(int(self.headers.get("Content-Length", "0")))
         if self.path == "/stats":
             with self.server.lock:
                 data = {
                     "calls": self.server.calls,
                     "disconnected": self.server.disconnected,
-                    "last_body": self.server.last_body,
                 }
             self.reply(200, data)
             return
         if self.headers.get("Authorization") != "Bearer test-key":
             self.reply(401, {"error": "invalid fixture key"})
             return
-        request = json.loads(raw)
         with self.server.lock:
             self.server.calls += 1
-            self.server.last_body = request
         try:
             if self.path == "/hold":
                 self.connection.settimeout(5)
@@ -83,59 +79,9 @@ class Handler(BaseHTTPRequestHandler):
                     429, {"error": "private diagnostic body"}, {"Retry-After": "9"}
                 )
                 return
-            if self.path == "/duplicate":
-                self.reply(
-                    200, b'{"model":"one","model":"two","answers":{},"usage":{}}'
-                )
-                return
-            result = evaluate_fixture(request)
-            if self.path == "/wrong":
-                result["answers"] = {"unrequested": {"type": "noul", "noul": 1}}
-            self.reply(200, result)
+            self.reply(404, {})
         except (BrokenPipeError, ConnectionResetError, socket.timeout):
             self.close_connection = True
-
-
-def evaluate_fixture(request):
-    answers = {}
-    state = request["state"]
-    wanted = state.get("fixture_choice") if isinstance(state, dict) else None
-    if isinstance(state, str) and state.startswith("fixture:"):
-        wanted = state.removeprefix("fixture:")
-    for identity, question in request["questions"].items():
-        kind = question["type"]
-        if kind == "noul":
-            answers[identity] = {"type": kind, "noul": 0.9}
-        elif kind == "choice":
-            labels = list(question["criteria"])
-            selected = wanted if wanted in labels else labels[0]
-            others = [label for label in labels if label != selected]
-            probabilities = {label: 0.0 for label in labels}
-            probabilities[selected] = 0.8
-            probabilities[others[0]] = 0.2
-            answers[identity] = {
-                "type": kind,
-                "choice": selected,
-                "probabilities": probabilities,
-                "confidence": 0.7,
-            }
-        elif kind == "score":
-            levels = question["criteria"]
-            probabilities = {str(i): 0.0 for i in range(len(levels))}
-            probabilities[str(len(levels) - 1)] = 0.8
-            probabilities[str(len(levels) - 2)] = 0.2
-            answers[identity] = {
-                "type": kind,
-                "score": len(levels) - 1.2,
-                "probabilities": probabilities,
-                "legend": {str(i): level for i, level in enumerate(levels)},
-                "confidence": 0.7,
-            }
-    return {
-        "model": "protocol-fixture-only",
-        "answers": answers,
-        "usage": {"input_tokens": 12, "output_tokens": 8},
-    }
 
 
 if __name__ == "__main__":

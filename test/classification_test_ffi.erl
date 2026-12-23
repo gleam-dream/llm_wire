@@ -1,5 +1,5 @@
 -module(classification_test_ffi).
--export([start_server/0, stop_server/1, temp_dir/0, remove_dir/1]).
+-export([start_server/0, stop_server/1]).
 
 start_server() ->
     Python = os:find_executable("python3"),
@@ -34,14 +34,3 @@ stop_server(Port) ->
         end,
         error(fixture_stop_timeout)
     end.
-
-temp_dir() ->
-    Path = filename:join(
-        os:getenv("TMPDIR", "/tmp"),
-        "fabric-classifier-" ++ binary_to_list(binary:encode_hex(crypto:strong_rand_bytes(12)))
-    ),
-    ok = file:make_dir(Path),
-    list_to_binary(Path).
-remove_dir(Path) ->
-    ok = file:del_dir_r(Path),
-    nil.
