@@ -17,7 +17,6 @@ import http_gun/deadline
 import http_gun/destination
 import http_gun/error as http_error
 import llm_wire/error
-import llm_wire/internal/adapter
 import llm_wire/internal/api
 import llm_wire/internal/error_body
 import llm_wire/internal/owner
@@ -62,13 +61,7 @@ pub fn open(
     client
     |> http_gun.with_idle_timeout(http_config.Infinity)
     |> plaintext_rule(api.scheme(prepared))
-  let reducer =
-    adapter.new_reducer(
-      api.adapter(prepared),
-      setup.limits,
-      api.binding(prepared),
-    )
-  owner.start(owner.Setup(..setup, reducer:), remaining_ms(budget), fn(stream) {
+  owner.start(setup, remaining_ms(budget), fn(stream) {
     start(client, prepared, budget, stream, setup)
   })
 }
@@ -131,11 +124,7 @@ fn start(
                           owner.feed_failure(
                             stream,
                             problem,
-                            stream_types.RetryEvidence(
-                              stream_types.ResponseCompleted,
-                              True,
-                              False,
-                            ),
+                            stream_types.ResponseCompleted,
                           )
                           Reported
                         }
@@ -161,7 +150,7 @@ fn start(
               Ok(BodyEnded) -> owner.feed_eof(stream)
               Ok(TrailingReadDone) -> owner.body_released(stream)
               Ok(Reported) -> Nil
-              Error(failure) -> fail(stream, failure, False)
+              Error(failure) -> fail(stream, failure)
             }
           }
           Ok(Stop) | Ok(ReadToEnd) -> Nil
@@ -169,7 +158,7 @@ fn start(
             owner.feed_failure(
               stream,
               error.DeadlineExceeded(error.WholeCall),
-              stream_types.initial_retry_evidence(),
+              stream_types.NoRequestSent,
             )
         }
       })
@@ -189,11 +178,7 @@ fn start(
       // lives to report the failure below.
       process.unlink(worker)
       process.kill(worker)
-      owner.feed_failure(
-        stream,
-        error.Stopped,
-        stream_types.initial_retry_evidence(),
-      )
+      owner.feed_failure(stream, error.Stopped, stream_types.NoRequestSent)
       owner.TransportPort(fn() { Nil }, fn() { Nil }, fn() { Nil })
     }
   }
@@ -218,11 +203,7 @@ fn read(
               setup.limits.chunk_bytes_limit,
               bit_array.byte_size(bytes),
             ),
-            stream_types.RetryEvidence(
-              stream_types.RequestMayHaveReachedProvider,
-              True,
-              False,
-            ),
+            stream_types.RequestMayHaveReachedProvider,
           )
           Reported
         }
@@ -241,7 +222,7 @@ fn read(
       }
     Ok(body.End(_)) -> BodyEnded
     Error(failure) -> {
-      fail(stream, failure, False)
+      fail(stream, failure)
       Reported
     }
   }
@@ -303,27 +284,17 @@ fn error_body(
             retry_after: retry_after.from_headers(headers),
           )
         },
-        stream_types.RetryEvidence(stream_types.ResponseCompleted, True, False),
+        stream_types.ResponseCompleted,
       )
     }
     Ok(body.Chunk(bytes)) -> {
-      // Record the first observation before a timer or close can win while
-      // this bounded status-body collection is still waiting.
-      case size == 0 && bit_array.byte_size(bytes) > 0 {
-        True -> owner.response_bytes_observed(stream)
-        False -> Nil
-      }
       let total = size + bit_array.byte_size(bytes)
       case total > limit_bytes {
         True ->
           owner.feed_failure(
             stream,
             error.LimitExceeded(limit.ErrorBodyBytes, limit_bytes, total),
-            stream_types.RetryEvidence(
-              stream_types.RequestMayHaveReachedProvider,
-              True,
-              False,
-            ),
+            stream_types.RequestMayHaveReachedProvider,
           )
         False ->
           error_body(
@@ -337,7 +308,7 @@ fn error_body(
           )
       }
     }
-    Error(failure) -> fail(stream, failure, size > 0)
+    Error(failure) -> fail(stream, failure)
   }
 }
 
@@ -366,18 +337,14 @@ fn header(headers: List(#(String, String)), name: String) -> String {
   |> result.unwrap("")
 }
 
-fn fail(stream: owner.Stream, failure: http_error.Failure, bytes: Bool) -> Nil {
+fn fail(stream: owner.Stream, failure: http_error.Failure) -> Nil {
   owner.feed_failure(
     stream,
     wire_error(failure),
-    stream_types.RetryEvidence(
-      case http_error.evidence(failure) {
-        http_error.NotSent -> stream_types.NoRequestSent
-        http_error.MaybeSent -> stream_types.RequestMayHaveReachedProvider
-      },
-      bytes,
-      False,
-    ),
+    case http_error.evidence(failure) {
+      http_error.NotSent -> stream_types.NoRequestSent
+      http_error.MaybeSent -> stream_types.RequestMayHaveReachedProvider
+    },
   )
 }
 

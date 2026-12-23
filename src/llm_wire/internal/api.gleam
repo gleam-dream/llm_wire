@@ -26,7 +26,6 @@ import llm_wire/thinking
 pub opaque type PreparedCall {
   PreparedCall(
     adapter: Adapter,
-    request: adapter.Request,
     tools: List(Tool),
     host: String,
     port: Int,
@@ -49,10 +48,6 @@ pub fn adapter(prepared: PreparedCall) -> Adapter {
 
 pub fn tools(prepared: PreparedCall) -> List(Tool) {
   prepared.tools
-}
-
-pub fn request(prepared: PreparedCall) -> adapter.Request {
-  prepared.request
 }
 
 pub fn path(prepared: PreparedCall) -> String {
@@ -166,7 +161,6 @@ pub fn prepare(
     False ->
       Ok(PreparedCall(
         adapter: provider_adapter,
-        request:,
         tools:,
         host:,
         port:,

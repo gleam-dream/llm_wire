@@ -84,9 +84,8 @@ type Message {
   FeedEof
   BodyReleased
   ReadToEndBackstop
-  FeedFailure(error.Error, stream_types.RetryEvidence)
+  FeedFailure(error.Error, RetryClassification)
   RequestWasSent
-  ResponseBytesObserved
   TimerFired(timeout: error.Timeout)
   DownMessage(process.Down)
 }
@@ -111,8 +110,6 @@ type State {
     first_token_timer: Option(process.Timer),
     idle_timer: Option(process.Timer),
     ending: Ending,
-    request_sent: Bool,
-    response_bytes_observed: Bool,
     response_bytes_received: Int,
     semantic_progress_observed: Bool,
     progress_text_bytes: Int,
@@ -145,13 +142,6 @@ type PendingRead {
 type CancelPendingReadResult {
   CancelWon
   DeliveryWon
-}
-
-pub fn is_alive(stream: Stream) -> Bool {
-  case owner_pid(stream) {
-    Ok(pid) -> process.is_alive(pid)
-    Error(Nil) -> False
-  }
 }
 
 pub fn owner_pid(stream: Stream) -> Result(process.Pid, Nil) {
@@ -211,8 +201,6 @@ pub fn start(
           first_token_timer:,
           idle_timer: None,
           ending: Open,
-          request_sent: False,
-          response_bytes_observed: False,
           response_bytes_received: 0,
           semantic_progress_observed: False,
           progress_text_bytes: 0,
@@ -360,17 +348,13 @@ pub fn body_released(stream: Stream) -> Nil {
 pub fn feed_failure(
   stream: Stream,
   failure: error.Error,
-  retry: stream_types.RetryEvidence,
+  classification: RetryClassification,
 ) -> Nil {
-  process.send(stream.subject, FeedFailure(failure, retry))
+  process.send(stream.subject, FeedFailure(failure, classification))
 }
 
 pub fn request_was_sent(stream: Stream) -> Nil {
   process.send(stream.subject, RequestWasSent)
-}
-
-pub fn response_bytes_observed(stream: Stream) -> Nil {
-  process.send(stream.subject, ResponseBytesObserved)
 }
 
 fn handle_message(state: State, msg: Message) -> actor.Next(State, Message) {
@@ -393,18 +377,18 @@ fn handle_message(state: State, msg: Message) -> actor.Next(State, Message) {
     FeedChunk(chunk) -> handle_chunk(state, chunk)
     FeedEof -> handle_eof(state)
     BodyReleased | ReadToEndBackstop -> end_reading(state)
-    FeedFailure(failure, retry) ->
+    FeedFailure(failure, classification) ->
       case state.ending {
         ReadingToEnd(..) | Ended(_) -> actor.continue(state)
         Open -> {
           let cleaned = perform_cleanup(state)
-          let evidence =
-            merge_evidence(
-              retry,
-              state.response_bytes_observed,
-              state.semantic_progress_observed,
-            )
-          finish(cleaned, stream_types.StreamFailed(failure, evidence))
+          finish(
+            cleaned,
+            stream_types.StreamFailed(
+              failure,
+              evidence(cleaned, classification),
+            ),
+          )
         }
       }
     RequestWasSent -> {
@@ -413,10 +397,8 @@ fn handle_message(state: State, msg: Message) -> actor.Next(State, Message) {
         telemetry.RequestSent,
         telemetry.ResponseStarted,
       )
-      actor.continue(State(..state, request_sent: True))
+      actor.continue(state)
     }
-    ResponseBytesObserved ->
-      actor.continue(State(..state, response_bytes_observed: True))
     TimerFired(timeout) -> handle_timer(state, timeout)
     DownMessage(down) -> handle_down(state, down)
   }
@@ -501,7 +483,7 @@ fn handle_close(
       let outcome =
         stream_types.StreamCancelledLocally(evidence(
           cleaned,
-          classification_after_send(cleaned),
+          stream_types.RequestMayHaveReachedProvider,
         ))
       case cleaned.pending_read {
         Some(pending) -> {
@@ -524,7 +506,6 @@ fn handle_chunk(state: State, chunk: BitArray) -> actor.Next(State, Message) {
       let with_bytes =
         State(
           ..state,
-          response_bytes_observed: True,
           response_bytes_received: received,
           outstanding_read_credit: False,
         )
@@ -857,6 +838,8 @@ fn end_reading(state: State) -> actor.Next(State, Message) {
   }
 }
 
+/// The worker sends the request as soon as the owner starts, so a failure
+/// inside the owner may follow a request the provider received.
 fn fail_stream(
   state: State,
   problem: error.Error,
@@ -866,7 +849,7 @@ fn fail_stream(
     cleaned,
     stream_types.StreamFailed(
       problem,
-      evidence(cleaned, classification_after_send(cleaned)),
+      evidence(cleaned, stream_types.RequestMayHaveReachedProvider),
     ),
   )
 }
@@ -887,33 +870,13 @@ fn fail_completed(
   )
 }
 
-/// The worker sends the request as soon as the owner starts, so a failure
-/// inside the owner may follow a request the provider received.
-fn classification_after_send(_state: State) -> RetryClassification {
-  stream_types.RequestMayHaveReachedProvider
-}
-
 fn evidence(
   state: State,
   classification: RetryClassification,
 ) -> stream_types.RetryEvidence {
   stream_types.RetryEvidence(
     classification:,
-    response_bytes_observed: state.response_bytes_observed,
     semantic_progress_observed: state.semantic_progress_observed,
-  )
-}
-
-fn merge_evidence(
-  reported: stream_types.RetryEvidence,
-  response_bytes: Bool,
-  semantic_progress: Bool,
-) -> stream_types.RetryEvidence {
-  stream_types.RetryEvidence(
-    ..reported,
-    response_bytes_observed: reported.response_bytes_observed || response_bytes,
-    semantic_progress_observed: reported.semantic_progress_observed
-      || semantic_progress,
   )
 }
 

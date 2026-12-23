@@ -35,7 +35,7 @@ fn encode_openai_request(
   )
   let base = [
     #("model", json.string(request.model)),
-    #("input", json.array(input_items, fn(value) { value })),
+    #("input", json.preprocessed_array(input_items)),
     #("stream", json.bool(True)),
   ]
   let store_fields = case store {
@@ -46,7 +46,7 @@ fn encode_openai_request(
     list.append(store_fields, request_option_fields(request, message.OpenAI))
   let tool_fields = case tools {
     [] -> []
-    _ -> [#("tools", json.array(tools, fn(value) { value }))]
+    _ -> [#("tools", json.preprocessed_array(tools))]
   }
   let format_fields = openai_output_format(structured_format)
   Ok(
@@ -138,7 +138,7 @@ fn encode_anthropic_request(
   }
   let tool_fields = case tools {
     [] -> []
-    _ -> [#("tools", json.to_string(json.array(tools, fn(value) { value })))]
+    _ -> [#("tools", json.to_string(json.preprocessed_array(tools)))]
   }
   let options =
     list.map(request_option_fields(request, message.Anthropic), fn(field) {
@@ -237,14 +237,11 @@ fn encode_google_request(
       #(
         "tools",
         json.to_string(
-          json.array(
-            [
-              json.object([
-                #("functionDeclarations", json.array(tools, fn(t) { t })),
-              ]),
-            ],
-            fn(v) { v },
-          ),
+          json.preprocessed_array([
+            json.object([
+              #("functionDeclarations", json.preprocessed_array(tools)),
+            ]),
+          ]),
         ),
       ),
     ]
@@ -769,7 +766,7 @@ fn anthropic_tool_result(
   json.to_string(
     json.object([
       #("role", json.string("user")),
-      #("content", json.array([json.object(block)], fn(value) { value })),
+      #("content", json.preprocessed_array([json.object(block)])),
     ]),
   )
 }
@@ -1168,9 +1165,7 @@ fn openai_message_items(msg: message.Message) -> List(json.Json) {
         #("role", json.string("user")),
         #(
           "content",
-          json.array(openai_content_parts(parts, "input_text"), fn(value) {
-            value
-          }),
+          json.preprocessed_array(openai_content_parts(parts, "input_text")),
         ),
       ]),
     ]
@@ -1179,9 +1174,7 @@ fn openai_message_items(msg: message.Message) -> List(json.Json) {
         #("role", json.string("assistant")),
         #(
           "content",
-          json.array(openai_content_parts(parts, "output_text"), fn(value) {
-            value
-          }),
+          json.preprocessed_array(openai_content_parts(parts, "output_text")),
         ),
       ]),
     ]
@@ -1220,9 +1213,7 @@ fn openai_message_items(msg: message.Message) -> List(json.Json) {
         #("call_id", json.string(call_id)),
         #(
           "output",
-          json.array(openai_content_parts(parts, "input_text"), fn(value) {
-            value
-          }),
+          json.preprocessed_array(openai_content_parts(parts, "input_text")),
         ),
       ]),
     ]

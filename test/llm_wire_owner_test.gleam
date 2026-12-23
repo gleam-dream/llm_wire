@@ -450,11 +450,7 @@ pub fn owner_argument_disconnect_never_emits_partial_tool_call_test() {
   owner.feed_failure(
     stream,
     error.Http(reset),
-    stream_types.RetryEvidence(
-      stream_types.RequestMayHaveReachedProvider,
-      False,
-      False,
-    ),
+    stream_types.RequestMayHaveReachedProvider,
   )
   // Usage and argument progress may precede failure; a partial tool call must
   // never be returned as a completed call.
@@ -608,11 +604,7 @@ pub fn the_failure_that_ends_the_call_decides_its_classification_test() {
       http_error.RequestFailed(http_error.ConnectionReset),
       http_error.MaybeSent,
     )),
-    stream_types.RetryEvidence(
-      stream_types.RequestMayHaveReachedProvider,
-      False,
-      False,
-    ),
+    stream_types.RequestMayHaveReachedProvider,
   )
   failed_classification(stream)
   |> should.equal(stream_types.RequestMayHaveReachedProvider)

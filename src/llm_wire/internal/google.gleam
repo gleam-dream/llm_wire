@@ -657,7 +657,7 @@ fn dynamic_json(value: Dynamic) -> Result(json.Json, Nil) {
                             items,
                             dynamic_json,
                           ))
-                          Ok(json.array(encoded, fn(item) { item }))
+                          Ok(json.preprocessed_array(encoded))
                         }
                         Error(_) ->
                           case

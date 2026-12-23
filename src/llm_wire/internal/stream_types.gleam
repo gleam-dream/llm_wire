@@ -36,13 +36,8 @@ pub type RetryClassification {
 pub type RetryEvidence {
   RetryEvidence(
     classification: RetryClassification,
-    response_bytes_observed: Bool,
     semantic_progress_observed: Bool,
   )
-}
-
-pub fn initial_retry_evidence() -> RetryEvidence {
-  RetryEvidence(NoRequestSent, False, False)
 }
 
 pub type TerminalOutcome {
