@@ -1033,9 +1033,9 @@ fn anthropic_part_fields(
 /// provider accepts the turn and the model still sees what it sent. OpenAI
 /// carries arguments as a string and needs no such encoding.
 fn replayable_arguments_object(raw: String) -> String {
-  case json.parse(raw, decode.dict(decode.string, decode.dynamic)) {
-    Ok(_) -> raw
-    Error(_) ->
+  case value.parse(raw, value.unlimited()) {
+    Ok(value.Object(_)) -> raw
+    _ ->
       json.to_string(json.object([#("unparsed_arguments", json.string(raw))]))
   }
 }

@@ -2,7 +2,7 @@
 //// so the same file shows today's faults on `main`.
 
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{None}
 import http_test_helpers
 import json/blueprint/codec
 import llm_wire
