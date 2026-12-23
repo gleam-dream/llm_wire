@@ -15,10 +15,9 @@ Release notes begin with the first published version ([ADR 0016](docs/adr/0016-r
 
 ### Fixed
 
-- **Gemini's tool-call arguments keep their numbers exact.** A decimal number passed through a float, so a tool could receive another value: `9007199254740993.0` arrived as `9007199254740992`. Arguments on OpenAI and Anthropic were never affected.
-  - The value of a number is the one Gemini sent, but its text can differ: `20.0` arrives as `20`, `1e2` as `100` and `-0.0` as `0`. A tool that reads such a number from `arguments_json` with `decode.float` fails on `20`, where it accepted `20.0` before.
-  - A Gemini event that repeats a key in one object now fails with `error.Protocol`. Before, one of the two values was dropped without a sign.
-  - Conversations stored by earlier versions still replay. The reverse does not always hold: 0.7.0 refuses to replay a Gemini turn stored by this version when its arguments hold a number that a float writes differently, such as `1e60`, `1e-7` or one with many digits. This matters when you roll back, or when two versions share a store.
+- **A stored Gemini turn replays however its tool arguments are written.** `prepare` compared the turn's `arguments_json` with Gemini's raw part as text, so it refused the turn when the two wrote the same arguments differently: `1e60` or `1.0e60`, a space after a colon, or the keys in another order. It now compares them as JSON values. Arguments with another value are still refused.
+  - A later version may keep the text of Gemini's arguments as Gemini wrote it. This version can replay the conversations that such a version stores, so you can roll back to it. 0.7.0 refuses many of them.
+  - What a tool receives is unchanged.
 - **A failed call keeps the usage that arrived with the failure.** `Failure.usage` was `None` when the provider reported usage in the event that ended the response, such as OpenAI's `response.failed`, an Anthropic error after `message_start`, a prompt Google blocked, or a custom adapter's `provider.failed(error, usage)`. It also lost an earlier `UsageUpdate` when the output did not decode (`error.InvalidOutput`) ([#60](https://github.com/gleam-dream/llm_wire/pull/60)).
   - After an Anthropic error that follows `message_start`, the output count is partial: it is what Anthropic had reported by then.
 - **Usage survives however a call ends.** `Failure.usage` holds the last counts the provider sent also when the connection drops, a deadline passes, a limit is exceeded, or an OpenAI or Gemini event carries counts that can be read and is refused for another reason. A classification whose answers can be read but do not fit the questions reports its usage too. After an Anthropic stream that breaks off, the output count is partial.
