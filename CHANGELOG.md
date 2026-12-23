@@ -10,6 +10,7 @@ Release notes begin with the first published version ([ADR 0016](docs/adr/0016-r
   - After an Anthropic error that follows `message_start`, the output count is partial: it is what Anthropic had reported by then.
   - An Anthropic stream that ends without an ending event before its first `message_delta`, such as a dropped connection, still reports `usage: None`.
 - **Every other result reports the last usage too.** `Answer`, `NeedsTools`, `OutputLimited`, `Refused` and `UnrecognizedStop` had `usage: None` when a custom adapter sent a `UsageUpdate` and then ended the response without usage. They now report that update. Usage in the ending event still replaces an earlier update. The built-in adapters report the same usage as before.
+- **A classification error keeps its status when its body cannot be read.** A 503 with a compressed or binary body was reported as `error.Protocol`, without the status or `Retry-After`. It is now `error.Status`, and `llm_wire.advise` says that a retry may help.
 
 ## 0.7.0
 

@@ -300,16 +300,15 @@ pub fn run(
     )
     observe.emit(context, telemetry.RequestSent, telemetry.ResponseStarted)
     let response = buffered.response
-    use body <- result.try(
-      bit_array.to_string(response.body)
-      |> result.replace_error(failure_for(
-        prepared,
-        error.Protocol("classification response is not UTF-8"),
-        llm_wire.Completed,
-      )),
-    )
-    use Nil <- result.try(case response.status {
-      200 -> Ok(Nil)
+    // Only a 200 body is read, so an error reply cannot fail on its body.
+    use body <- result.try(case response.status {
+      200 ->
+        bit_array.to_string(response.body)
+        |> result.replace_error(failure_for(
+          prepared,
+          error.Protocol("classification response is not UTF-8"),
+          llm_wire.Completed,
+        ))
       status ->
         Error(failure_for(
           prepared,
