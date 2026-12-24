@@ -63,6 +63,7 @@ import llm_wire/classify
 import llm_wire/error
 import llm_wire/internal/adapter
 import llm_wire/internal/api
+import llm_wire/internal/builtin
 import llm_wire/internal/call
 import llm_wire/internal/classification/runtime as classification
 import llm_wire/internal/config
@@ -982,8 +983,9 @@ type Script {
 /// reply and a `Custom` provider leave it unchanged.
 ///
 /// The provider's reducer shapes some values: Gemini re-encodes call
-/// arguments, which must be a JSON object (other text is sent as
-/// `{"unparsed_arguments": text}`); Anthropic always reports usage.
+/// arguments, which must be a JSON object (other text, and an object that
+/// repeats a name, is sent as `{"unparsed_arguments": text}`); Anthropic
+/// always reports usage.
 /// `refusal` panics on Anthropic and Google and `prompt_blocked` on OpenAI
 /// and Anthropic, whose wires do not carry them. On Anthropic, usage whose
 /// cache read and write tokens exceed its input tokens panics too: the wire
@@ -1449,7 +1451,7 @@ fn google_events(script: Script) -> List(String) {
           <> ",\"id\":"
           <> json.to_string(json.string(call.id))
           <> ",\"args\":"
-          <> arguments_object(call.arguments_json)
+          <> builtin.replayable_arguments_object(call.arguments_json)
           <> "}}"
         })
       let finish = case script.stop {
@@ -1478,14 +1480,6 @@ fn unsupported(provider: Provider, builder: String) -> a {
     <> "'s wire has no `"
     <> builder
     <> "`; see the builder's documentation"
-  }
-}
-
-fn arguments_object(raw: String) -> String {
-  case json.parse(raw, decode.dict(decode.string, decode.dynamic)) {
-    Ok(_) -> raw
-    Error(_) ->
-      json.to_string(json.object([#("unparsed_arguments", json.string(raw))]))
   }
 }
 

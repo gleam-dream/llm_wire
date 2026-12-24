@@ -1,5 +1,4 @@
 import gleam/bit_array
-import gleam/dynamic/decode
 import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -13,6 +12,7 @@ import llm_wire/internal/adapter
 import llm_wire/internal/anthropic
 import llm_wire/internal/api
 import llm_wire/internal/google
+import llm_wire/internal/json_value
 import llm_wire/internal/limits
 import llm_wire/internal/openai
 import llm_wire/internal/schema
@@ -374,12 +374,6 @@ fn google_function_response(
   media: List(String),
 ) -> String {
   let tool_name = find_tool_call_name(preceding_turn, call_id)
-  let response_json = case
-    json.parse(content, decode.dict(decode.string, decode.dynamic))
-  {
-    Ok(_) -> content
-    Error(_) -> "{\"output\":" <> json.to_string(json.string(content)) <> "}"
-  }
   let id_part = case find_tool_call_provider_id(preceding_turn, call_id) {
     None -> ""
     Some(provider_id) -> ",\"id\":" <> json.to_string(json.string(provider_id))
@@ -391,7 +385,7 @@ fn google_function_response(
   "{\"functionResponse\":{\"name\":"
   <> json.to_string(json.string(tool_name))
   <> ",\"response\":"
-  <> response_json
+  <> json_value.object_text(content, or_as: "output")
   <> id_part
   <> parts_part
   <> "}}"
@@ -1032,12 +1026,8 @@ fn anthropic_part_fields(
 /// `InvalidArguments`, replays as `{"unparsed_arguments": text}`, so the
 /// provider accepts the turn and the model still sees what it sent. OpenAI
 /// carries arguments as a string and needs no such encoding.
-fn replayable_arguments_object(raw: String) -> String {
-  case json.parse(raw, decode.dict(decode.string, decode.dynamic)) {
-    Ok(_) -> raw
-    Error(_) ->
-      json.to_string(json.object([#("unparsed_arguments", json.string(raw))]))
-  }
+pub fn replayable_arguments_object(raw: String) -> String {
+  json_value.object_text(raw, or_as: "unparsed_arguments")
 }
 
 fn openai_output_format(
@@ -1529,9 +1519,9 @@ fn require_canonical_data(
   }
 }
 
-/// Replay data comes back from the caller's stored history. Blueprint's
-/// parser bounds its nesting, as it bounds every JSON text the library
-/// parses; its size is already bounded by the provider metadata limit.
+/// Replay data comes back from the caller's stored history. This bounds its
+/// nesting; the provider metadata limit already bounds its size. A Gemini
+/// reply is read without a bound on its nesting.
 fn replay_limits() -> value.Limits {
   value.unlimited() |> value.with_max_depth(64)
 }
@@ -1616,26 +1606,6 @@ fn google_assistant_turn(
   }
 }
 
-/// Splits the members of a raw part into the part without its call's
-/// arguments, and those arguments. A call without any has an empty object,
-/// as in the reducer.
-fn split_arguments(
-  members: List(#(String, value.Value)),
-) -> #(value.Value, List(value.Value)) {
-  case list.key_find(members, "functionCall") {
-    Ok(value.Object(call)) -> {
-      let others = list.filter(call, fn(member) { member.0 != "args" })
-      let arguments =
-        list.key_find(call, "args") |> result.unwrap(value.Object([]))
-      #(
-        value.Object(list.key_set(members, "functionCall", value.Object(others))),
-        [arguments],
-      )
-    }
-    _ -> #(value.Object(members), [])
-  }
-}
-
 fn google_signed_turn(
   turn: message.AssistantTurn,
   data: String,
@@ -1654,15 +1624,9 @@ fn google_signed_turn(
       ))
     }),
   )
-  // Arguments are compared as JSON values, apart from the rest: their text
-  // depends on the version that stored the turn, and the reducer reads a
-  // number through a float, which cannot tell every two numbers apart.
-  let #(without_arguments, raw_arguments) =
-    list.map(members, split_arguments) |> list.unzip
-  let raw_arguments = list.flatten(raw_arguments)
   let payload =
     "{\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":["
-    <> string.join(list.map(without_arguments, value.to_string), ",")
+    <> string.join(parts, ",")
     <> "]}}]}"
   // Request admission already checked caller limits. This pass verifies wire
   // meaning using the same reducer, with bounds derived from the bounded data.
@@ -1677,7 +1641,17 @@ fn google_signed_turn(
       total_argument_bytes_limit: bytes,
       provider_metadata_bytes_limit: bytes,
     )
-  let blank = fn(call) { message.ToolCall(..call, arguments_json: "") }
+  // Arguments are compared as JSON values: their text depends on the version
+  // that stored the turn.
+  let by_value = fn(call: message.ToolCall) {
+    value.parse(call.arguments_json, replay_limits())
+    |> result.map(fn(arguments) {
+      #(
+        message.ToolCall(..call, arguments_json: ""),
+        json_value.canonical(arguments),
+      )
+    })
+  }
   let verified = case
     google.step(
       google.new(bounds),
@@ -1688,11 +1662,13 @@ fn google_signed_turn(
       case google.terminal(reducer) {
         Some(adapter.ToolCalls(text:, calls:, ..)) ->
           text == turn.text
-          && list.map(calls, blank) == list.map(turn.calls, blank)
-          && list.try_map(turn.calls, fn(call) {
-            value.parse(call.arguments_json, replay_limits())
-          })
-          == Ok(raw_arguments)
+          && case
+            list.try_map(calls, by_value),
+            list.try_map(turn.calls, by_value)
+          {
+            Ok(sent), Ok(stored) -> sent == stored
+            _, _ -> False
+          }
         _ -> False
       }
     Error(_) -> False

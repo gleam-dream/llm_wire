@@ -1,6 +1,7 @@
 import conversation_fixture
 import fake_server
 import gleam/bit_array
+import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
 import gleam/json
@@ -12,6 +13,7 @@ import gleeunit/should
 import http_test_helpers
 import json/blueprint/codec
 import json/blueprint/number
+import json/blueprint/value
 import llm_wire
 import llm_wire/error
 import llm_wire/google as google_options
@@ -557,6 +559,165 @@ pub fn google_turn_with_another_call_than_its_raw_part_is_refused_test() {
   let part = signed_part(arguments) |> string.replace(each: ours, with: other)
   let assert Error(error.InvalidRequest(error.InvalidProviderData(_))) =
     replay(arguments:, part:)
+}
+
+/// A tool receives the number the model wrote, also one that no float holds,
+/// and Gemini gets the same number back in its signed part.
+pub fn google_arguments_keep_every_number_test() -> Nil {
+  use written <- list.each([
+    "9007199254740993.0", "0.12345678901234567891", "1e400", "-1.5e-400",
+    "123456789012345678901234567890", "1.00", "1e60",
+  ])
+  let arguments = "{\"x\":" <> written <> "}"
+  let config = google_options.new("k") |> google_options.config
+  let x = tool_fixtures.one_field("x", codec.number())
+  let request =
+    llm_wire.request("gemini-3.8-flash", [message.User("double it")])
+    |> llm_wire.with_tools([tool.new("calc", "Fixture tool", x)])
+  let assert Ok(prepared) = llm_wire.prepare(config, request)
+  let assert Ok(llm_wire.NeedsTools(turn:, ..)) =
+    http_test_helpers.run_reply(
+      prepared,
+      one_part_reply(signed_part(arguments)),
+    )
+    as written
+  let assert [call] = turn.calls
+  let assert Ok(expected) = number.from_json_token(written)
+  assert tool.decode_arguments(call, x) == Ok(expected) as written
+  let assert Some(data) = turn.provider_data
+  let assert Ok([part]) = json.parse(data, decode.list(decode.string))
+  assert value.parse(part, value.default_limits())
+    == value.parse(signed_part(arguments), value.default_limits())
+    as written
+  let assert Ok(next) =
+    llm_wire.request("gemini-3.8-flash", [
+      message.User("double it"),
+      message.Assistant(turn),
+      message.ToolResult("call_1", "14"),
+    ])
+    |> llm_wire.prepare(config, _)
+  assert string.contains(llm_wire.request_json(next), part) as written
+}
+
+/// The same, when the call has no signature: the next request then writes the
+/// arguments from the turn's text.
+pub fn google_unsigned_arguments_keep_every_number_test() -> Nil {
+  use written <- list.each(["9007199254740993.0", "1e400"])
+  let part =
+    "{\"functionCall\":{\"args\":{\"x\":"
+    <> written
+    <> "},\"id\":\"call_1\",\"name\":\"calc\"}}"
+  let config =
+    google_options.new("k")
+    |> google_options.config
+    |> llm_wire.with_tool_call_checks(tool.ReportInvalidToolCalls)
+  let request =
+    llm_wire.request("gemini-3.8-flash", [message.User("double it")])
+    |> llm_wire.with_tools([tool_fixtures.int_field_tool("calc", "x")])
+  let assert Ok(prepared) = llm_wire.prepare(config, request)
+  let assert Ok(llm_wire.NeedsTools(turn:, ..)) =
+    http_test_helpers.run_reply(prepared, one_part_reply(part))
+  let assert [call] = turn.calls
+  assert value.parse(call.arguments_json, value.default_limits())
+    == value.parse("{\"x\":" <> written <> "}", value.default_limits())
+    as written
+  let assert Ok(next) =
+    llm_wire.request("gemini-3.8-flash", [
+      message.User("double it"),
+      message.Assistant(turn),
+      message.ToolResult("call_1", "14"),
+    ])
+    |> llm_wire.prepare(config, _)
+  assert string.contains(
+    llm_wire.request_json(next),
+    "\"args\":" <> call.arguments_json,
+  )
+}
+
+/// JSON can write a minus zero. It is the same number as zero.
+pub fn google_minus_zero_reaches_the_tool_as_zero_test() -> Nil {
+  use written <- list.each(["-0", "-0.0", "-0e5"])
+  let assert Ok(prepared) =
+    google_options.new("k")
+    |> google_options.config
+    |> llm_wire.prepare(
+      llm_wire.request("gemini-3.8-flash", [message.User("double it")])
+      |> llm_wire.with_tools([
+        tool.new(
+          "calc",
+          "Fixture tool",
+          tool_fixtures.one_field("x", codec.number()),
+        ),
+      ]),
+    )
+  let assert Ok(llm_wire.NeedsTools(turn:, ..)) =
+    http_test_helpers.run_reply(
+      prepared,
+      one_part_reply(signed_part("{\"x\":" <> written <> "}")),
+    )
+    as written
+  let assert [call] = turn.calls
+  assert call.arguments_json == "{\"x\":0}" as written
+}
+
+/// Which of the two the model meant cannot be known. The tool is declared and a
+/// failed check is only reported, so nothing else refuses the reply.
+pub fn google_arguments_with_a_repeated_name_are_refused_test() -> Nil {
+  let assert Ok(prepared) =
+    google_options.new("k")
+    |> google_options.config
+    |> llm_wire.with_tool_call_checks(tool.ReportInvalidToolCalls)
+    |> llm_wire.prepare(
+      llm_wire.request("gemini-3.8-flash", [message.User("double it")])
+      |> llm_wire.with_tools([tool_fixtures.int_field_tool("calc", "x")]),
+    )
+  let reply = fn(arguments) {
+    http_test_helpers.run_reply(
+      prepared,
+      one_part_reply(signed_part(arguments)),
+    )
+  }
+  let assert Ok(llm_wire.NeedsTools(..)) = reply("{\"x\":1,\"y\":2}")
+  let assert Error(failure) = reply("{\"x\":1,\"x\":2}")
+  let assert error.Protocol(_) = failure.error
+  Nil
+}
+
+/// A tool result is sent as the object it is when it is one, by the same rule
+/// as a call's arguments.
+pub fn google_tool_result_is_an_object_by_the_same_rule_as_arguments_test() -> Nil {
+  let repeated = "{\"x\":1,\"x\":2}"
+  use #(content, response) <- list.each([
+    #("{\"x\":1e400}", "{\"x\":1e400}"),
+    #("[1]", "{\"output\":\"[1]\"}"),
+    #(repeated, "{\"output\":" <> json.to_string(json.string(repeated)) <> "}"),
+  ])
+  let assert Ok(prepared) =
+    google_options.new("k")
+    |> google_options.config
+    |> llm_wire.prepare(
+      llm_wire.request("gemini-3.8-flash", [
+        message.User("double it"),
+        message.Assistant(message.AssistantTurn(
+          provider: None,
+          text: "",
+          calls: [message.tool_call("call_1", "calc", "{}")],
+          response_id: None,
+          provider_data: None,
+        )),
+        message.ToolResult("call_1", content),
+      ]),
+    )
+  let body = llm_wire.request_json(prepared)
+  assert string.contains(body, "\"response\":" <> response <> "}") as body
+}
+
+fn one_part_reply(part: String) -> testing.Reply {
+  testing.events([
+    "data: {\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":["
+    <> part
+    <> "]}}]}\n\n",
+  ])
 }
 
 /// A caller appends the turn it received, whatever the call's arguments were.
