@@ -304,6 +304,35 @@ pub fn events_for_multiple_tool_calls_in_every_wire_test() {
   let assert Ok(_) = llm_wire.prepare(config, next)
 }
 
+/// A scripted Gemini call carries every number, so an application can test that
+/// its tool gets it.
+pub fn events_for_google_keeps_a_number_no_float_holds_test() {
+  let assert Ok(prepared) =
+    google.new("k")
+    |> google.config
+    |> llm_wire.prepare(
+      request([llm_wire.user("Count")])
+      |> llm_wire.with_tools([
+        tool.new(
+          "count",
+          "Fixture tool",
+          tool_fixtures.one_field("n", codec.number()),
+        ),
+      ]),
+    )
+  let reply =
+    testing.tool_calls("", [
+      testing.tool_call("call_1", "count", "{\"n\":1e400}"),
+    ])
+  let assert Ok(llm_wire.NeedsTools(turn:, issues: [], ..)) =
+    http_test_helpers.run_reply(
+      prepared,
+      testing.events_for(message.Google, reply),
+    )
+  let assert [call] = turn.calls
+  assert call.arguments_json == "{\"n\":1e400}"
+}
+
 pub fn events_for_refusal_on_openai_and_the_scripted_wire_test() {
   let wires = [
     #(message.OpenAI, openai.new("k") |> openai.config),

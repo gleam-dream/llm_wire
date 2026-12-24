@@ -682,6 +682,35 @@ pub fn google_arguments_with_a_repeated_name_are_refused_test() -> Nil {
   Nil
 }
 
+/// A tool result is sent as the object it is when it is one, by the same rule
+/// as a call's arguments.
+pub fn google_tool_result_is_an_object_by_the_same_rule_as_arguments_test() -> Nil {
+  let repeated = "{\"x\":1,\"x\":2}"
+  use #(content, response) <- list.each([
+    #("{\"x\":1e400}", "{\"x\":1e400}"),
+    #("[1]", "{\"output\":\"[1]\"}"),
+    #(repeated, "{\"output\":" <> json.to_string(json.string(repeated)) <> "}"),
+  ])
+  let assert Ok(prepared) =
+    google_options.new("k")
+    |> google_options.config
+    |> llm_wire.prepare(
+      llm_wire.request("gemini-3.8-flash", [
+        message.User("double it"),
+        message.Assistant(message.AssistantTurn(
+          provider: None,
+          text: "",
+          calls: [message.tool_call("call_1", "calc", "{}")],
+          response_id: None,
+          provider_data: None,
+        )),
+        message.ToolResult("call_1", content),
+      ]),
+    )
+  let body = llm_wire.request_json(prepared)
+  assert string.contains(body, "\"response\":" <> response <> "}") as body
+}
+
 fn one_part_reply(part: String) -> testing.Reply {
   testing.events([
     "data: {\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":["

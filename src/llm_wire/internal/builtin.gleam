@@ -1,5 +1,4 @@
 import gleam/bit_array
-import gleam/dynamic/decode
 import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -375,12 +374,6 @@ fn google_function_response(
   media: List(String),
 ) -> String {
   let tool_name = find_tool_call_name(preceding_turn, call_id)
-  let response_json = case
-    json.parse(content, decode.dict(decode.string, decode.dynamic))
-  {
-    Ok(_) -> content
-    Error(_) -> "{\"output\":" <> json.to_string(json.string(content)) <> "}"
-  }
   let id_part = case find_tool_call_provider_id(preceding_turn, call_id) {
     None -> ""
     Some(provider_id) -> ",\"id\":" <> json.to_string(json.string(provider_id))
@@ -392,7 +385,7 @@ fn google_function_response(
   "{\"functionResponse\":{\"name\":"
   <> json.to_string(json.string(tool_name))
   <> ",\"response\":"
-  <> response_json
+  <> json_value.object_text(content, or_as: "output")
   <> id_part
   <> parts_part
   <> "}}"
@@ -1033,12 +1026,8 @@ fn anthropic_part_fields(
 /// `InvalidArguments`, replays as `{"unparsed_arguments": text}`, so the
 /// provider accepts the turn and the model still sees what it sent. OpenAI
 /// carries arguments as a string and needs no such encoding.
-fn replayable_arguments_object(raw: String) -> String {
-  case value.parse(raw, value.unlimited()) {
-    Ok(value.Object(_)) -> raw
-    _ ->
-      json.to_string(json.object([#("unparsed_arguments", json.string(raw))]))
-  }
+pub fn replayable_arguments_object(raw: String) -> String {
+  json_value.object_text(raw, or_as: "unparsed_arguments")
 }
 
 fn openai_output_format(
@@ -1530,9 +1519,9 @@ fn require_canonical_data(
   }
 }
 
-/// Replay data comes back from the caller's stored history. Blueprint's
-/// parser bounds its nesting, as it bounds every JSON text the library
-/// parses; its size is already bounded by the provider metadata limit.
+/// Replay data comes back from the caller's stored history. This bounds its
+/// nesting; the provider metadata limit already bounds its size. A Gemini
+/// reply is read without a bound on its nesting.
 fn replay_limits() -> value.Limits {
   value.unlimited() |> value.with_max_depth(64)
 }
