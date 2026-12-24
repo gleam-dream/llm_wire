@@ -589,13 +589,14 @@ pub fn google_arguments_keep_every_number_test() -> Nil {
   assert value.parse(part, value.default_limits())
     == value.parse(signed_part(arguments), value.default_limits())
     as written
-  let assert Ok(_) =
+  let assert Ok(next) =
     llm_wire.request("gemini-3.8-flash", [
       message.User("double it"),
       message.Assistant(turn),
       message.ToolResult("call_1", "14"),
     ])
     |> llm_wire.prepare(config, _)
+  assert string.contains(llm_wire.request_json(next), part) as written
 }
 
 /// The same, when the call has no signature: the next request then writes the
