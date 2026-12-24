@@ -659,19 +659,25 @@ pub fn google_minus_zero_reaches_the_tool_as_zero_test() -> Nil {
   assert call.arguments_json == "{\"x\":0}" as written
 }
 
-/// Which of the two the model meant cannot be known.
+/// Which of the two the model meant cannot be known. The tool is declared and a
+/// failed check is only reported, so nothing else refuses the reply.
 pub fn google_arguments_with_a_repeated_name_are_refused_test() -> Nil {
-  let config = google_options.new("k") |> google_options.config
   let assert Ok(prepared) =
-    llm_wire.prepare(
-      config,
-      llm_wire.request("gemini-3.8-flash", [message.User("double it")]),
+    google_options.new("k")
+    |> google_options.config
+    |> llm_wire.with_tool_call_checks(tool.ReportInvalidToolCalls)
+    |> llm_wire.prepare(
+      llm_wire.request("gemini-3.8-flash", [message.User("double it")])
+      |> llm_wire.with_tools([tool_fixtures.int_field_tool("calc", "x")]),
     )
-  let assert Error(failure) =
+  let reply = fn(arguments) {
     http_test_helpers.run_reply(
       prepared,
-      one_part_reply(signed_part("{\"x\":1,\"x\":2}")),
+      one_part_reply(signed_part(arguments)),
     )
+  }
+  let assert Ok(llm_wire.NeedsTools(..)) = reply("{\"x\":1,\"y\":2}")
+  let assert Error(failure) = reply("{\"x\":1,\"x\":2}")
   let assert error.Protocol(_) = failure.error
   Nil
 }
