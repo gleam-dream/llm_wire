@@ -42,17 +42,19 @@ pub fn answer() -> codec.Codec(Answer) {
     use written <- codec.variant(
       "Written",
       {
+        use <- codec.record
         use title <- codec.field("title", codec.string(), get: fn(a) { a.0 })
         use body <- codec.field("body", codec.string(), get: fn(a) { a.1 })
-        codec.success(#(title, body))
+        codec.build(fn(row) { #(title(row), body(row)) })
       },
       fn(pair: #(String, String)) { Written(pair.0, pair.1) },
     )
     use no_sources <- codec.variant(
       "NoSources",
       {
+        use <- codec.record
         use reason <- codec.field("reason", codec.string(), get: fn(r) { r })
-        codec.success(reason)
+        codec.build(reason)
       },
       NoSources,
     )
@@ -67,8 +69,9 @@ pub fn answer() -> codec.Codec(Answer) {
 
 /// `{"answer": Answer}`.
 pub fn output() -> codec.Codec(Answer) {
+  use <- codec.record
   use answer <- codec.field("answer", answer(), get: fn(a) { a })
-  codec.success(answer)
+  codec.build(answer)
 }
 
 /// The nested nullable scenarios: `{"contact": Contact}`, where `phone` is
@@ -83,12 +86,14 @@ pub type Address {
 
 pub fn contact_output() -> codec.Codec(Contact) {
   let address = {
+    use <- codec.record
     use city <- codec.field("city", codec.string(), get: fn(a: Address) {
       a.city
     })
-    codec.success(Address(city))
+    codec.build(fn(row) { Address(city(row)) })
   }
   let contact = {
+    use <- codec.record
     use name <- codec.field("name", codec.string(), get: fn(c: Contact) {
       c.name
     })
@@ -102,10 +107,11 @@ pub fn contact_output() -> codec.Codec(Contact) {
       codec.nullable(address),
       get: fn(c: Contact) { c.address },
     )
-    codec.success(Contact(name, phone, address))
+    codec.build(fn(row) { Contact(name(row), phone(row), address(row)) })
   }
+  use <- codec.record
   use contact <- codec.field("contact", contact, get: fn(c) { c })
-  codec.success(contact)
+  codec.build(contact)
 }
 
 /// The scenario of the other strict-profile refusals: an optional field, a
@@ -123,6 +129,7 @@ pub type Reading {
 pub fn reading_output() -> codec.Codec(Reading) {
   let assert Ok(zero) = number.from_int(0)
   let assert Ok(one) = number.from_int(1)
+  use <- codec.record
   use label <- codec.field("label", codec.string(), get: fn(r: Reading) {
     r.label
   })
@@ -142,7 +149,9 @@ pub fn reading_output() -> codec.Codec(Reading) {
   use extra <- codec.field("extra", codec.value(), get: fn(r: Reading) {
     r.extra
   })
-  codec.success(Reading(label, note, score, point, extra))
+  codec.build(fn(row) {
+    Reading(label(row), note(row), score(row), point(row), extra(row))
+  })
 }
 
 /// The tool of the tool-call scenario.
@@ -152,8 +161,9 @@ pub fn weather_tool() -> tool.Tool {
 
 /// The weather tool's input codec: `{"city": String}`.
 pub fn city() -> codec.Codec(String) {
+  use <- codec.record
   use city <- codec.field("city", codec.string(), get: fn(c) { c })
-  codec.success(city)
+  codec.build(city)
 }
 
 /// What a cassette never stores: the credential headers, OpenAI's account
@@ -466,6 +476,7 @@ pub type Invoice {
 }
 
 pub fn invoice_output() -> codec.Codec(Invoice) {
+  use <- codec.record
   use number <- codec.field("number", codec.string(), get: fn(i: Invoice) {
     i.number
   })
@@ -475,7 +486,9 @@ pub fn invoice_output() -> codec.Codec(Invoice) {
   use currency <- codec.field("currency", codec.string(), get: fn(i: Invoice) {
     i.currency
   })
-  codec.success(Invoice(number:, total:, currency:))
+  codec.build(fn(row) {
+    Invoice(number: number(row), total: total(row), currency: currency(row))
+  })
 }
 
 /// A PDF in an `InlineFilePart`, read into a structured answer.
@@ -500,6 +513,7 @@ pub type Person {
 
 pub fn person_output() -> codec.Codec(Person) {
   let person = {
+    use <- codec.record
     use name <- codec.field("name", codec.string(), get: fn(p: Person) {
       p.name
     })
@@ -508,10 +522,11 @@ pub fn person_output() -> codec.Codec(Person) {
       codec.string(),
       get: fn(p: Person) { p.nickname },
     )
-    codec.success(Person(name:, nickname:))
+    codec.build(fn(row) { Person(name: name(row), nickname: nickname(row)) })
   }
+  use <- codec.record
   use person <- codec.field("person", person, get: fn(p) { p })
-  codec.success(person)
+  codec.build(person)
 }
 
 const optional_null_prompt =
@@ -741,8 +756,9 @@ pub const red_png =
 /// The tool of the media scenarios: `{"report": String}`.
 pub fn report_tool() -> tool.Tool {
   let input = {
+    use <- codec.record
     use report <- codec.field("report", codec.string(), get: fn(r) { r })
-    codec.success(report)
+    codec.build(report)
   }
   tool.new(
     "open_report",

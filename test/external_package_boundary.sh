@@ -126,13 +126,15 @@ pub fn ask(client: http_gun.Client) -> Result(String, String) {
 }
 
 fn query_codec() -> codec.Codec(String) {
+  use <- codec.record
   use query <- codec.field("query", codec.string(), get: fn(query) { query })
-  codec.success(query)
+  codec.build(query)
 }
 
 fn answer_codec() -> codec.Codec(String) {
+  use <- codec.record
   use answer <- codec.field("answer", codec.string(), get: fn(answer) { answer })
-  codec.success(answer)
+  codec.build(answer)
 }
 
 pub fn prepares_schema_only_tools_and_structured_output() -> #(

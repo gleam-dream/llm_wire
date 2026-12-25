@@ -33,9 +33,10 @@ fn sources() -> codec.Codec(Sources) {
     use found <- codec.variant(
       "Found",
       {
+        use <- codec.record
         use title <- codec.field("title", codec.string(), get: fn(s) { s.0 })
         use rank <- codec.field("rank", codec.int(), get: fn(s) { s.1 })
-        codec.success(#(title, rank))
+        codec.build(fn(row) { #(title(row), rank(row)) })
       },
       fn(pair: #(String, Int)) { Found(pair.0, pair.1) },
     )
@@ -124,10 +125,11 @@ pub fn an_optional_payload_field_is_sent_nullable_and_required_test() {
       use note <- codec.variant(
         "Note",
         {
+          use <- codec.record
           use text <- codec.optional_field("text", codec.string(), get: fn(t) {
             t
           })
-          codec.success(text)
+          codec.build(text)
         },
         fn(t) { t },
       )
@@ -149,6 +151,7 @@ pub fn gemini_admits_a_pair_and_an_optional_field_in_a_payload_test() {
       use point <- codec.variant(
         "Point",
         {
+          use <- codec.record
           use at <- codec.field(
             "at",
             codec.pair(codec.int(), codec.int()),
@@ -159,7 +162,7 @@ pub fn gemini_admits_a_pair_and_an_optional_field_in_a_payload_test() {
             codec.string(),
             get: fn(p: #(#(Int, Int), option.Option(String))) { p.1 },
           )
-          codec.success(#(at, label))
+          codec.build(fn(row) { #(at(row), label(row)) })
         },
         fn(p) { p },
       )

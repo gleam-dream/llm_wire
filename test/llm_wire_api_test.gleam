@@ -257,6 +257,7 @@ pub fn codec_schema_projection_matches_blueprint_for_recursive_forms_test() {
     schema_of(codec.nullable(tool_fixtures.one_field("label", codec.string()))),
     schema_of(tool_fixtures.one_field("enabled", codec.bool())),
     schema_of({
+      use <- codec.record
       use name <- codec.field(
         "name",
         codec.string(),
@@ -267,7 +268,7 @@ pub fn codec_schema_projection_matches_blueprint_for_recursive_forms_test() {
         codec.nullable(codec.string()),
         get: fn(item: #(String, Option(String))) { Some(item.1) },
       )
-      codec.success(#(name, option.flatten(nickname)))
+      codec.build(fn(row) { #(name(row), option.flatten(nickname(row))) })
     }),
     schema_of(codec.integer_between(-5, 12)),
     schema_of(codec.value()),

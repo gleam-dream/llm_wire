@@ -49,8 +49,9 @@ fn refused(
 }
 
 fn answer_codec() -> codec.Codec(String) {
+  use <- codec.record
   use answer <- codec.field("answer", codec.string(), get: fn(a) { a })
-  codec.success(answer)
+  codec.build(answer)
 }
 
 fn openai_config() -> llm_wire.Config {
