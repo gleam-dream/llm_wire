@@ -23,8 +23,9 @@ import llm_wire/tool
 import usage_support.{prepared, scripted}
 
 fn city_codec() -> codec.Codec(String) {
+  use <- codec.record
   use city <- codec.field("city", codec.string(), get: fn(city) { city })
-  codec.success(city)
+  codec.build(city)
 }
 
 pub fn main() -> Nil {

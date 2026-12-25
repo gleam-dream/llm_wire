@@ -6,6 +6,8 @@ Release notes begin with the first published version ([ADR 0016](docs/adr/0016-r
 
 ### Breaking
 
+- **JSON Blueprint moves to its next major version.** An application that writes its own codecs converts them: a record opens with `use <- codec.record` and ends in `codec.build`, where it ended in `codec.success`. See JSON Blueprint's [migration guide](https://github.com/gleam-dream/json_blueprint/blob/main/docs/MIGRATION.md#from-4x-to-the-next-major-version). LLM Wire's own functions and types are the same.
+  - A schema given to `tool.from_json_schema` or `tool.from_contract` that allows `null` twice is sent in a shorter form, which accepts the same values: `{"anyOf": [{"type": "null"}, {}]}` goes as `{}`. If both levels have a `description`, only the outer one is sent. Every other schema is sent as before.
 - **A transcription deadline or cancellation has the same error as in the other call types.** It is now `error.DeadlineExceeded(error.WholeCall)` or `error.Cancelled`, where it was `error.Http(_)`. Other HTTP failures, connect and idle timeouts included, are still `error.Http(_)`. The compiler does not show the change. See the [migration note](docs/MIGRATION.md).
   - When the deadline passes while the response body is being read, the response's status and headers are no longer in the error. `llm_wire.advise` then gives `Backoff` where it gave the provider's `Retry-After` as `ProviderDelay`. In every other case the advice is the same as before.
   - `error.name` changes from `http.deadline_exceeded` to `deadline_exceeded.whole_call` and from `http.cancelled` to `cancelled`. `error.kind` of a cancellation changes from `Transport` to `Ended`.

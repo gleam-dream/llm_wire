@@ -36,13 +36,14 @@ type Invoice {
 }
 
 fn invoice_codec() -> codec.Codec(Invoice) {
+  use <- codec.record
   use total <- codec.field("total", codec.int(), get: fn(i: Invoice) { i.total })
   use currency <- codec.field(
     "currency",
     codec.string_enum([#("EUR", "EUR"), #("USD", "USD")]),
     get: fn(i) { i.currency },
   )
-  codec.success(Invoice(total:, currency:))
+  codec.build(fn(row) { Invoice(total: total(row), currency: currency(row)) })
 }
 
 fn hello() -> llm_wire.Request(String) {
