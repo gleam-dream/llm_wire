@@ -83,7 +83,7 @@ pub fn decode_output(
       case contract.validate(output_contract, cleaned) {
         Error(problem) -> Error(#(error.SchemaRejected(problem), reported))
         Ok(validated) ->
-          case contract.decode(output_codec, validated) {
+          case codec.decode(output_codec, contract.value(validated)) {
             Error(problem) -> Error(#(error.DecodeRejected(problem), reported))
             Ok(decoded) -> Ok(#(decoded, reported))
           }

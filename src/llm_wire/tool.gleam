@@ -115,7 +115,7 @@ pub fn new(name: String, description: String, input: codec.Codec(a)) -> Tool {
   }
   let input_contract = contract.from_schema(schema)
   tool_def.new(name, description, schema, input_contract, fn(validated) {
-    contract.decode(input, validated) |> result.replace(Nil)
+    codec.decode(input, contract.value(validated)) |> result.replace(Nil)
   })
 }
 
@@ -207,7 +207,7 @@ pub fn decode_arguments(
       case contract.validate(input_contract, parsed) {
         Error(problem) -> Error(error.SchemaRejected(problem))
         Ok(validated) ->
-          contract.decode(input, validated)
+          codec.decode(input, contract.value(validated))
           |> result.map_error(error.DecodeRejected)
       }
     // A codec without a schema decodes directly.
