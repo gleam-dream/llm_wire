@@ -97,7 +97,6 @@ pub fn an_output_codec_without_schema_fails_preparation_test() {
       encode: fn(_) { Error(codec.encode_failure("no")) },
       decode: fn(_) { Error(codec.decode_failure("no")) },
       schema: None,
-      placeholder: Nil,
     )
   let request = hello() |> llm_wire.with_output("thing", custom)
   let assert Error(error.UnsupportedSchema(error.Output, _)) =

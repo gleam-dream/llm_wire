@@ -485,15 +485,6 @@ pub fn receipt_codec(
       })
     },
     schema: None,
-    placeholder: Outcome(
-      batch.placeholder(questions),
-      "",
-      "",
-      None,
-      "",
-      "",
-      value.Null,
-    ),
   )
 }
 
