@@ -167,7 +167,7 @@ pub fn classification_error_with_an_unreadable_body_keeps_its_status_test() {
     failure
   }
   let failure = respond(503)
-  let assert error.Status(status: 503, body: error.UnreadBody, ..) =
+  let assert error.Status(status: 503, code: None, body: error.WholeBody(_), ..) =
     failure.error
   llm_wire.advise(failure)
   |> should.equal(llm_wire.RetryAdvice(
@@ -516,11 +516,7 @@ fn check_custom_wire_json_admission(body: String, accepted: Bool) {
       fn(_, _, _) { Ok("{}") },
       fn(_) {
         process.send(decoded, Nil)
-        Ok(classify.decoded(
-          "extension",
-          [#("correct", protocol.Yes(0.9))],
-          None,
-        ))
+        classify.decoded("extension", [#("correct", protocol.Yes(0.9))], None)
       },
     )
   let call = classify.prepare(wire, config(), request()) |> should.be_ok
@@ -581,11 +577,11 @@ pub fn custom_wire_unknown_usage_stays_absent_and_negative_usage_is_rejected_tes
         "https://extension.example/classify",
         fn(_, _, _) { Ok("{}") },
         fn(_) {
-          Ok(classify.decoded(
+          classify.decoded(
             "extension",
             [#("correct", protocol.Yes(0.9))],
             usage,
-          ))
+          )
         },
       )
     let call = classify.prepare(wire, config(), request()) |> should.be_ok

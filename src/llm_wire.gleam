@@ -72,7 +72,6 @@ import llm_wire/internal/http_client
 import llm_wire/internal/limits
 import llm_wire/internal/observe
 import llm_wire/internal/owner
-import llm_wire/internal/retry_after
 import llm_wire/internal/stream_types
 import llm_wire/internal/tool_def
 import llm_wire/limit.{type Limit}
@@ -870,7 +869,8 @@ pub fn describe_failure(failure: Failure) -> String {
 /// seconds or an HTTP date), or, for a Google quota overrun that may help,
 /// a `RetryInfo` delay, and `Backoff` otherwise. An exhausted Google quota
 /// is always `Backoff`, even with a `Retry-After`: waiting does not clear
-/// it. LLM Wire never retries by itself.
+/// it. In transcription Google names it `quota_exceeded`. LLM Wire never
+/// retries by itself.
 ///
 /// The advice does not look at `failure.sent`. A `MaybeSent` call may have
 /// spent tokens, and one of the provider's own tools may have had its effect,
@@ -899,7 +899,7 @@ pub fn advise(failure: Failure) -> RetryAdvice {
           | http_error.Misuse
           | http_error.Playback -> WillNotHelpUnchanged
         },
-        delay(retry_after.from_headers(http_error.headers(http_failure))),
+        Backoff,
       )
     // The provider's code is more specific than the status: OpenAI answers
     // an exhausted quota and a rate limit both with 429.
@@ -943,7 +943,7 @@ pub fn advise(failure: Failure) -> RetryAdvice {
               ->
                 case body {
                   error.CutBody(_) -> Unknown
-                  error.WholeBody(_) | error.UnreadBody -> MayHelp
+                  error.WholeBody(_) -> MayHelp
                 }
               _, _ -> assess_status(failure.provider, status)
             }

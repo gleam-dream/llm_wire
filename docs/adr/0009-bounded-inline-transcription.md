@@ -49,6 +49,12 @@ surface: `Mode`, `Settings`, `AudioError`, `Audio`, `Config`, `Prepared`,
 `google`, `with_endpoint`, `with_request_limit`, `audio`, `prepare`,
 `request_json` and `run`.
 
+On 2026-12-28 the owner changed two parts of this decision
+([ADR 0037](0037-report-every-failed-call-the-same-way.md)). The result is an
+`Outcome` with the text and the usage. The limit on the size of a reply is a
+setting of the transcription, `with_response_limit`, and the body limit of the
+caller's client no longer applies.
+
 Sources checked 2026-10-09:
 [Google transcription](https://ai.google.dev/gemini-api/docs/transcribe) and
 [Interactions retention](https://ai.google.dev/gemini-api/docs/interactions-overview).

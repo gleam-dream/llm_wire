@@ -13,6 +13,7 @@ import http_gun/error as http_error
 import json/blueprint/codec
 import llm_wire
 import llm_wire/error
+import llm_wire/internal/retry_after
 import llm_wire/limit
 import llm_wire/message
 
@@ -273,19 +274,6 @@ pub fn status_prospect_reads_the_provider_code_not_the_body_test() {
 
 // --- HTTP Gun failures ---------------------------------------------------------
 
-fn http_failure(
-  reason: http_error.Reason,
-  headers: List(#(String, String)),
-) -> llm_wire.Failure {
-  failure(
-    message.OpenAI,
-    error.Http(
-      http_error.new(reason, http_error.MaybeSent)
-      |> http_error.with_headers(headers),
-    ),
-  )
-}
-
 pub fn http_failures_are_classified_by_their_kind_test() {
   let cases = [
     #(
@@ -326,27 +314,17 @@ pub fn http_failures_are_classified_by_their_kind_test() {
   ]
   list.each(cases, fn(row) {
     let #(reason, kind, expected) = row
-    let failed = http_failure(reason, [])
-    let assert error.Http(inner) = failed.error
+    let inner = http_error.new(reason, http_error.MaybeSent)
     http_error.kind(inner) |> should.equal(kind)
-    llm_wire.advise(failed)
+    llm_wire.advise(failure(message.OpenAI, error.Http(inner)))
     |> should.equal(llm_wire.RetryAdvice(expected, llm_wire.Backoff))
   })
 }
 
-fn after(headers: List(#(String, String))) -> Option(duration.Duration) {
-  case
-    llm_wire.advise(http_failure(
-      http_error.RequestFailed(http_error.PeerClosed),
-      headers,
-    )).delay
-  {
-    llm_wire.ProviderDelay(wait) -> Some(wait)
-    llm_wire.Backoff -> None
-  }
-}
+// --- the Retry-After header ----------------------------------------------------
 
-pub fn http_failures_read_retry_after_in_seconds_test() {
+pub fn retry_after_in_seconds_test() {
+  let after = retry_after.from_headers
   after([#("retry-after", "5")]) |> should.equal(Some(duration.seconds(5)))
   // Header names match case-insensitively.
   after([#("Retry-After", " 12 ")]) |> should.equal(Some(duration.seconds(12)))
@@ -355,7 +333,8 @@ pub fn http_failures_read_retry_after_in_seconds_test() {
   after([#("retry-after", "-3")]) |> should.equal(None)
 }
 
-pub fn http_failures_read_retry_after_as_an_http_date_test() {
+pub fn retry_after_as_an_http_date_test() {
+  let after = retry_after.from_headers
   let at =
     timestamp.system_time()
     |> timestamp.add(duration.seconds(120))
@@ -685,13 +664,11 @@ pub fn a_429_cut_anywhere_is_unknown_test() {
 }
 
 /// The text does not decide: the same one in a whole body may help.
-pub fn a_429_with_a_whole_or_unread_body_may_help_test() {
+pub fn a_429_with_a_whole_body_may_help_test() {
   let bodies = ["", "{}", "{\"error\": {}}", "{\"err", "<html>", "[1"]
-  [error.UnreadBody, ..list.map(bodies, error.WholeBody)]
-  |> list.each(fn(body) {
-    let limited = error.Status(429, None, None, body, None)
-    assert prospect(message.OpenAI, limited) == llm_wire.MayHelp
-      as string.inspect(body)
+  list.each(bodies, fn(body) {
+    let limited = error.Status(429, None, None, error.WholeBody(body), None)
+    assert prospect(message.OpenAI, limited) == llm_wire.MayHelp as body
   })
 }
 

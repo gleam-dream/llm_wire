@@ -93,8 +93,8 @@ pub fn reported(
   }
 }
 
-/// `body` says whether the reply's body is whole, cut or was not read. Only
-/// the code that reads the body knows.
+/// `body` says whether the reply's body is whole or cut. Only the code that
+/// reads the body knows.
 pub fn status_error(
   reply: ErrorReply,
   body: fn(String) -> error.ErrorBody,

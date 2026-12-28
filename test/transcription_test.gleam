@@ -20,6 +20,8 @@ import http_gun/error
 import http_gun/testing
 import llm_wire
 import llm_wire/error as wire_error
+import llm_wire/limit
+import llm_wire/message
 import llm_wire/telemetry
 import llm_wire/transcribe as transcription
 import sinal
@@ -80,7 +82,14 @@ fn playback_client(replies: List(testing.Reply)) -> http_gun.Client {
   client
 }
 
-fn run(client: http_gun.Client) -> Result(String, llm_wire.Failure) {
+/// The scripted replies carry no usage.
+fn heard(text: String) -> transcription.Outcome {
+  transcription.Outcome(text:, usage: None)
+}
+
+fn run(
+  client: http_gun.Client,
+) -> Result(transcription.Outcome, llm_wire.Failure) {
   let assert Ok(prepared) =
     transcription.prepare(credentials(), settings(), audio())
   transcription.run(client, prepared)
@@ -91,7 +100,7 @@ pub fn preserves_the_request_and_recorded_transcript_test() -> Nil {
   |> result.map(transcription.request_json)
   |> should.equal(Ok(expected_body))
   let client = playback_client([completed()])
-  run(client) |> should.equal(Ok(expected_text))
+  run(client) |> should.equal(Ok(heard(expected_text)))
   let assert Ok(stats) = http_gun.stats(client)
   stats.open_bodies |> should.equal(0)
   http_gun.stop(client)
@@ -120,7 +129,7 @@ pub fn input_validation_precedes_encoding_and_io_test() -> Nil {
       transcription.Settings(" ", [], transcription.Verbatim),
       audio(),
     )
-  run(client) |> should.equal(Ok(expected_text))
+  run(client) |> should.equal(Ok(heard(expected_text)))
   http_gun.stop(client)
 }
 
@@ -139,7 +148,7 @@ pub fn rejects_unfinished_empty_and_malformed_output_test() -> Nil {
       wire_error.kind(failure.error)
       |> should.equal(wire_error.UnusableResponse)
       failure.sent |> should.equal(llm_wire.Completed)
-      run(client) |> should.equal(Ok(expected_text))
+      run(client) |> should.equal(Ok(heard(expected_text)))
       http_gun.stop(client)
     },
   )
@@ -156,7 +165,7 @@ pub fn model_text_is_joined_and_trimmed_without_reasoning_test() -> Nil {
   let body =
     "{\"status\":\"completed\",\"steps\":[{\"type\":\"thought\",\"content\":[{\"type\":\"text\",\"text\":\"private\"}]},{\"type\":\"model_output\",\"content\":[{\"type\":\"text\",\"text\":\"  Café \"},{\"type\":\"image\"},{\"type\":\"text\",\"text\":\"azul  \"}]}]}"
   let client = playback_client([reply(body)])
-  run(client) |> should.equal(Ok("Café azul"))
+  run(client) |> should.equal(Ok(heard("Café azul")))
   http_gun.stop(client)
 }
 
@@ -175,11 +184,11 @@ pub fn status_and_uncertain_transport_failures_never_retry_test() -> Nil {
     429,
     None,
     None,
-    wire_error.UnreadBody,
+    wire_error.WholeBody("private provider body"),
     Some(duration.seconds(30)),
   ))
   failure.sent |> should.equal(llm_wire.Completed)
-  run(client) |> should.equal(Ok(expected_text))
+  run(client) |> should.equal(Ok(heard(expected_text)))
   http_gun.stop(client)
   let failure = error.new(error.DeadlineExceeded, error.MaybeSent)
   let client = playback_client([testing.Reject(failure), completed()])
@@ -187,7 +196,7 @@ pub fn status_and_uncertain_transport_failures_never_retry_test() -> Nil {
   observed.error
   |> should.equal(wire_error.DeadlineExceeded(wire_error.WholeCall))
   observed.sent |> should.equal(llm_wire.MaybeSent)
-  run(client) |> should.equal(Ok(expected_text))
+  run(client) |> should.equal(Ok(heard(expected_text)))
   http_gun.stop(client)
 }
 
@@ -206,24 +215,64 @@ pub fn borrowed_view_keeps_cancellation_and_deadline_test() -> Nil {
   failure.error
   |> should.equal(wire_error.DeadlineExceeded(wire_error.WholeCall))
   failure.sent |> should.equal(llm_wire.NotSent)
-  run(client) |> should.equal(Ok(expected_text))
+  run(client) |> should.equal(Ok(heard(expected_text)))
   http_gun.stop(client)
 }
 
-pub fn response_limits_close_the_body_and_never_accept_truncation_test() -> Nil {
-  let client = playback_client([completed(), completed(), completed()])
-  let assert Error(llm_wire.Failure(error: wire_error.Http(failure), ..)) =
-    run(http_gun.with_body_limit(client, 8, http_gun.Fail))
-  error.kind(failure) |> should.equal(error.TooLarge)
-  error.status(failure) |> should.equal(Some(200))
-  let assert Error(truncated) =
-    run(http_gun.with_body_limit(client, 8, http_gun.Truncate))
-  truncated.error
-  |> should.equal(wire_error.Protocol("truncated transcription response"))
-  truncated.sent |> should.equal(llm_wire.MaybeSent)
-  run(client) |> should.equal(Ok(expected_text))
+fn run_within(
+  client: http_gun.Client,
+  bytes: Int,
+) -> Result(transcription.Outcome, llm_wire.Failure) {
+  let assert Ok(prepared) =
+    credentials()
+    |> transcription.with_response_limit(bytes)
+    |> transcription.prepare(settings(), audio())
+  transcription.run(client, prepared)
+}
+
+pub fn a_reply_over_the_response_limit_closes_the_body_test() -> Nil {
+  let client = playback_client([completed(), completed()])
+  let assert Error(llm_wire.Failure(
+    error: wire_error.Http(failure),
+    sent: llm_wire.MaybeSent,
+    ..,
+  )) = run_within(client, 8)
+  assert error.kind(failure) == error.TooLarge
+  assert error.status(failure) == Some(200)
+  assert run(client) == Ok(heard(expected_text))
   let assert Ok(stats) = http_gun.stats(client)
-  stats.open_bodies |> should.equal(0)
+  assert stats.open_bodies == 0
+  http_gun.stop(client)
+}
+
+/// The limit of the transcription is the only one on the reply's size. A
+/// client that truncates cannot turn half a transcript into a whole one.
+pub fn the_clients_body_limit_does_not_apply_test() -> Nil {
+  let client = playback_client([completed(), completed()])
+  list.each([http_gun.Fail, http_gun.Truncate], fn(on_excess) {
+    assert run(http_gun.with_body_limit(client, 8, on_excess))
+      == Ok(heard(expected_text))
+  })
+  http_gun.stop(client)
+}
+
+pub fn a_transcript_says_what_it_cost_test() -> Nil {
+  let counted =
+    "{\"status\":\"completed\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"text\",\"text\":\"Oi\"}]}],\"usage\":{\"total_input_tokens\":7,\"total_output_tokens\":23,\"total_thought_tokens\":49,\"total_tokens\":79}}"
+  let client = playback_client([reply(counted)])
+  let assert Ok(outcome) = run(client)
+  assert outcome
+    == transcription.Outcome(
+      "Oi",
+      Some(message.Usage(
+        input_tokens: 7,
+        output_tokens: 72,
+        total_tokens: 79,
+        thought_tokens: Some(49),
+        cache_read_tokens: None,
+        cache_write_tokens: None,
+      )),
+    )
   http_gun.stop(client)
 }
 
@@ -260,12 +309,25 @@ pub fn endpoint_and_encoded_limit_are_admitted_before_execution_test() -> Nil {
       Nil
     },
   )
-  let assert Error(wire_error.InvalidSetting(wire_error.LimitSetting(_), _)) =
-    transcription.prepare(
-      credentials() |> transcription.with_request_limit(0),
-      settings(),
-      audio(),
-    )
+  list.each(
+    [
+      #(transcription.with_request_limit, limit.RequestBytes),
+      #(transcription.with_response_limit, limit.ResponseBodyBytes),
+    ],
+    fn(entry) {
+      let #(with_limit, expected) = entry
+      let assert Error(wire_error.InvalidSetting(
+        wire_error.LimitSetting(refused),
+        _,
+      )) =
+        transcription.prepare(
+          credentials() |> with_limit(0),
+          settings(),
+          audio(),
+        )
+      assert refused == expected
+    },
+  )
   let assert Error(wire_error.RequestTooLarge(_, 8, _)) =
     transcription.prepare(
       credentials() |> transcription.with_request_limit(8),
@@ -283,7 +345,7 @@ pub fn endpoint_and_encoded_limit_are_admitted_before_execution_test() -> Nil {
   let assert Ok(client) =
     testing.script([testing.exchange(req, completed())])
     |> testing.playback(config.default())
-  transcription.run(client, prepared) |> should.equal(Ok(expected_text))
+  transcription.run(client, prepared) |> should.equal(Ok(heard(expected_text)))
   http_gun.stop(client)
 }
 
@@ -331,7 +393,7 @@ pub fn credentials_and_correlated_observations_exclude_content_test() -> Nil {
   let client = playback_client([completed(), completed()])
   let execute = fn() {
     transcription.run(http_gun.with_correlation(client, correlation), prepared)
-    |> should.equal(Ok(expected_text))
+    |> should.equal(Ok(heard(expected_text)))
     let assert Ok(first) = process.receive(seen, 1000)
     first.stage |> should.equal(telemetry.Started)
     list.each(
@@ -369,54 +431,6 @@ pub fn invalid_utf8_and_excessive_json_depth_never_become_text_test() -> Nil {
     failure.sent |> should.equal(llm_wire.Completed)
     wire_error.kind(failure.error) |> should.equal(wire_error.UnusableResponse)
   })
-  run(client) |> should.equal(Ok(expected_text))
-  http_gun.stop(client)
-}
-
-pub fn an_error_reply_cut_short_keeps_its_status_and_wait_test() -> Nil {
-  let refused =
-    response.new(429)
-    |> response.set_header("retry-after", "9")
-    |> response.set_body([<<"{">>])
-  let ending =
-    testing.Aborted(error.new(error.DeadlineExceeded, error.MaybeSent))
-  let client = playback_client([testing.Respond(refused, ending)])
-  let assert Error(failure) = run(client)
-  assert failure.error
-    == wire_error.Status(
-      429,
-      None,
-      None,
-      wire_error.UnreadBody,
-      Some(duration.seconds(9)),
-    )
-  assert failure.sent == llm_wire.MaybeSent
-  http_gun.stop(client)
-}
-
-/// A client that truncates bodies returns the reply as a success. An error
-/// status says what to do next, so it wins over a body that is too long.
-pub fn a_truncated_error_reply_keeps_its_status_and_wait_test() -> Nil {
-  let refused =
-    response.new(429)
-    |> response.set_header("retry-after", "9")
-    |> response.set_body([<<"too many requests">>])
-  let client = playback_client([testing.Respond(refused, testing.Finished([]))])
-  let assert Error(failure) =
-    run(http_gun.with_body_limit(client, 8, http_gun.Truncate))
-  assert failure.error
-    == wire_error.Status(
-      429,
-      None,
-      None,
-      wire_error.UnreadBody,
-      Some(duration.seconds(9)),
-    )
-  assert failure.sent == llm_wire.MaybeSent
-  assert llm_wire.advise(failure)
-    == llm_wire.RetryAdvice(
-      llm_wire.MayHelp,
-      llm_wire.ProviderDelay(duration.seconds(9)),
-    )
+  run(client) |> should.equal(Ok(heard(expected_text)))
   http_gun.stop(client)
 }

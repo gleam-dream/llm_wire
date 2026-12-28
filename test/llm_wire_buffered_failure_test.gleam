@@ -3,6 +3,7 @@
 //// code, what arrived of its error, the wait it asked for, and the cost.
 
 import gleam/bit_array
+import gleam/erlang/process
 import gleam/http
 import gleam/http/request
 import gleam/http/response
@@ -22,7 +23,9 @@ import llm_wire/error
 import llm_wire/internal/classification/runtime
 import llm_wire/limit
 import llm_wire/message
+import llm_wire/telemetry
 import llm_wire/transcribe
+import sinal
 
 fn reply(status, chunks, ending) -> http_testing.Reply {
   http_testing.Respond(
@@ -37,15 +40,13 @@ fn whole(status, body) -> http_testing.Reply {
   reply(status, [body], http_testing.Finished([]))
 }
 
+fn cut(status, chunks, reason) -> http_testing.Reply {
+  let failure = http_error.new(reason, http_error.MaybeSent)
+  reply(status, chunks, http_testing.Aborted(failure))
+}
+
 fn dropped(status, chunks) -> http_testing.Reply {
-  reply(
-    status,
-    chunks,
-    http_testing.Aborted(http_error.new(
-      http_error.RequestFailed(http_error.PeerClosed),
-      http_error.MaybeSent,
-    )),
-  )
+  cut(status, chunks, http_error.RequestFailed(http_error.PeerClosed))
 }
 
 fn play(exchange) -> http_gun.Client {
@@ -58,9 +59,13 @@ fn play(exchange) -> http_gun.Client {
 }
 
 fn classification(reply) -> llm_wire.Failure {
+  classification_with(classify.typesafe(), reply)
+}
+
+fn classification_with(wire, reply) -> llm_wire.Failure {
   let assert Ok(prepared) =
     classify.prepare(
-      classify.typesafe(),
+      wire,
       classify.config(fn() { "k" }),
       classify.request(
         "m",
@@ -116,16 +121,40 @@ pub fn a_whole_error_reply_carries_the_providers_code_test() {
 }
 
 pub fn a_cut_error_reply_carries_the_part_that_arrived_test() {
+  let arrived = ["{\"err", "or\": {"]
+  let replies = [
+    dropped(429, arrived),
+    cut(429, arrived, http_error.DeadlineExceeded),
+  ]
   list.each([classification, transcription], fn(call) {
-    let failure = call(dropped(429, ["{\"err", "or\": {"]))
-    assert failure.error
-      == error.Status(
-        429,
-        None,
-        None,
-        error.CutBody("{\"error\": {"),
-        Some(duration.seconds(9)),
-      )
+    list.each(replies, fn(reply) {
+      let failure = call(reply)
+      assert failure.error
+        == error.Status(
+          429,
+          None,
+          None,
+          error.CutBody("{\"error\": {"),
+          Some(duration.seconds(9)),
+        )
+      assert failure.sent == llm_wire.MaybeSent
+    })
+  })
+}
+
+/// A caller who cancelled knows why the call ended.
+pub fn a_cancelled_call_stays_cancelled_test() {
+  list.each([classification, transcription], fn(call) {
+    let failure = call(cut(429, ["{"], http_error.Cancelled))
+    assert failure.error == error.Cancelled
+    assert failure.sent == llm_wire.MaybeSent
+  })
+}
+
+pub fn a_successful_reply_that_breaks_off_keeps_its_own_error_test() {
+  list.each([classification, transcription], fn(call) {
+    let failure = call(cut(200, ["{"], http_error.DeadlineExceeded))
+    assert failure.error == error.DeadlineExceeded(error.WholeCall)
     assert failure.sent == llm_wire.MaybeSent
   })
 }
@@ -139,6 +168,34 @@ pub fn an_error_reply_over_the_limit_carries_the_part_within_it_test() {
     assert arrived == string.repeat("x", most)
     assert failure.sent == llm_wire.MaybeSent
   })
+}
+
+/// An observer sees that the reply had started, also when its body broke off.
+pub fn a_reply_that_breaks_off_is_observed_as_started_test() {
+  let seen = process.new_subject()
+  let caller = process.self()
+  let observer =
+    sinal.observe(telemetry.event(), fn(_, meta) {
+      case process.self() == caller {
+        True -> process.send(seen, meta.stage)
+        False -> Nil
+      }
+    })
+  list.each([classification, transcription], fn(call) {
+    let _ = call(dropped(200, ["{"]))
+    list.each(
+      [
+        telemetry.Started,
+        telemetry.RequestSent,
+        telemetry.Terminal,
+        telemetry.Cleanup,
+      ],
+      fn(stage) {
+        assert process.receive(seen, 0) == Ok(stage)
+      },
+    )
+  })
+  let _ = sinal.detach(observer)
 }
 
 // --- what to do next ---------------------------------------------------------
@@ -213,4 +270,27 @@ pub fn a_refused_classification_reply_says_what_it_cost_test() {
       assert failure.usage == Some(message.Usage(12, 8, 20, None, None, None))
     },
   )
+}
+
+/// A wire of the application states the cost of a reply it refuses. Counts
+/// below zero are no counts.
+pub fn a_custom_wire_states_the_cost_of_a_refusal_test() {
+  let refuse = fn(usage) {
+    let wire =
+      classify.wire(
+        message.Custom("own"),
+        "https://own.example/classify",
+        fn(_, _, _) { Ok("{}") },
+        fn(_) { classify.undecodable(error.Protocol("no answer"), usage) },
+      )
+    classification_with(wire, whole(200, "{}"))
+  }
+  let counted = Some(message.Usage(12, 8, 20, None, None, None))
+  let failure = refuse(counted)
+  assert failure.error == error.Protocol("no answer")
+  assert failure.usage == counted
+  assert failure.sent == llm_wire.Completed
+  let negative = refuse(Some(message.Usage(-1, 8, 7, None, None, None)))
+  assert negative.error == error.Protocol("no answer")
+  assert negative.usage == None
 }

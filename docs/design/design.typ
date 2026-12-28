@@ -31,7 +31,7 @@
       (from: "generation", to: "http", relation: "call", label: "owned response scope"),
       (from: "classification", to: "http", relation: "call", label: "bounded buffered send"),
       (from: "app", to: "transcription", relation: "call", label: "prepared transcription"),
-      (from: "transcription", to: "http", relation: "call", label: "borrowed buffered send"),
+      (from: "transcription", to: "http", relation: "call", label: "bounded buffered send"),
       (from: "transcription", to: "sinal", relation: "pubsub", label: "lifecycle facts"),
       (from: "http", to: "provider", relation: "dataflow", label: "request / response"),
       (from: "generation", to: "blueprint", relation: "dependency", label: "schema admission"),
@@ -51,7 +51,7 @@
       [*Context*], [*Owned model*], [*Units*],
       [#ctx("generation")], [Config, Request(o), Prepared(o), Stream(o), Outcome(o), tool declaration, assistant turn, Failure], [Generation admission, caller-owned conversation, provider interpretation, execution ownership, failure and retry evidence],
       [#ctx("classification")], [Wire, live Config, Batch(a), candidates, Outcome(a), receipt], [Question and candidate model, live admission and execution, durable receipt reconstruction],
-      [#ctx("transcription")], [Audio, Settings, Config, Prepared, nonempty text], [Inline admission, inline protocol, borrowed buffered exchange],
+      [#ctx("transcription")], [Audio, Settings, Config, Prepared, Outcome], [Inline admission, inline protocol, bounded buffered exchange],
       [Root], [Observation, semantic replies, HTTP exchanges, cassettes], [Observability and verification, extension boundaries, end-to-end walkthrough],
     ))
     #points([Classification and transcription use the Failure, #term("term-send-evidence") and observation vocabulary that #ctx("generation") owns, and conform to it.])
@@ -61,8 +61,8 @@
     #subsection(title: "Observation contract")[
       #answers(title: "LLM observation", responsibility: [Report execution facts without transferring authority to observers.], interface: [telemetry.event() is Sinal's llm_wire/observation event; Metadata holds call, correlation, stage, provider and outcome.], interactions: [The execution copies correlation from the supplied HTTP Gun view so HTTP and LLM events join once.], invariants: [A retry gets a fresh call id. Content, credentials, arguments and status bodies are absent from telemetry.], failure: [Observation does not replace terminal state or authorize retry. Synchronous observer runtime behavior belongs to Sinal and the embedding application.])
       #points(
-        [Stages are Started, RequestSent, FirstProgress, Terminal, Cancelled, Deadline and Cleanup. RequestSent marks arrival of the response head with http_response_started, not an exact network submission timestamp. Classification's buffered path emits that stage after send returns.],
-        [Generation emits semantic owner facts; classification and transcription emit Started, buffered response, Terminal and Cleanup. prepare emits nothing. End-to-end latency measurement surrounds execution rather than subtracting a fabricated send timestamp.],
+        [Stages are Started, RequestSent, FirstProgress, Terminal, Cancelled, Deadline and Cleanup. RequestSent marks arrival of the response head with http_response_started, not an exact network submission timestamp. Classification and transcription emit it at the same point, also when the body then breaks off.],
+        [Generation emits semantic owner facts; classification and transcription emit Started, RequestSent, Terminal and Cleanup. prepare emits nothing. End-to-end latency measurement surrounds execution rather than subtracting a fabricated send timestamp.],
       )
     ]
     #subsection(title: "Validation profiles")[
@@ -87,7 +87,7 @@
     #subsection(title: "Allocation bounds")[
       #points(
         [A response head is held whole only within the header limits of the resolved Gun and Cowlib versions, which HTTP Gun leaves at their defaults apart from the header count. An HTTP/1.1 head is refused once its buffered bytes pass Gun's block limit, so it is parsed only when it fits that limit plus one transport delivery; Gun counts its fields after parsing. An HTTP/2 frame is refused from its length field, a fragmented block at Cowlib's fragment limit, and HPACK decoding stops at HTTP Gun's header count. HTTP Gun's header byte and count limits judge the parsed head, so a head between those limits and Gun's is parsed in full before it is refused. #adr(27)],
-        [Every decode of provider JSON reads text that a byte limit already bounds: an SSE event, tool arguments, structured output, an error body, or a buffered classification or transcription body under the HTTP client's collection limit. The decoders allocate in proportion to their input and no separate decoded-size cap applies, so the bound is a multiple of the applied limit, not the limit itself. Parsing caller-supplied conversation values during preparation allocates in proportion to the caller's values, which the caller bounds.],
+        [Every decode of provider JSON reads text that a byte limit already bounds: an SSE event, tool arguments, structured output, an error body, or a buffered classification or transcription body under its response limit. The decoders allocate in proportion to their input and no separate decoded-size cap applies, so the bound is a multiple of the applied limit, not the limit itself. Parsing caller-supplied conversation values during preparation allocates in proportion to the caller's values, which the caller bounds.],
         [A reducer receives only events within the event limit, and the response body limit bounds their total; its progress and terminals pass shared admission. Built-in reducers hold their text, arguments and open blocks within the same limits and retain nothing they did not read from those events. A custom reducer's own state and per-step allocation are the adapter author's; the library neither measures nor caps them.],
         [These bounds belong to the dependency and runtime versions this repository resolves, and the adversarial header and decoder checks re-establish them on each gate for those versions only; an application that resolves other Gun, Cowlib or OTP versions inherits the bounds of its own versions. The size of one transport delivery and the decoder ratios at inputs larger than the tested 1 MiB are one-off observations, not gate checks. No bound follows for mailboxes, process heaps or off-heap binaries outside these paths, and the library makes no universal memory guarantee.],
       )

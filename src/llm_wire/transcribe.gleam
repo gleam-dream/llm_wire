@@ -1,7 +1,7 @@
 //// One inline Google audio transcription using the caller's HTTP Gun client.
 ////
 //// Construct Audio under a raw-byte limit, prepare without I/O, then run once.
-//// The caller owns HTTP limits, cancellation, deadlines, retries and storage.
+//// The caller owns cancellation, deadlines, retries and storage.
 //// Only completed nonempty text succeeds. Files, realtime audio, timestamps and
 //// speaker data are outside this API. Neither cancellation nor a timeout proves
 //// remote rollback. Request JSON contains audio and must be treated as sensitive.
@@ -9,14 +9,12 @@
 import gleam/bit_array
 import gleam/http
 import gleam/http/request
-import gleam/http/response
 import gleam/json
 import gleam/list
-import gleam/option.{None}
+import gleam/option.{type Option}
 import gleam/result
 import gleam/string
 import http_gun
-import http_gun/error as http_error
 import json/blueprint/value
 import llm_wire
 import llm_wire/error
@@ -24,6 +22,7 @@ import llm_wire/internal/endpoint
 import llm_wire/internal/google
 import llm_wire/internal/http_client
 import llm_wire/internal/observe
+import llm_wire/internal/stream_types
 import llm_wire/limit
 import llm_wire/message
 import llm_wire/telemetry
@@ -57,11 +56,30 @@ pub opaque type Audio {
 }
 
 pub opaque type Config {
-  Config(key: fn() -> String, endpoint: String, request_bytes: Int)
+  Config(
+    key: fn() -> String,
+    endpoint: String,
+    request_bytes: Int,
+    response_bytes: Int,
+  )
 }
 
 pub opaque type Prepared {
-  Prepared(body: String, request: fn() -> request.Request(BitArray))
+  Prepared(
+    body: String,
+    response_bytes: Int,
+    request: fn() -> request.Request(BitArray),
+  )
+}
+
+/// A completed transcription. Read fields by label; it may gain fields.
+pub type Outcome {
+  Outcome(
+    /// The transcript, never empty.
+    text: String,
+    /// What the provider counted, or `None` when its reply did not say.
+    usage: Option(message.Usage),
+  )
 }
 
 /// Pure Google Interactions configuration. Credentials are captured in a closure
@@ -72,6 +90,7 @@ pub fn google(api_key: String) -> Config {
     fn() { key },
     "https://generativelanguage.googleapis.com/v1beta/interactions",
     16_777_216,
+    limit.default(limit.ResponseBodyBytes),
   )
 }
 
@@ -82,9 +101,18 @@ pub fn with_endpoint(config: Config, endpoint: String) -> Config {
 }
 
 /// Bound encoded JSON after construction. This is separate from audio's raw
-/// byte admission and the HTTP client's response allowance.
+/// byte admission and the response limit.
 pub fn with_request_limit(config: Config, bytes: Int) -> Config {
   Config(..config, request_bytes: bytes)
+}
+
+/// Bound the body of a successful reply, 8 MiB by default. A larger one fails
+/// with `error.Http`, whose HTTP Gun failure has the kind `TooLarge`. This
+/// limit replaces the one of the HTTP client: `http_gun.with_body_limit` has no
+/// effect on a transcription. An error reply is read up to the default of
+/// `limit.ErrorBodyBytes`.
+pub fn with_response_limit(config: Config, bytes: Int) -> Config {
+  Config(..config, response_bytes: bytes)
 }
 
 /// Check raw bytes before Base64 expansion. The caller already owns this input
@@ -127,14 +155,8 @@ pub fn prepare(
   settings: Settings,
   input: Audio,
 ) -> Result(Prepared, error.PrepareError) {
-  use Nil <- result.try(case config.request_bytes > 0 {
-    True -> Ok(Nil)
-    False ->
-      Error(error.InvalidSetting(
-        error.LimitSetting(limit.RequestBytes),
-        "must be positive",
-      ))
-  })
+  use Nil <- result.try(positive(config.request_bytes, limit.RequestBytes))
+  use Nil <- result.try(positive(config.response_bytes, limit.ResponseBodyBytes))
   // Audio and the key never travel unencrypted, not even to this machine.
   use endpoint <- result.try(
     endpoint.complete(config.endpoint, plaintext_hosts: []),
@@ -171,7 +193,7 @@ pub fn prepare(
   )
   // Only this closure can construct a request containing the credential header.
   Ok(
-    Prepared(body, fn() {
+    Prepared(body, config.response_bytes, fn() {
       endpoint
       |> request.set_method(http.Post)
       |> request.set_header("x-goog-api-key", key)
@@ -187,7 +209,8 @@ pub fn request_json(prepared: Prepared) -> String {
 }
 
 /// Perform exactly one attempt. The borrowed client view is used unchanged:
-/// transport bounds, destination restrictions and cancellation remain effective.
+/// its deadline, destination restrictions and cancellation remain effective.
+/// Only its body limit does not apply; see `with_response_limit`.
 /// Its request timeout, 30 s unless the view sets another with
 /// `http_gun.with_timeout`, bounds the attempt; set a longer one on the view
 /// for long audio.
@@ -195,7 +218,7 @@ pub fn request_json(prepared: Prepared) -> String {
 pub fn run(
   client: http_gun.Client,
   prepared: Prepared,
-) -> Result(String, llm_wire.Failure) {
+) -> Result(Outcome, llm_wire.Failure) {
   let context =
     observe.Context(
       observe.new_call_id(),
@@ -204,33 +227,34 @@ pub fn run(
     )
   observe.emit(context, telemetry.Started, telemetry.Accepted)
   let outcome = {
-    use buffered <- result.try(
-      http_gun.send(client, prepared.request())
-      |> result.map_error(fn(problem) {
-        failure(
-          http_client.buffered_error(problem),
-          case http_error.evidence(problem) {
-            http_error.NotSent -> llm_wire.NotSent
-            http_error.MaybeSent -> llm_wire.MaybeSent
-          },
-        )
+    use body <- result.try(
+      http_client.exchange(
+        client,
+        prepared.request(),
+        context,
+        prepared.response_bytes,
+      )
+      |> result.map_error(fn(broken) {
+        failure(broken.error, broken.delivery, stream_types.nothing_observed)
       }),
     )
-    observe.emit(context, telemetry.RequestSent, telemetry.ResponseStarted)
-    let sent = case buffered.truncated {
-      True -> llm_wire.MaybeSent
-      False -> llm_wire.Completed
-    }
     use document <- result.try(
-      decode_response(buffered.response, buffered.truncated)
-      |> result.map_error(failure(_, sent)),
+      parse(body)
+      |> result.map_error(failure(
+        _,
+        stream_types.ResponseCompleted,
+        stream_types.nothing_observed,
+      )),
     )
-    // The provider counted the tokens of a reply that is then refused.
+    // The provider counted the tokens, also of a reply that is then refused.
+    let usage = google.interaction_usage(document)
     transcript(document)
-    |> result.map_error(fn(problem) {
-      let usage = google.interaction_usage(document)
-      llm_wire.Failure(..failure(problem, sent), usage:)
-    })
+    |> result.map(Outcome(_, usage))
+    |> result.map_error(failure(
+      _,
+      stream_types.ResponseCompleted,
+      stream_types.Observed(..stream_types.nothing_observed, usage:),
+    ))
   }
   observe.emit(context, telemetry.Terminal, case outcome {
     Ok(_) -> telemetry.Answered
@@ -240,8 +264,20 @@ pub fn run(
   outcome
 }
 
-fn failure(problem: error.Error, sent: llm_wire.Sent) -> llm_wire.Failure {
-  llm_wire.Failure(problem, sent, False, message.Google, None)
+fn failure(
+  problem: error.Error,
+  delivery: stream_types.Delivery,
+  observed: stream_types.Observed,
+) -> llm_wire.Failure {
+  llm_wire.failure(problem, delivery, observed, message.Google)
+}
+
+fn positive(bytes: Int, kind: limit.Limit) -> Result(Nil, error.PrepareError) {
+  case bytes > 0 {
+    True -> Ok(Nil)
+    False ->
+      Error(error.InvalidSetting(error.LimitSetting(kind), "must be positive"))
+  }
 }
 
 fn visible_ascii(bytes: BitArray) -> Bool {
@@ -287,24 +323,15 @@ fn encode(settings: Settings, input: Audio) -> json.Json {
   ])
 }
 
-fn decode_response(
-  reply: response.Response(BitArray),
-  truncated: Bool,
-) -> Result(value.Value, error.Error) {
-  use Nil <- result.try(http_client.check_status(reply.status, reply.headers))
-  // After the status: an error reply says more than its missing body.
-  use Nil <- result.try(case truncated {
-    True -> Error(error.Protocol("truncated transcription response"))
-    False -> Ok(Nil)
-  })
+fn parse(body: BitArray) -> Result(value.Value, error.Error) {
   use body <- result.try(
-    bit_array.to_string(reply.body)
+    bit_array.to_string(body)
     |> result.replace_error(error.Protocol(
       "transcription response is not UTF-8",
     )),
   )
   // Blueprint's parser bounds the response's nesting; its size is already
-  // bounded by the HTTP client's collection limit.
+  // bounded by the response limit.
   value.parse(body, value.unlimited() |> value.with_max_depth(64))
   |> result.map_error(fn(problem) {
     case value.is_limit_exceeded(problem) {

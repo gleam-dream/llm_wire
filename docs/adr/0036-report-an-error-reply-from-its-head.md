@@ -13,6 +13,8 @@ A provider that refuses a call says so in the status line, and may ask for a wai
 - **The caller's own cancellation outranks it.** The caller knows why the call ended.
 - **`advise` answers `Unknown` for a 429 whose body was cut,** on a built-in provider, unless the part that arrived is a complete error with a code that `advise` knows. The code is in the body, and without it a used-up quota looks like a passing rate limit. All three providers answer both with a 429: OpenAI `insufficient_quota`, Google a per-day quota, and Anthropic its [spend cap](https://platform.claude.com/docs/en/api/errors). The wait the provider asked for stays.
 
+**Changed on 2026-12-28:** classification and transcription now read the body of an error as generation does, and `UnreadBody` is gone ([ADR 0037](0037-report-every-failed-call-the-same-way.md)). The rest of this decision stands.
+
 ## Costs
 
 - The error no longer says that the deadline passed, the connection dropped or the limit was reached.

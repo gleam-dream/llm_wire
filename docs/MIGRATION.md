@@ -2,12 +2,15 @@
 
 LLM Wire 0.9 is not released yet. This section describes what `main` changes.
 
-| Change                                                                                                   | Who must act                                                                                          |
-| -------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| [A custom adapter's step says what one event showed](#a-custom-adapters-step-says-what-one-event-showed) | Everyone who wrote an adapter with `llm_wire/provider`                                                |
-| [`provider.Event` has no `id` and `retry`](#providerevent-has-no-id-and-retry)                           | Custom adapters that read them                                                                        |
-| [An error reply that breaks off is a `Status`](#an-error-reply-that-breaks-off-is-a-status)              | Code that reads `error.Status.body`, retries only on `MayHelp`, or reads `error.kind` or `error.name` |
-| [A usage update is a running total](#a-usage-update-is-a-running-total)                                  | Code that adds `UsageUpdate` values together                                                          |
+| Change                                                                                                        | Who must act                                                                                          |
+| ------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| [A custom adapter's step says what one event showed](#a-custom-adapters-step-says-what-one-event-showed)      | Everyone who wrote an adapter with `llm_wire/provider`                                                |
+| [`provider.Event` has no `id` and `retry`](#providerevent-has-no-id-and-retry)                                | Custom adapters that read them                                                                        |
+| [An error reply that breaks off is a `Status`](#an-error-reply-that-breaks-off-is-a-status)                   | Code that reads `error.Status.body`, retries only on `MayHelp`, or reads `error.kind` or `error.name` |
+| [A transcription has its own response limit](#a-transcription-has-its-own-response-limit)                     | Transcriptions whose HTTP client sets `http_gun.with_body_limit`; the compiler does not show it       |
+| [A transcription returns its text and its usage](#a-transcription-returns-its-text-and-its-usage)             | Everyone who calls `transcribe.run`                                                                   |
+| [A classification wire says what a refused reply cost](#a-classification-wire-says-what-a-refused-reply-cost) | Everyone who wrote a wire with `classify.wire`                                                        |
+| [A usage update is a running total](#a-usage-update-is-a-running-total)                                       | Code that adds `UsageUpdate` values together                                                          |
 
 ## A custom adapter's step says what one event showed
 
@@ -92,11 +95,12 @@ Tests that called `provider.step` or `provider.terminal` run the adapter through
 
 The `body` of `error.Status` is no longer a `String`. It says how much there is:
 
-| `body`                   | When                                                                |
-| ------------------------ | ------------------------------------------------------------------- |
-| `error.WholeBody(text)`  | generation, the whole body arrived                                  |
-| `error.CutBody(arrived)` | generation, the body broke off; `arrived` can be `""`               |
-| `error.UnreadBody`       | classification and transcription, which do not read it; it was `""` |
+| `body`                   | When                                      |
+| ------------------------ | ----------------------------------------- |
+| `error.WholeBody(text)`  | the whole body arrived                    |
+| `error.CutBody(arrived)` | the body broke off; `arrived` can be `""` |
+
+Classification and transcription read the body too, up to 64 KiB. It was always `""` there, and `code` and `message` were always `None`. The body can quote your request, so do not log it by default.
 
 `Failure.sent` is `MaybeSent` when the body broke off, as before, also for a 401 or a 429. It says that the reply did not arrive whole. That the provider refused the call is in the status.
 
@@ -111,12 +115,11 @@ error.Status(status:, body:, ..) -> log(status, body)
 // After
 error.Status(status:, body: error.WholeBody(text), ..)
 | error.Status(status:, body: error.CutBody(text), ..) -> log(status, text)
-error.Status(status:, body: error.UnreadBody, ..) -> log(status, "")
 ```
 
 A test that builds the error writes `error.Status(429, None, None, error.WholeBody("slow"), None)`.
 
-Then decide what your code does with `Unknown`. For a 429 of generation whose body was cut, also before its first byte, `llm_wire.advise` now answers `Unknown`: the lost part may say that a quota is used up. Only when the part that arrived is a complete error with a code that `advise` knows does that code decide. If you retry only on `MayHelp`, you stop retrying there. To go on as before, for a limited number of attempts:
+Then decide what your code does with `Unknown`. For a 429 of OpenAI, Anthropic or Google whose body was cut, also before its first byte, `llm_wire.advise` now answers `Unknown`: the lost part may say that a quota is used up. This includes transcription. Only when the part that arrived is a complete error with a code that `advise` knows does that code decide. If you retry only on `MayHelp`, you stop retrying there. To go on as before, for a limited number of attempts:
 
 ```gleam
 // Before
@@ -134,6 +137,79 @@ case advice.prospect {
 ```
 
 `error.kind` and `error.name` of such a failure change too, in logs and stored records.
+
+In transcription, `advise` now also reads Google's code. A daily quota that is used up (`quota_exceeded`) is `WillNotHelpUnchanged`, where every 429 was `MayHelp`.
+
+`error.Http` holds no response headers in any call type. Code that read `http_gun/error.headers` from a classification or transcription failure gets an empty list.
+
+## A transcription has its own response limit
+
+**What changed.** The size of a transcription reply was limited by the HTTP client, with `http_gun.with_body_limit`. That setting has no effect now. The limit is `transcribe.with_response_limit`, 8 MiB by default. A larger reply still fails with `error.Http`, and its HTTP Gun kind is still `TooLarge`.
+
+**Why.** To report what arrived of a reply that breaks off, LLM Wire must read the reply itself. HTTP Gun's limit applies only to replies that HTTP Gun collects ([ADR 0037](https://github.com/gleam-dream/llm_wire/blob/main/docs/adr/0037-report-every-failed-call-the-same-way.md)).
+
+**What to do.** Search for `with_body_limit` on a client that you pass to `transcribe.run`. **The compiler does not find it.** Move the number:
+
+```gleam
+// Before
+let client = client |> http_gun.with_body_limit(1_048_576, http_gun.Fail)
+let config = transcribe.google(key)
+
+// After
+let config =
+  transcribe.google(key) |> transcribe.with_response_limit(1_048_576)
+```
+
+The client's timeout, deadline, cancellation, trust and destinations apply as before. A client that truncated long bodies made a transcription fail with `error.Protocol("truncated transcription response")`. That error is gone.
+
+## A transcription returns its text and its usage
+
+**What changed.** `transcribe.run` returned `Ok(text)`. It returns `Ok(transcribe.Outcome(text:, usage:))`. `usage` is what Google counted, or `None` when the reply does not say. As in generation, the output tokens include the thought tokens. A failure has the usage too when the reply was refused, for example because it was `incomplete`.
+
+**What to do.**
+
+```gleam
+// Before
+use text <- result.try(transcribe.run(client, prepared))
+save(text)
+
+// After
+use transcript <- result.try(transcribe.run(client, prepared))
+save(transcript.text)
+```
+
+## A classification wire says what a refused reply cost
+
+**What changed.** The decoder that you give to `classify.wire` returned `Result(classify.Decoded, error.Error)`. It returns `classify.Decoded`, built with `classify.decoded(model, answers, usage)` or with the new `classify.undecodable(error, usage)`.
+
+**Why.** The provider charges for a reply that your wire then refuses. An `Error` had no place for the usage, so it was lost.
+
+**What to do.** Read the usage first, and pass it on both paths:
+
+```gleam
+// Before
+fn decode(raw: String) -> Result(classify.Decoded, error.Error) {
+  use reply <- result.try(parse(raw))
+  use answers <- result.map(read_answers(reply))
+  classify.decoded(reply.model, answers, read_usage(reply))
+}
+
+// After
+fn decode(raw: String) -> classify.Decoded {
+  case parse(raw) {
+    Error(problem) -> classify.undecodable(problem, None)
+    Ok(reply) -> {
+      let usage = read_usage(reply)
+      case read_answers(reply) {
+        Ok(answers) -> classify.decoded(reply.model, answers, usage)
+        Error(problem) -> classify.undecodable(problem, usage)
+      }
+    }
+  }
+}
+```
+
+Pass `None` only when the reply does not say what it cost. Users of the built-in TypeSafe wire change nothing.
 
 ## A usage update is a running total
 

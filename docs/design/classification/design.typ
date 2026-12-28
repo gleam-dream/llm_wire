@@ -20,7 +20,7 @@
         #attribute(name: "Native decoder", type: "candidate admission to a", provenance: "derived")[ask names one question; combine creates a heterogeneous tuple answer. Source constructors panic on definition bugs; runtime check constructors return InvalidDefinition.]
       ]
       #entity(id: "classification-wire", title: "Classification wire", description: [A protocol fixed independently of live operation settings.], kind: "value-object", owner: "wire author", lifecycle: "immutable", domain: "classification")[
-        #attribute(name: "Projection", type: "provider, endpoint, pure encoder/decoder", provenance: "authored")[Encoder consumes model/state and typed question views; decoder returns resolved model, candidates and optional usage. The wire must not capture credentials.]
+        #attribute(name: "Projection", type: "provider, endpoint, pure encoder/decoder", provenance: "authored")[Encoder consumes model/state and typed question views; decoder returns decoded, with the resolved model and candidates, or undecodable, with an error. Both take the optional usage, so a wire that refuses a reply still says what it cost. The wire must not capture credentials.]
         #attribute(name: "Receipt bounds", type: "positive request and response bytes", provenance: "authored")[Each defaults to 1 MiB and governs stable retained evidence.]
       ]
       #entity(id: "classification-outcome", title: "Classification outcome", description: [A validated native answer plus its reproducible evidence.], kind: "value-object", owner: "classification runtime", lifecycle: "immutable", domain: "classification")[
@@ -45,22 +45,27 @@
         #then[The native outcome preserves missing measurements as None.]
         #then[Malformed evidence required by the wire remains a failure.]
       ]
+      #behavior(title: "A refused classification still states its cost", area: "Classification evidence", level: "interface")[
+        #given[A successful reply counts its tokens, and its answers cannot be read or do not fit the questions.]
+        #when[Classification refuses the reply.]
+        #then[The failure carries those counts.]
+      ]
     ]
     #subsection(title: "Live admission and execution")[
-      #answers(title: "Classification execution", responsibility: [Prepare one typed decision request and execute one bounded buffered HTTP exchange.], interface: [typesafe or wire produces Wire; config(reveal) produces live Config; prepare(wire, config, request) returns Prepared(a); run(client, prepared) returns Outcome(a) or Failure.], interactions: [The caller supplies state, questions, HTTP client and fresh live settings. TypeSafe System One is a built-in wire; other wires can use unrelated envelopes.], invariants: [Wire/receipt decoding never acquires live auth; preparation checks live/receipt compatibility before revealing credentials. Live byte allowances cannot exceed fixed receipt bounds.], failure: [PrepareError names setting/unsupported question/content errors; run returns the common typed Failure with wire provider identity and conservative send evidence.])
+      #answers(title: "Classification execution", responsibility: [Prepare one typed decision request and execute one bounded buffered HTTP exchange.], interface: [typesafe or wire produces Wire; config(reveal) produces live Config; prepare(wire, config, request) returns Prepared(a); run(client, prepared) returns Outcome(a) or Failure.], interactions: [The caller supplies state, questions, HTTP client and fresh live settings. TypeSafe System One is a built-in wire; other wires can use unrelated envelopes.], invariants: [Wire/receipt decoding never acquires live auth; preparation checks live/receipt compatibility before revealing credentials. Live byte allowances cannot exceed fixed receipt bounds.], failure: [PrepareError names setting/unsupported question/content errors; run returns the common typed Failure with wire provider identity, conservative send evidence and the last reported usage.])
       #md-table(3, (
         [*Boundary*], [*Effect*], [*Time and capacity*],
         [prepare], [pure wire encode and bounded JSON validation; default bearer key validation after pure admission], [positive live limits at most fixed receipt limits; endpoint/model/timeout valid],
         [custom headers], [replace bearer auth; unused bearer closure is not invoked], [header reveal occurs when building the HTTP request for execution],
-        [run], [fresh call id/correlation; HTTP send buffers response under response limit], [600 s default request timeout, always finite; HTTP client idle/connect/pool policies remain],
-        [response], [status, UTF-8 check, bounded JSON, wire decode, candidate admission], [non-200 status has empty retained body and optional Retry-After, whatever its body holds; response body limit still applies],
+        [run], [fresh call id/correlation; the reply is read whole under the response limit], [600 s default request timeout, always finite; HTTP client idle/connect/pool policies remain],
+        [response], [status, UTF-8 check, bounded JSON, wire decode, candidate admission], [an error status is reported as in generation: with its Retry-After, the provider's code and message, and the whole body or the part that arrived, up to 64 KiB],
         [success], [Outcome includes native answer and original request/response/state], [no tool loop, SSE stream or generation first-progress/idle timers],
       ))
       #points(
         [Live Config holds auth, optional endpoint override, timeout and live request/response bytes, each defaulting to 1 MiB. The pure wire is fixed separately; a Fabric operation/version owns that choice while providing fresh live configuration after approval/recovery. No Fabric type is needed in LLM Wire.],
         [Default bearer reveal validates visible ASCII/nonempty after pure admission and is invoked again at HTTP request construction; auth freshness is a caller callback property. with_headers replaces it without revealing or validating the unused key. HTTP Gun remains responsible for admitting the resulting request.],
-        [Classification endpoint validation admits HTTPS or loopback HTTP and requires a nonempty path with no userinfo/query/fragment/controls. Plaintext execution uses the same destination setup described under Execution ownership. It replaces request timeout and body limit; it does not lift HTTP idle as generation does.],
-        [The classification timer is HTTP Gun's buffered send budget. Synchronous auth callbacks before send and JSON/native decoding after send have no independent preemption; it is not a wall-clock guarantee over arbitrary callbacks. A successful HTTP response with unusable evidence has Completed send evidence, partial_output False and, once the reply decoded, its usage.],
+        [Classification endpoint validation admits HTTPS or loopback HTTP and requires a nonempty path with no userinfo/query/fragment/controls. Plaintext execution uses the same destination setup described under Execution ownership. It replaces the request timeout, and its response limit applies in place of the client's body limit; it does not lift HTTP idle as generation does.],
+        [The classification timer is HTTP Gun's request budget, from the send to the end of the body. Synchronous auth callbacks before the send and JSON/native decoding after the reply have no independent preemption; it is not a wall-clock guarantee over arbitrary callbacks. A successful HTTP response with unusable evidence has Completed send evidence, partial_output False and the usage that its wire read, also when the wire refused the reply. A usage with a negative count is dropped. #adr(37)],
       )
       #md-table(3, (
         [*Classification bound*], [*Default*], [*Owner of the change*],

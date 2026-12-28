@@ -8,7 +8,6 @@ import gleam/string
 import gleam/time/duration.{type Duration}
 import http_gun
 import http_gun/destination
-import http_gun/error as http_error
 import json/blueprint/codec
 import json/blueprint/value.{type Value}
 import llm_wire
@@ -20,6 +19,7 @@ import llm_wire/internal/endpoint
 import llm_wire/internal/http_client
 import llm_wire/internal/json_value
 import llm_wire/internal/observe
+import llm_wire/internal/stream_types
 import llm_wire/limit
 import llm_wire/message
 import llm_wire/telemetry
@@ -32,16 +32,18 @@ pub opaque type Wire {
     response_bytes: Int,
     encode: fn(String, Value, List(#(String, protocol.QuestionView))) ->
       Result(String, error.PrepareError),
-    decode: fn(String) -> Result(Decoded, error.Error),
+    decode: fn(String) -> Decoded,
   )
 }
 
+/// What a wire reads from a 200 reply. The usage stands beside the result, so
+/// a wire that refuses a reply still says what the reply cost.
 pub type Decoded {
-  Decoded(
-    model: String,
-    answers: List(#(String, protocol.Answer)),
-    usage: Option(message.Usage),
-  )
+  Decoded(reply: Result(Reply, error.Error), usage: Option(message.Usage))
+}
+
+pub type Reply {
+  Reply(model: String, answers: List(#(String, protocol.Answer)))
 }
 
 type Auth {
@@ -90,7 +92,7 @@ pub fn wire(
   endpoint: String,
   encode: fn(String, Value, List(#(String, protocol.QuestionView))) ->
     Result(String, error.PrepareError),
-  decode: fn(String) -> Result(Decoded, error.Error),
+  decode: fn(String) -> Decoded,
 ) -> Wire {
   Wire(
     provider:,
@@ -267,8 +269,6 @@ pub fn run(
     )
   observe.emit(context, telemetry.Started, telemetry.Accepted)
   let client = http_gun.with_timeout(client, config.timeout)
-  let client =
-    http_gun.with_body_limit(client, config.response_bytes, http_gun.Fail)
   let client = case prepared.http.scheme {
     http.Https -> client
     http.Http ->
@@ -281,56 +281,52 @@ pub fn run(
       )
   }
   let outcome = {
-    use buffered <- result.try(
-      http_gun.send(client, http_request(prepared))
-      |> result.map_error(fn(failure) {
-        failure_for(
-          prepared,
-          http_client.buffered_error(failure),
-          case http_error.evidence(failure) {
-            http_error.NotSent -> llm_wire.NotSent
-            http_error.MaybeSent -> llm_wire.MaybeSent
-          },
+    use body <- result.try(
+      http_client.exchange(
+        client,
+        http_request(prepared),
+        context,
+        config.response_bytes,
+      )
+      |> result.map_error(fn(broken) {
+        llm_wire.failure(
+          broken.error,
+          broken.delivery,
+          stream_types.nothing_observed,
+          prepared.wire.provider,
         )
       }),
     )
-    observe.emit(context, telemetry.RequestSent, telemetry.ResponseStarted)
-    let response = buffered.response
-    // Only a 200 body is read, so an error reply cannot fail on its body.
-    use Nil <- result.try(
-      http_client.check_status(response.status, response.headers)
-      |> result.map_error(failure_for(prepared, _, llm_wire.Completed)),
-    )
+    // The reply was read, so its tokens were spent, whatever it says.
+    let refused = fn(problem, usage) {
+      llm_wire.failure(
+        problem,
+        stream_types.ResponseCompleted,
+        stream_types.Observed(..stream_types.nothing_observed, usage:),
+        prepared.wire.provider,
+      )
+    }
     use body <- result.try(
-      bit_array.to_string(response.body)
-      |> result.replace_error(failure_for(
-        prepared,
+      bit_array.to_string(body)
+      |> result.replace_error(refused(
         error.Protocol("classification response is not UTF-8"),
-        llm_wire.Completed,
+        None,
       )),
     )
-    use decoded <- result.try(
-      decode_body(prepared.wire.decode, body)
-      |> result.map_error(failure_for(prepared, _, llm_wire.Completed)),
+    let decoded = decode_body(prepared.wire.decode, body)
+    use reply <- result.try(
+      decoded.reply |> result.map_error(refused(_, decoded.usage)),
     )
     use answer <- result.map(
-      question.decode(prepared.request.questions, decoded.answers)
+      question.decode(prepared.request.questions, reply.answers)
       |> result.map_error(fn(problem) {
-        // The reply was read and its tokens were spent.
-        llm_wire.Failure(
-          ..failure_for(
-            prepared,
-            error.Protocol(question.describe_error(problem)),
-            llm_wire.Completed,
-          ),
-          usage: decoded.usage,
-        )
+        refused(error.Protocol(question.describe_error(problem)), decoded.usage)
       }),
     )
     Outcome(
       answer,
       prepared.request.model,
-      decoded.model,
+      reply.model,
       decoded.usage,
       prepared.body,
       body,
@@ -343,14 +339,6 @@ pub fn run(
   })
   observe.emit(context, telemetry.Cleanup, telemetry.TransportClosed)
   outcome
-}
-
-fn failure_for(
-  prepared: Prepared(a),
-  error: error.Error,
-  sent: llm_wire.Sent,
-) -> llm_wire.Failure {
-  llm_wire.Failure(error, sent, False, prepared.wire.provider, None)
 }
 
 /// Retained evidence is reconstructed without credentials or I/O. Capture
@@ -388,25 +376,17 @@ pub fn receipt_codec(
       json_value.canonical(sent) == json_value.canonical(expected),
       "saved classifier questions differ from the deployed batch",
     ))
-    use decoded <- result.try(
-      decode_body(decode_response, response)
-      |> result.map_error(json_wire.ResponseFailed),
+    let decoded = decode_body(decode_response, response)
+    use reply <- result.try(
+      decoded.reply |> result.map_error(json_wire.ResponseFailed),
     )
     use answer <- result.map(
-      question.decode(questions, decoded.answers)
+      question.decode(questions, reply.answers)
       |> result.map_error(fn(problem) {
         json_wire.InvalidValue(question.describe_error(problem))
       }),
     )
-    Outcome(
-      answer,
-      model,
-      decoded.model,
-      decoded.usage,
-      request,
-      response,
-      state,
-    )
+    Outcome(answer, model, reply.model, decoded.usage, request, response, state)
   }
   codec.custom(
     encode: fn(receipt: Outcome(a)) {
@@ -522,34 +502,36 @@ fn headers(auth: Auth) -> List(#(String, String)) {
   }
 }
 
-fn decode_body(
-  decode: fn(String) -> Result(Decoded, error.Error),
-  body: String,
-) -> Result(Decoded, error.Error) {
-  use _ <- result.try(
-    json_wire.parse(body)
-    |> result.map_error(fn(problem) {
-      error.Protocol(json_wire.describe_error(problem))
-    }),
-  )
-  decode(body) |> result.try(admit_decoded)
+fn decode_body(decode: fn(String) -> Decoded, body: String) -> Decoded {
+  case json_wire.parse(body) {
+    Ok(_) -> admit_decoded(decode(body))
+    Error(problem) ->
+      Decoded(Error(error.Protocol(json_wire.describe_error(problem))), None)
+  }
 }
 
-fn admit_decoded(decoded: Decoded) -> Result(Decoded, error.Error) {
-  use Nil <- result.try(case decoded.usage {
-    None -> Ok(Nil)
+/// Counts below zero are no counts, so they are not passed on.
+fn admit_decoded(decoded: Decoded) -> Decoded {
+  let negative = case decoded.usage {
+    None -> False
     Some(usage) ->
-      case
-        usage.input_tokens >= 0
-        && usage.output_tokens >= 0
-        && usage.total_tokens >= 0
-      {
-        True -> Ok(Nil)
-        False -> Error(error.Protocol("negative classifier token usage"))
+      usage.input_tokens < 0
+      || usage.output_tokens < 0
+      || usage.total_tokens < 0
+  }
+  case negative, decoded.reply {
+    True, Ok(_) ->
+      Decoded(Error(error.Protocol("negative classifier token usage")), None)
+    True, Error(_) -> Decoded(..decoded, usage: None)
+    False, Ok(reply) ->
+      case string.trim(reply.model) {
+        "" ->
+          Decoded(
+            ..decoded,
+            reply: Error(error.Protocol("empty classifier response model")),
+          )
+        _ -> decoded
       }
-  })
-  case string.trim(decoded.model) == "" {
-    True -> Error(error.Protocol("empty classifier response model"))
-    False -> Ok(decoded)
+    False, Error(_) -> decoded
   }
 }
