@@ -158,7 +158,7 @@ fn step(turn: Turn, event: provider.Event) -> provider.Step(Turn) {
             Turn(..turn, calls: list.append(turn.calls, [call])),
             [],
           )
-        Error(problem) -> provider.reject(problem, [])
+        Error(detail) -> provider.reject(detail, [])
       }
     Some("done") -> provider.end(finished(turn), None, [])
     Some("oversized_done") ->
@@ -181,11 +181,7 @@ fn step(turn: Turn, event: provider.Event) -> provider.Step(Turn) {
       provider.end(provider.output_limited(turn.text, turn.calls), None, [])
     Some("refusal") -> provider.end(provider.refused(event.data), None, [])
     Some("failure") ->
-      provider.end(
-        provider.failed(error.Provider(Some("fixture"), event.data)),
-        None,
-        [],
-      )
+      provider.end(provider.failed(Some("fixture"), event.data), None, [])
     Some("extension") ->
       provider.continue(turn, [
         message.UnrecognizedEvent("scripted-fourth", event.data),
@@ -194,17 +190,17 @@ fn step(turn: Turn, event: provider.Event) -> provider.Step(Turn) {
   }
 }
 
-fn parse_call(raw: String) -> Result(message.ToolCall, error.Error) {
+fn parse_call(raw: String) -> Result(message.ToolCall, String) {
   case string.split(raw, "|") {
-    ["", _, _] -> Error(error.Protocol("Empty fixture call id"))
+    ["", _, _] -> Error("Empty fixture call id")
     [id, name, arguments_json] -> {
       use Nil <- result.try(
         tool.check_name(name)
-        |> result.replace_error(error.Protocol("Malformed fixture tool name")),
+        |> result.replace_error("Malformed fixture tool name"),
       )
       Ok(message.tool_call(id, name, arguments_json))
     }
-    _ -> Error(error.Protocol("Malformed fixture tool event"))
+    _ -> Error("Malformed fixture tool event")
   }
 }
 

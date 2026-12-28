@@ -512,16 +512,10 @@ fn decode_body(decode: fn(String) -> Decoded, body: String) -> Decoded {
 
 /// Counts below zero are no counts, so they are not passed on.
 fn admit_decoded(decoded: Decoded) -> Decoded {
-  let negative = case decoded.usage {
-    None -> False
-    Some(usage) ->
-      usage.input_tokens < 0
-      || usage.output_tokens < 0
-      || usage.total_tokens < 0
-      || option.unwrap(usage.thought_tokens, 0) < 0
-      || option.unwrap(usage.cache_read_tokens, 0) < 0
-      || option.unwrap(usage.cache_write_tokens, 0) < 0
-  }
+  let negative =
+    decoded.usage
+    |> option.map(stream_types.has_negative_count)
+    |> option.unwrap(False)
   case negative, decoded.reply {
     True, Ok(_) ->
       Decoded(Error(error.Protocol("negative classifier token usage")), None)

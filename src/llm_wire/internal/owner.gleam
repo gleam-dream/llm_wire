@@ -610,6 +610,7 @@ fn process_sse_events(
       // The facts come first: neither the step's result, the queue nor an
       // ending can lose them.
       let #(counts, output) = list.partition(progress, is_counts)
+      let counts = list.filter(counts, is_usable)
       let state = record_facts(state, counts, hosted_tool)
       case next, ingest_output(state, output) {
         adapter.Rejected(problem), Ok(after)
@@ -633,6 +634,16 @@ fn is_counts(progress: message.Progress) -> Bool {
   case progress {
     message.UsageUpdate(_) -> True
     _ -> False
+  }
+}
+
+/// Checks the counts of every adapter: an update with a negative one is
+/// ignored, and the update before it stands. The Anthropic and Google reducers
+/// also check the parts that they add together, because a sum can hide one.
+fn is_usable(counts: message.Progress) -> Bool {
+  case counts {
+    message.UsageUpdate(usage) -> !stream_types.has_negative_count(usage)
+    _ -> True
   }
 }
 

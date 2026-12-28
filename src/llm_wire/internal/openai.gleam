@@ -870,32 +870,13 @@ fn decode_usage() -> decode.Decoder(message.Usage) {
   ))
 }
 
-/// A negative count makes the report unusable, as on every built-in provider
-/// (ADR 0028).
-fn valid_usage(usage: message.Usage) -> Option(message.Usage) {
-  let counts = [
-    usage.input_tokens,
-    usage.output_tokens,
-    usage.total_tokens,
-    option.unwrap(usage.thought_tokens, 0),
-    option.unwrap(usage.cache_read_tokens, 0),
-  ]
-  case list.all(counts, fn(count) { count >= 0 }) {
-    True -> Some(usage)
-    False -> None
-  }
-}
-
 /// The usage a response object reports, as progress. Absent or malformed
-/// usage is none: it never fails the reply or hides the provider's error.
+/// usage is none: it never fails the reply or hides the provider's error. The
+/// owner drops a report with a negative count.
 fn response_usage(data: String) -> List(message.Progress) {
-  let usage =
-    json.parse(data, decode.at(["response", "usage"], decode_usage()))
-    |> option.from_result
-    |> option.then(valid_usage)
-  case usage {
-    Some(usage) -> [message.UsageUpdate(usage)]
-    None -> []
+  case json.parse(data, decode.at(["response", "usage"], decode_usage())) {
+    Ok(usage) -> [message.UsageUpdate(usage)]
+    Error(_) -> []
   }
 }
 

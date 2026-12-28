@@ -73,6 +73,19 @@ pub type ErrorReply {
 pub const nothing_observed =
   Observed(usage: None, hosted_tool: False, output_started: False)
 
+/// A provider that reports a count below zero has not reported a usage.
+pub fn has_negative_count(usage: Usage) -> Bool {
+  [
+    usage.input_tokens,
+    usage.output_tokens,
+    usage.total_tokens,
+    option.unwrap(usage.thought_tokens, 0),
+    option.unwrap(usage.cache_read_tokens, 0),
+    option.unwrap(usage.cache_write_tokens, 0),
+  ]
+  |> list.any(fn(count) { count < 0 })
+}
+
 /// Adds the counts in `progress`: each update replaces the last.
 pub fn with_counts(observed: Observed, progress: List(Progress)) -> Observed {
   let usage =

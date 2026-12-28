@@ -278,34 +278,39 @@ pub fn openai_reports_cached_tokens_as_reads_test() {
   |> should.equal([message.UsageUpdate(usage(2006, 300, None, None))])
 }
 
-pub fn openai_negative_cached_count_is_not_usage_test() {
-  openai_usage(",\"input_tokens_details\":{\"cached_tokens\":-1}")
-  |> should.equal([])
-}
-
-/// Any negative count makes the report unusable, as on every built-in
-/// provider.
+/// The owner of the call drops a report with a negative count, so a reducer
+/// that passes the provider's counts on needs no check of its own.
 pub fn openai_negative_counts_are_not_usage_test() {
-  let report = fn(input, output, total) {
-    let assert Ok(#(_, progress)) =
-      reading.step(
-        reading.openai(limits.default()),
-        named(
-          "response.completed",
-          "{\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"usage\":{\"input_tokens\":"
-            <> input
-            <> ",\"output_tokens\":"
-            <> output
-            <> ",\"total_tokens\":"
-            <> total
-            <> ",\"output_tokens_details\":{\"reasoning_tokens\":0}}}}",
-        ),
+  let reported = fn(input, output, total, cached, thoughts) {
+    let assert Ok(prepared) =
+      llm_wire.prepare(
+        openai_options.new("k") |> openai_options.config,
+        llm_wire.request("m", [message.User("q")]),
       )
-    progress
+    let events = [
+      "event: response.failed\ndata: {\"response\":{\"id\":\"resp_1\",\"status\":\"failed\",\"error\":{\"code\":\"server_error\",\"message\":\"m\"},\"usage\":{\"input_tokens\":"
+      <> input
+      <> ",\"output_tokens\":"
+      <> output
+      <> ",\"total_tokens\":"
+      <> total
+      <> ",\"input_tokens_details\":{\"cached_tokens\":"
+      <> cached
+      <> "},\"output_tokens_details\":{\"reasoning_tokens\":"
+      <> thoughts
+      <> "}}}}\n\n",
+    ]
+    let assert Error(failure) =
+      http_test_helpers.run_reply(prepared, testing.events(events))
+    failure.usage
   }
-  report("-1", "3", "2") |> should.equal([])
-  report("1", "-3", "-2") |> should.equal([])
-  report("1", "3", "-2") |> should.equal([])
+  reported("1", "3", "4", "0", "0")
+  |> should.equal(Some(message.Usage(1, 3, 4, Some(0), Some(0), None)))
+  reported("-1", "3", "2", "0", "0") |> should.equal(None)
+  reported("1", "-3", "-2", "0", "0") |> should.equal(None)
+  reported("1", "3", "-2", "0", "0") |> should.equal(None)
+  reported("1", "3", "4", "-1", "0") |> should.equal(None)
+  reported("1", "3", "4", "0", "-1") |> should.equal(None)
 }
 
 // --- Google --------------------------------------------------------------

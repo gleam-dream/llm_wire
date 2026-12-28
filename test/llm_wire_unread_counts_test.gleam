@@ -15,8 +15,6 @@ import llm_wire/message
 import llm_wire/provider
 import owner_provider_helper
 
-const boom = error.Provider(Some("boom"), "x")
-
 fn usage(output: Int) -> message.Usage {
   message.Usage(10, output, 10 + output, None, None, None)
 }
@@ -129,6 +127,22 @@ pub fn unread_counts_are_handed_over_once_test() {
   assert observed.usage == Some(usage(2))
 }
 
+/// A report with a negative count is ignored, and the one before it stands.
+pub fn a_negative_report_reaches_no_reader_test() {
+  let stream =
+    unread(
+      [
+        provider.continue(0, [counts(1)]),
+        provider.continue(0, [counts(-1)]),
+        provider.end(provider.text("a"), None, []),
+      ],
+      [],
+    )
+  assert read(stream) == counts(1)
+  let #(_, observed) = ending(stream)
+  assert observed.usage == Some(usage(1))
+}
+
 /// "a" takes 34 bytes, so not one byte is left when the counts arrive.
 pub fn a_queue_full_by_bytes_has_nothing_to_do_with_counts_test() {
   let stream =
@@ -182,7 +196,7 @@ pub fn a_rejection_whose_progress_did_not_fit_keeps_its_error_test() {
     unread(
       [
         provider.continue(0, [text("a")]),
-        provider.reject(boom, [text("b"), counts(5)]),
+        provider.reject("boom", [text("b"), counts(5)]),
       ],
       [#(limit.QueueCount, 1)],
     )
@@ -190,7 +204,10 @@ pub fn a_rejection_whose_progress_did_not_fit_keeps_its_error_test() {
   assert read(stream) == text("a")
   let #(outcome, observed) = ending(stream)
   assert outcome
-    == stream_types.StreamFailed(boom, stream_types.MayHaveReachedProvider)
+    == stream_types.StreamFailed(
+      error.Protocol("boom"),
+      stream_types.MayHaveReachedProvider,
+    )
   assert observed.usage == Some(usage(5))
 }
 
@@ -202,7 +219,7 @@ pub fn a_hosted_tool_is_known_after_every_ending_test() {
     provider.refused("no"),
     provider.output_limited("a", [call]),
     provider.unrecognized_stop("new", "a", []),
-    provider.failed(boom),
+    provider.failed(Some("boom"), "x"),
   ])
   let stream =
     unread(

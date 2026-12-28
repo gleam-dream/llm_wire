@@ -28,7 +28,12 @@
 //// appended to the endpoint. A reducer turns each server-sent `Event`
 //// (`event`, `data`) into `message.Progress` values, and
 //// ends with a `Terminal` built by `text`, `tool_calls`, `output_limited`,
-//// `refused`, `unrecognized_stop` or `failed`.
+//// `refused`, `unrecognized_stop`, `failed` or `filtered`.
+////
+//// An adapter reports only what the provider sent. `failed`, `filtered` and
+//// `reject` each make one kind of `error.Error`. The rest, such as a
+//// deadline, a cancellation or a limit, is what the runtime observes, so an
+//// adapter cannot report it.
 ////
 //// An adapter refuses from `encode` a control it cannot carry, such as a
 //// `thinking_level`, rather than dropping it:
@@ -46,7 +51,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import json/blueprint/codec
 import llm_wire
-import llm_wire/error.{type Error, type PrepareError}
+import llm_wire/error.{type FilterStage, type PrepareError}
 import llm_wire/internal/adapter
 import llm_wire/internal/config
 import llm_wire/internal/schema
@@ -174,12 +179,12 @@ pub fn continue(state: state, progress: List(Progress)) -> Step(state) {
 }
 
 /// The provider finished its reply. An error it reports as the end is
-/// `end(failed(error), usage, progress)`, and the call's `sent` is `Completed`,
-/// unless a hosted tool started or `progress` exceeds a limit.
+/// `end(failed(code, message), usage, progress)`, and the call's `sent` is
+/// `Completed`, unless a hosted tool started or `progress` exceeds a limit.
 ///
 /// `usage` is the final count. Pass `None` when the provider sent none with
 /// its ending: the call then reports the last `message.UsageUpdate` before it,
-/// or no usage when there was none.
+/// or no usage when there was none. A report with a negative count is ignored.
 pub fn end(
   terminal: Terminal,
   usage: Option(Usage),
@@ -191,11 +196,12 @@ pub fn end(
   })
 }
 
-/// The event is not acceptable, so the call fails before the provider
-/// finished: `sent` is `MaybeSent`. `progress` is what the event still
-/// showed, such as its counts.
-pub fn reject(error: Error, progress: List(Progress)) -> Step(state) {
-  adapter.reject(error, progress)
+/// The event breaks the provider's protocol, so the call fails with
+/// `error.Protocol(detail)` before the provider finished: `sent` is
+/// `MaybeSent`. `progress` is what the event still showed, such as its counts.
+/// An error that the provider reports is `end(failed(..), ..)` instead.
+pub fn reject(detail: String, progress: List(Progress)) -> Step(state) {
+  adapter.reject(error.Protocol(detail), progress)
 }
 
 pub fn encoded(path: String, body: String) -> Encoded {
@@ -243,7 +249,17 @@ pub fn unrecognized_stop(
   adapter.UnrecognizedStop(reason, partial_text, partial_calls)
 }
 
-/// The provider ended its response with an error.
-pub fn failed(error: Error) -> Terminal {
-  adapter.Failed(error)
+/// The provider ended its response with an error. The call fails with
+/// `error.Provider(code, message)`. `code` is the provider's own, unchanged,
+/// or `None` when it sent none.
+pub fn failed(code: Option(String), message: String) -> Terminal {
+  adapter.Failed(error.Provider(code, message))
+}
+
+/// The provider's safety system blocked the prompt or stopped the output. The
+/// call fails with `error.ContentFiltered(stage, reason)`, where `reason` is
+/// the provider's own value. A model that declines in its own words is
+/// `refused`.
+pub fn filtered(stage: FilterStage, reason: String) -> Terminal {
+  adapter.Failed(error.ContentFiltered(stage, reason))
 }

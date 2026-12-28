@@ -312,7 +312,7 @@ pub fn a_custom_wire_states_the_cost_of_a_refusal_test() -> Nil {
         message.Custom("own"),
         "https://own.example/classify",
         fn(_, _, _) { Ok("{}") },
-        fn(_) { classify.undecodable(error.Protocol("no answer"), usage) },
+        fn(_) { classify.undecodable("no answer", usage) },
       )
     classification_with(wire, whole(200, "{}"))
   }

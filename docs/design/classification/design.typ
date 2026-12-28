@@ -20,7 +20,7 @@
         #attribute(name: "Native decoder", type: "candidate admission to a", provenance: "derived")[ask names one question; combine creates a heterogeneous tuple answer. Source constructors panic on definition bugs; runtime check constructors return InvalidDefinition.]
       ]
       #entity(id: "classification-wire", title: "Classification wire", description: [A protocol fixed independently of live operation settings.], kind: "value-object", owner: "wire author", lifecycle: "immutable", domain: "classification")[
-        #attribute(name: "Projection", type: "provider, endpoint, pure encoder/decoder", provenance: "authored")[Encoder consumes model/state and typed question views; decoder returns decoded, with the resolved model and candidates, or undecodable, with an error. Both take the optional usage, so a wire that refuses a reply still says what it cost. The wire must not capture credentials.]
+        #attribute(name: "Projection", type: "provider, endpoint, pure encoder/decoder", provenance: "authored")[Encoder consumes model/state and typed question views; decoder returns decoded, with the resolved model and candidates, or undecodable, with a description that becomes a Protocol error. Both take the optional usage, so a wire that refuses a reply still says what it cost. The wire must not capture credentials.]
         #attribute(name: "Receipt bounds", type: "positive request and response bytes", provenance: "authored")[Each defaults to 1 MiB and governs stable retained evidence.]
       ]
       #entity(id: "classification-outcome", title: "Classification outcome", description: [A validated native answer plus its reproducible evidence.], kind: "value-object", owner: "classification runtime", lifecycle: "immutable", domain: "classification")[

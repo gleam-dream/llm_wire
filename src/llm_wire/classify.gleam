@@ -72,14 +72,12 @@ pub fn decoded(
   runtime.Decoded(Ok(runtime.Reply(model, answers)), usage)
 }
 
-/// A reply that a wire refuses. The provider charged for it all the same:
+/// A reply that a wire cannot read. The call fails with
+/// `error.Protocol(detail)`. The provider charged for the reply all the same:
 /// `usage` is what the reply reports, and reaches the caller in the failure.
 /// Pass `None` only when the reply does not say.
-pub fn undecodable(
-  problem: error.Error,
-  usage: Option(message.Usage),
-) -> Decoded {
-  runtime.Decoded(Error(problem), usage)
+pub fn undecodable(detail: String, usage: Option(message.Usage)) -> Decoded {
+  runtime.Decoded(Error(error.Protocol(detail)), usage)
 }
 
 /// Live settings contain no protocol. The key is a reveal closure and is

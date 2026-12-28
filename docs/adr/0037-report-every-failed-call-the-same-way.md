@@ -19,6 +19,7 @@ ADR 0035 and ADR 0036 made a failed generation call say what it cost, whether so
 - **The operation that reads a reply owns the limit on its size.** The body limit of an HTTP client governs only the replies that HTTP Gun collects, and LLM Wire cannot read it from the client. The client keeps the deadline, cancellation, trust and destinations.
 - **One limit has one error.** A successful reply over its limit is `LimitExceeded(ResponseBodyBytes, ..)` in every call type. HTTP Gun collects the reply of a classification or transcription, but the number comes from the setter of LLM Wire. HTTP Gun's other limits stay `Http`, because the application sets them on its client.
 - **The cost of a reply does not depend on what LLM Wire makes of it.** Usage is read before the answer and stands beside it, in a success and in a refusal. The author of a classification wire is asked for it on both paths, and says so when the reply does not tell.
+- **A wire that refuses a reply says why in words.** `classify.undecodable(detail, usage)` is always `Protocol(detail)`. The wire is given a reply that arrived, so it cannot have observed any other failure, for the reason in ADR 0035.
 - **One function builds the failure of every call type,** so no call type can leave a fact out.
 - **A used-up quota is not a passing limit, whatever the API calls it.** `advise` knows the codes of the Google API that transcription uses, for the reason in ADR 0029.
 

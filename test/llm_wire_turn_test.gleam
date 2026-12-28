@@ -313,7 +313,7 @@ fn step(state: State, event: provider.Event) -> provider.Step(State) {
           let calls = list.append(state.calls, [call])
           provider.continue(State(..state, calls:), [])
         }
-        _ -> provider.reject(error.Protocol("Malformed fixture tool event"), [])
+        _ -> provider.reject("Malformed fixture tool event", [])
       }
     Some("done") -> provider.end(terminal(state), None, [])
     _ -> provider.continue(state, [])

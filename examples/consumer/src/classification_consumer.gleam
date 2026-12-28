@@ -188,11 +188,7 @@ fn decode(raw: String) -> classify.Decoded {
   let yes = codec.list(codec.pair(codec.string(), codec.float()))
   let response = codec.pair(codec.string(), codec.pair(choices, yes))
   case codec.decode_json(response, raw) {
-    Error(_) ->
-      classify.undecodable(
-        error.Protocol("invalid other-provider response"),
-        None,
-      )
+    Error(_) -> classify.undecodable("invalid other-provider response", None)
     Ok(#(model, #(choices, yes))) -> {
       let choices =
         list.map(choices, fn(c) {

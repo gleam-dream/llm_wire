@@ -6,6 +6,8 @@ Proposed with the change that adds it; the pull request's merge accepts it.
 
 Providers disagree on what an input-token count means. OpenAI and Google count every input token and report the cached ones as a part of it; Anthropic counts only uncached input and reports cache reads and cache writes beside it. `Usage` passed each provider's count through and dropped the cache counts, so an Anthropic call with prompt caching reported far fewer input tokens than it processed, and no caller could see what caching saved.
 
+> Amended by [ADR 0035](0035-let-a-step-state-what-its-event-showed.md): a usage report with a negative count is ignored for a custom adapter too.
+
 ## Decision
 
 - `input_tokens` counts every input token the provider processed, cached ones included, on every built-in provider. The Anthropic adapter adds its cache reads and cache writes to the input it reports, and its `total_tokens` is input plus output. OpenAI and Google keep their own total: Google's `totalTokenCount` also counts tool-use prompt tokens, so there it can exceed input plus output.

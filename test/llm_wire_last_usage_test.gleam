@@ -62,6 +62,10 @@ fn usage(input: Int, output: Int) -> message.Usage {
 
 const boom = error.Provider(Some("boom"), "mid-stream")
 
+fn failed() -> provider.Terminal {
+  provider.failed(Some("boom"), "mid-stream")
+}
+
 fn scripted(
   progress: List(message.Progress),
   terminal: provider.Terminal,
@@ -115,20 +119,18 @@ fn ending_config(
 }
 
 pub fn usage_in_a_failed_terminal_reaches_the_failure_test() {
-  let failure = counted([], provider.failed(boom))
+  let failure = counted([], failed())
   assert failure.error == boom
   assert failure.usage == Some(usage(1000, 500))
 }
 
 pub fn usage_in_a_failed_terminal_replaces_an_earlier_update_test() {
-  let failure =
-    counted([message.UsageUpdate(usage(1000, 1))], provider.failed(boom))
+  let failure = counted([message.UsageUpdate(usage(1000, 1))], failed())
   assert failure.usage == Some(usage(1000, 500))
 }
 
 pub fn an_earlier_update_stands_when_the_failed_terminal_has_no_usage_test() {
-  let failure =
-    scripted([message.UsageUpdate(usage(1000, 1))], provider.failed(boom))
+  let failure = scripted([message.UsageUpdate(usage(1000, 1))], failed())
   assert failure.error == boom
   assert failure.usage == Some(usage(1000, 1))
 }
