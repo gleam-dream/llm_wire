@@ -172,6 +172,21 @@ pub fn documented_provider_codes_distinguish_transience_from_required_changes_te
     #(message.Google, "UNAUTHENTICATED", llm_wire.WillNotHelpUnchanged),
     #(message.Google, "PERMISSION_DENIED", llm_wire.WillNotHelpUnchanged),
     #(message.Google, "NOT_FOUND", llm_wire.WillNotHelpUnchanged),
+    #(message.Google, "rate_limit_exceeded", llm_wire.MayHelp),
+    #(message.Google, "too_many_requests", llm_wire.MayHelp),
+    #(message.Google, "api_error", llm_wire.MayHelp),
+    #(message.Google, "service_unavailable", llm_wire.MayHelp),
+    #(message.Google, "deadline_exceeded", llm_wire.MayHelp),
+    #(message.Google, "invalid_request", llm_wire.WillNotHelpUnchanged),
+    #(message.Google, "failed_precondition", llm_wire.WillNotHelpUnchanged),
+    #(message.Google, "out_of_range", llm_wire.WillNotHelpUnchanged),
+    #(message.Google, "parameter_unknown", llm_wire.WillNotHelpUnchanged),
+    #(message.Google, "authentication", llm_wire.WillNotHelpUnchanged),
+    #(message.Google, "payment_required", llm_wire.WillNotHelpUnchanged),
+    #(message.Google, "permission_denied", llm_wire.WillNotHelpUnchanged),
+    #(message.Google, "not_found", llm_wire.WillNotHelpUnchanged),
+    #(message.Google, "model_not_found", llm_wire.WillNotHelpUnchanged),
+    #(message.Google, "unimplemented", llm_wire.WillNotHelpUnchanged),
   ]
   list.each(cases, fn(row) {
     let #(provider, code, expected) = row

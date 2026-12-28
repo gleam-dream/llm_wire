@@ -924,6 +924,10 @@ pub fn advise(failure: Failure) -> RetryAdvice {
           RetryAdvice(MayHelp, delay(option.or(after, details.retry_delay)))
       }
     }
+    // The Interactions API, which transcription calls, has a code for it.
+    error.Status(_, Some("quota_exceeded"), ..)
+      if failure.provider == message.Google
+    -> RetryAdvice(WillNotHelpUnchanged, Backoff)
     error.Status(status, code, _, body, after) ->
       RetryAdvice(
         case option.map(code, assess_code(failure.provider, _)) {
@@ -1022,19 +1026,37 @@ fn assess_anthropic_code(code: String) -> RetryProspect {
   }
 }
 
-// Canonical status strings that GenerateContent sends in `error.status`:
+// Generation gets the upper-case strings that GenerateContent sends in
+// `error.status`:
 // https://docs.cloud.google.com/vertex-ai/generative-ai/docs/model-reference/api-errors
-// The snake_case `error.code` values at https://aistudio.google.com/docs/api-errors
-// belong to the Interactions API, which generation does not call.
+// Transcription gets the lower-case values that the Interactions API sends in
+// `error.code`: https://aistudio.google.com/docs/api-errors
 fn assess_google_code(code: String) -> RetryProspect {
   case code {
-    "RESOURCE_EXHAUSTED" | "INTERNAL" | "UNAVAILABLE" | "DEADLINE_EXCEEDED" ->
-      MayHelp
+    "RESOURCE_EXHAUSTED"
+    | "INTERNAL"
+    | "UNAVAILABLE"
+    | "DEADLINE_EXCEEDED"
+    | "rate_limit_exceeded"
+    | "too_many_requests"
+    | "api_error"
+    | "service_unavailable"
+    | "deadline_exceeded" -> MayHelp
     "INVALID_ARGUMENT"
     | "FAILED_PRECONDITION"
     | "UNAUTHENTICATED"
     | "PERMISSION_DENIED"
-    | "NOT_FOUND" -> WillNotHelpUnchanged
+    | "NOT_FOUND"
+    | "invalid_request"
+    | "failed_precondition"
+    | "out_of_range"
+    | "parameter_unknown"
+    | "authentication"
+    | "payment_required"
+    | "permission_denied"
+    | "not_found"
+    | "model_not_found"
+    | "unimplemented" -> WillNotHelpUnchanged
     _ -> Unknown
   }
 }
