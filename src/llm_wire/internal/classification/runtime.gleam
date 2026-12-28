@@ -518,6 +518,9 @@ fn admit_decoded(decoded: Decoded) -> Decoded {
       usage.input_tokens < 0
       || usage.output_tokens < 0
       || usage.total_tokens < 0
+      || option.unwrap(usage.thought_tokens, 0) < 0
+      || option.unwrap(usage.cache_read_tokens, 0) < 0
+      || option.unwrap(usage.cache_write_tokens, 0) < 0
   }
   case negative, decoded.reply {
     True, Ok(_) ->

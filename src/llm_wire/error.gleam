@@ -29,7 +29,9 @@
 //// diagnostics for people; branch on the variants, never on the text.
 
 import gleam/int
+import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/string
 import gleam/time/duration.{type Duration}
 import http_gun/error as http_error
 import json/blueprint/codec
@@ -271,8 +273,25 @@ pub type ResultProblem {
   NoPrecedingCalls
 }
 
-/// A one-line description for logs.
+/// A one-line description for logs. A provider can write anything in its own
+/// texts, so every line break and other control character in them is a space.
 pub fn describe(error: Error) -> String {
+  one_line(description(error))
+}
+
+fn one_line(text: String) -> String {
+  string.to_utf_codepoints(text)
+  |> list.map(fn(character) {
+    case string.utf_codepoint_to_int(character) {
+      code if code < 0x20 || code >= 0x7f && code < 0xa0 -> " "
+      0x2028 | 0x2029 -> " "
+      _ -> string.from_utf_codepoints([character])
+    }
+  })
+  |> string.concat
+}
+
+fn description(error: Error) -> String {
   case error {
     Http(failure) -> "HTTP failure: " <> http_error.describe(failure)
     // The provider's message stays out: an authentication message can quote

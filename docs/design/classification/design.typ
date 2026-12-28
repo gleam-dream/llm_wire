@@ -58,7 +58,7 @@
         [prepare], [pure wire encode and bounded JSON validation; default bearer key validation after pure admission], [positive live limits at most fixed receipt limits; endpoint/model/timeout valid],
         [custom headers], [replace bearer auth; unused bearer closure is not invoked], [header reveal occurs when building the HTTP request for execution],
         [run], [fresh call id/correlation; the reply is read whole under the response limit], [600 s default request timeout, always finite; HTTP client idle/connect/pool policies remain],
-        [response], [status, UTF-8 check, bounded JSON, wire decode, candidate admission], [an error status is reported as in generation: with its Retry-After, the provider's code and message, and the whole body or the part that arrived, up to 64 KiB],
+        [response], [status, UTF-8 check, bounded JSON, wire decode, candidate admission], [an error status follows the error reply rule that #ctx("generation") owns],
         [success], [Outcome includes native answer and original request/response/state], [no tool loop, SSE stream or generation first-progress/idle timers],
       ))
       #points(

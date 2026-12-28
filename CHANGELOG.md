@@ -14,7 +14,7 @@ Release notes begin with the first published version ([ADR 0016](docs/adr/0016-r
   - A frame with only an `id` line is no longer an event, as in the server-sent events standard.
 - **`error.Status` says how much of the body arrived.** Its `body` was a `String` and is now an `error.ErrorBody`: `WholeBody(text)` or `CutBody(arrived)`. The compiler finds every place that reads or builds the body. See the [migration note](docs/MIGRATION.md).
 - **An error reply that breaks off keeps its status and its wait.** When a deadline, a dropped connection or a size limit cut the body of an error reply, the error was `DeadlineExceeded`, `Http` or `LimitExceeded`. It is now `error.Status` with the `Retry-After` and the part of the body that arrived, in every call type ([ADR 0036](docs/adr/0036-report-an-error-reply-from-its-head.md)).
-  - **What it costs:** for a 429 whose body was cut, also before its first byte, `llm_wire.advise` answers `Unknown`, because the lost part may say that a quota is used up. It answered `MayHelp` after a deadline or a dropped connection. A caller who retries only on `MayHelp` stops retrying there. The wait is in the advice. A TypeSafe classification still answers `MayHelp`, because `advise` does not judge the codes of a custom provider.
+  - **What it costs:** for a 429 whose body was cut, also before its first byte, `llm_wire.advise` answers `Unknown`, because the lost part may say that a quota is used up. When the error had arrived whole and has a code that `advise` knows, that code decides. It answered `MayHelp` after a deadline or a dropped connection. A caller who retries only on `MayHelp` stops retrying there. The wait is in the advice. A TypeSafe classification still answers `MayHelp`, because `advise` does not judge the codes of a custom provider.
   - The error no longer says what cut the body. `error.kind` and `error.name` change with it, in logs and stored records too. `Failure.sent` is `MaybeSent`, as before.
 - **`UsageUpdate` is a running total, and a read gets the newest.** Code that adds the updates together must take the last one instead. An update no longer takes a place in the progress queue, so a full queue cannot fail a call because of it. A slow reader sees fewer updates, and one can come before text that arrived earlier.
 
@@ -30,6 +30,7 @@ Release notes begin with the first published version ([ADR 0016](docs/adr/0016-r
 ### Fixed
 
 - **A refused transcription or classification says what it cost.** `Failure.usage` was always `None` for a transcription. It was also `None` for a TypeSafe reply whose answers or model could not be read.
+- **`error.describe` and `llm_wire.describe_failure` always give one line.** A line break or another control character in a provider's own text is now a space. The text in the error itself is unchanged.
 - **`Failure.sent` is `MaybeSent` after every hosted tool that LLM Wire recognises.** It was `Completed` when the reply finished and was then refused, for example because its text did not decode.
 - **`Failure.partial_output` is `False` when no output had arrived.** It was `True` when OpenAI finished without text and the output did not decode.
 - **Malformed counts no longer fail a finished OpenAI reply.** `usage` is then the last readable report, or `None`.

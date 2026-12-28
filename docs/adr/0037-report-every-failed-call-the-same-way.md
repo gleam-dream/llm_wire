@@ -2,7 +2,10 @@
 
 <a id="adr-0037"></a>
 
-The owner of the project chose the three options below on 2026-12-28. The merge of the pull request that adds this record accepts the text.
+The owner of the project chose this on 2026-12-28. It replaces these parts of earlier decisions, and the rest of them stands:
+
+- ADR 0009: a transcription returned a String, and the caller's HTTP client limited the size of its reply.
+- ADR 0023 and ADR 0036: classification and transcription did not read the body of an error.
 
 ADR 0035 and ADR 0036 made a failed generation call say what it cost, whether something may have happened, and what the provider asked for. Classification and transcription still lost three of these facts:
 
@@ -12,19 +15,18 @@ ADR 0035 and ADR 0036 made a failed generation call say what it cost, whether so
 
 ## Decision
 
-- **One reader for error replies.** Generation, classification and transcription read an error body with the same code, up to 64 KiB, and one function builds the failure of every call type. `error.UnreadBody` is gone: a body is `WholeBody` or `CutBody`.
-- **LLM Wire reads the replies of classification and transcription itself.** Whoever reads the reply decides what is left when it breaks off.
-- **The size limit of a transcription reply is `transcribe.with_response_limit`,** 8 MiB by default, as classification has its own. The body limit of the HTTP client applies only to replies that HTTP Gun collects, and LLM Wire cannot read it from a client. The client keeps the deadline, cancellation, trust and destinations.
-- **A transcription returns `transcribe.Outcome(text, usage)`.** An application can then count the tokens of a call that succeeded as well as of one that failed.
-- **A classification wire answers with `classify.decoded` or `classify.undecodable`,** and both take the usage. An author who refuses a reply is asked what it cost. `None` says that the reply does not tell.
-- **`advise` knows the codes of Google's Interactions API,** which transcription calls ([list of codes](https://aistudio.google.com/docs/api-errors)). `quota_exceeded` will not help, with `Backoff`, for the reason in ADR 0029.
+- **Whoever reads a reply knows how much of it arrived.** LLM Wire therefore reads the replies of all three call types itself, error replies with one shared reader. "Not read" is no longer a state of an error body.
+- **The operation that reads a reply owns the limit on its size.** The body limit of an HTTP client governs only the replies that HTTP Gun collects, and LLM Wire cannot read it from the client. The client keeps the deadline, cancellation, trust and destinations.
+- **The cost of a reply does not depend on what LLM Wire makes of it.** Usage is read before the answer and stands beside it, in a success and in a refusal. The author of a classification wire is asked for it on both paths, and says so when the reply does not tell.
+- **One function builds the failure of every call type,** so no call type can leave a fact out.
+- **A used-up quota is not a passing limit, whatever the API calls it.** `advise` knows the codes of the Google API that transcription uses, for the reason in ADR 0029.
 
 ## Costs
 
 - A body limit on the HTTP client of a transcription stops having an effect, and the compiler does not show it. An application that set one moves the number to `with_response_limit`.
 - `error.Http` holds no response headers. HTTP Gun attaches them only in `send`. An error status has its `Retry-After`; other headers of a reply that broke off, such as a request id, are lost, as they were in generation.
-- An error body between 64 KiB and the old limit was read whole and is now cut, with `MaybeSent`.
-- The 429 of a transcription whose body was cut is now `Unknown`, as in ADR 0036.
+- A long error body that was read whole can now be cut, with `MaybeSent`.
+- The 429 of a transcription whose body was cut is now `Unknown`, unless a complete error with a known code had arrived, as in ADR 0036.
 - The body of an error can quote the request. It now reaches the caller in these two call types too. `llm_wire.describe_failure` leaves it out.
 
 ## Rejected
@@ -33,3 +35,9 @@ ADR 0035 and ADR 0036 made a failed generation call say what it cost, whether so
 - Let HTTP Gun keep the bytes in its failure: every HTTP Gun failure could then hold response text, which ends up in logs, and transcription stays the one call type with its limit elsewhere.
 - Return a `String` from a transcription and usage only from its failures: adding it later breaks the same callers.
 - Repair only the TypeSafe wire: the next custom wire can forget the cost, and nothing shows it.
+
+## Evidence
+
+- `test/llm_wire_buffered_failure_test.gleam` plays replies that are whole, cut, too long, cancelled or refused through both call types, and checks the code, the part that arrived, `sent`, the usage and the advice. Its first cases failed before this change.
+- `test/transcription_test.gleam` shows that the client's body limit has no effect and that a success reports its usage. The external consumer uses both APIs from outside.
+- Google's codes and usage fields follow its [documentation](https://aistudio.google.com/docs/api-errors), read on 2026-12-28. No live error or transcription was recorded.

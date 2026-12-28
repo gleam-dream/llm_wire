@@ -100,7 +100,7 @@ The `body` of `error.Status` is no longer a `String`. It says how much there is:
 | `error.WholeBody(text)`  | the whole body arrived                    |
 | `error.CutBody(arrived)` | the body broke off; `arrived` can be `""` |
 
-Classification and transcription read the body too, up to 64 KiB. It was always `""` there, and `code` and `message` were always `None`. The body can quote your request, so do not log it by default.
+Classification and transcription read the body too, up to 64 KiB. It was always `""` there, and `code` and `message` were always `None`. The body can quote your request, so do not log it by default: `llm_wire.describe_failure` names the status and the code without it.
 
 `Failure.sent` is `MaybeSent` when the body broke off, as before, also for a 401 or a 429. It says that the reply did not arrive whole. That the provider refused the call is in the status.
 
@@ -110,11 +110,11 @@ Classification and transcription read the body too, up to 64 KiB. It was always 
 
 ```gleam
 // Before
-error.Status(status:, body:, ..) -> log(status, body)
+error.Status(status:, body:, ..) -> refused(status, body)
 
 // After
 error.Status(status:, body: error.WholeBody(text), ..)
-| error.Status(status:, body: error.CutBody(text), ..) -> log(status, text)
+| error.Status(status:, body: error.CutBody(text), ..) -> refused(status, text)
 ```
 
 A test that builds the error writes `error.Status(429, None, None, error.WholeBody("slow"), None)`.

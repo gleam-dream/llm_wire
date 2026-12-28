@@ -248,7 +248,7 @@ pub type RetryAdvice {
 /// without counting an attempt, up to a cap of its own, and back off
 /// otherwise.
 pub type RetryDelay {
-  /// The provider's own `Retry-After`, read from the response headers, or
+  /// The provider's own `Retry-After`, sent with an error status, or
   /// for a Google quota overrun the `RetryInfo` delay in its error body. A
   /// scheduler may map it to a snooze: the provider chose the time, so no
   /// attempt is spent. (Not a scheduler's "retry after": that spends one.) LLM
@@ -256,8 +256,8 @@ pub type RetryDelay {
   /// the number of snoozes, since a provider can name a delay for a quota
   /// that waiting never clears. A date in the past is a zero delay.
   ProviderDelay(Duration)
-  /// The provider named no delay: choose a backoff. Also the delay of a
-  /// failure that carried no response headers, such as a timeout.
+  /// The provider named no delay: choose a backoff. Also the delay of every
+  /// failure other than an error status, such as a timeout.
   Backoff
 }
 

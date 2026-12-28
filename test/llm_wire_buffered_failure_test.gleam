@@ -20,14 +20,18 @@ import llm_wire
 import llm_wire/classify
 import llm_wire/classify/question
 import llm_wire/error
-import llm_wire/internal/classification/runtime
 import llm_wire/limit
 import llm_wire/message
 import llm_wire/telemetry
+import llm_wire/testing
 import llm_wire/transcribe
 import sinal
 
-fn reply(status, chunks, ending) -> http_testing.Reply {
+fn reply(
+  status: Int,
+  chunks: List(String),
+  ending: http_testing.Ending,
+) -> http_testing.Reply {
   http_testing.Respond(
     response.new(status)
       |> response.set_header("retry-after", "9")
@@ -36,20 +40,24 @@ fn reply(status, chunks, ending) -> http_testing.Reply {
   )
 }
 
-fn whole(status, body) -> http_testing.Reply {
+fn whole(status: Int, body: String) -> http_testing.Reply {
   reply(status, [body], http_testing.Finished([]))
 }
 
-fn cut(status, chunks, reason) -> http_testing.Reply {
+fn cut(
+  status: Int,
+  chunks: List(String),
+  reason: http_error.Reason,
+) -> http_testing.Reply {
   let failure = http_error.new(reason, http_error.MaybeSent)
   reply(status, chunks, http_testing.Aborted(failure))
 }
 
-fn dropped(status, chunks) -> http_testing.Reply {
+fn dropped(status: Int, chunks: List(String)) -> http_testing.Reply {
   cut(status, chunks, http_error.RequestFailed(http_error.PeerClosed))
 }
 
-fn play(exchange) -> http_gun.Client {
+fn play(exchange: http_testing.Exchange) -> http_gun.Client {
   let assert Ok(client) =
     http_testing.playback(
       http_testing.script([exchange]),
@@ -58,11 +66,14 @@ fn play(exchange) -> http_gun.Client {
   client
 }
 
-fn classification(reply) -> llm_wire.Failure {
+fn classification(reply: http_testing.Reply) -> llm_wire.Failure {
   classification_with(classify.typesafe(), reply)
 }
 
-fn classification_with(wire, reply) -> llm_wire.Failure {
+fn classification_with(
+  wire: classify.Wire,
+  reply: http_testing.Reply,
+) -> llm_wire.Failure {
   let assert Ok(prepared) =
     classify.prepare(
       wire,
@@ -73,14 +84,19 @@ fn classification_with(wire, reply) -> llm_wire.Failure {
         question.ask("yes", question.noul(value.String("Is it?"), None)),
       ),
     )
-  let client =
-    play(http_testing.exchange(runtime.http_request(prepared), reply))
+  let request =
+    testing.classification_exchange(
+      prepared,
+      testing.classification_response(""),
+    )
+    |> http_testing.request
+  let client = play(http_testing.exchange(request, reply))
   let assert Error(failure) = classify.run(client, prepared)
   http_gun.stop(client)
   failure
 }
 
-fn transcription(reply) -> llm_wire.Failure {
+fn transcription(reply: http_testing.Reply) -> llm_wire.Failure {
   let assert Ok(audio) = transcribe.audio(<<"a">>, "audio/wav", 10)
   let assert Ok(prepared) =
     transcribe.prepare(transcribe.google("k"), transcribe.settings("m"), audio)
@@ -105,7 +121,7 @@ const quota =
 
 // --- the provider's error ----------------------------------------------------
 
-pub fn a_whole_error_reply_carries_the_providers_code_test() {
+pub fn a_whole_error_reply_carries_the_providers_code_test() -> Nil {
   list.each([classification, transcription], fn(call) {
     let failure = call(whole(429, quota))
     assert failure.error
@@ -120,7 +136,7 @@ pub fn a_whole_error_reply_carries_the_providers_code_test() {
   })
 }
 
-pub fn a_cut_error_reply_carries_the_part_that_arrived_test() {
+pub fn a_cut_error_reply_carries_the_part_that_arrived_test() -> Nil {
   let arrived = ["{\"err", "or\": {"]
   let replies = [
     dropped(429, arrived),
@@ -143,7 +159,7 @@ pub fn a_cut_error_reply_carries_the_part_that_arrived_test() {
 }
 
 /// A caller who cancelled knows why the call ended.
-pub fn a_cancelled_call_stays_cancelled_test() {
+pub fn a_cancelled_call_stays_cancelled_test() -> Nil {
   list.each([classification, transcription], fn(call) {
     let failure = call(cut(429, ["{"], http_error.Cancelled))
     assert failure.error == error.Cancelled
@@ -151,7 +167,7 @@ pub fn a_cancelled_call_stays_cancelled_test() {
   })
 }
 
-pub fn a_successful_reply_that_breaks_off_keeps_its_own_error_test() {
+pub fn a_successful_reply_that_breaks_off_keeps_its_own_error_test() -> Nil {
   list.each([classification, transcription], fn(call) {
     let failure = call(cut(200, ["{"], http_error.DeadlineExceeded))
     assert failure.error == error.DeadlineExceeded(error.WholeCall)
@@ -159,7 +175,7 @@ pub fn a_successful_reply_that_breaks_off_keeps_its_own_error_test() {
   })
 }
 
-pub fn an_error_reply_over_the_limit_carries_the_part_within_it_test() {
+pub fn an_error_reply_over_the_limit_carries_the_part_within_it_test() -> Nil {
   let most = limit.default(limit.ErrorBodyBytes)
   list.each([classification, transcription], fn(call) {
     let failure = call(whole(503, string.repeat("x", most + 1)))
@@ -171,7 +187,7 @@ pub fn an_error_reply_over_the_limit_carries_the_part_within_it_test() {
 }
 
 /// An observer sees that the reply had started, also when its body broke off.
-pub fn a_reply_that_breaks_off_is_observed_as_started_test() {
+pub fn a_reply_that_breaks_off_is_observed_as_started_test() -> Nil {
   let seen = process.new_subject()
   let caller = process.self()
   let observer =
@@ -196,13 +212,24 @@ pub fn a_reply_that_breaks_off_is_observed_as_started_test() {
     )
   })
   let _ = sinal.detach(observer)
+  Nil
+}
+
+/// The provider writes the code, so it must not start a new line in a log.
+pub fn a_code_with_a_line_break_is_described_on_one_line_test() -> Nil {
+  let body = "{\"error\":{\"code\":\"busy\\r\\nadmin\\u2028ok\"}}"
+  let failure = classification(whole(503, body))
+  let assert error.Status(code: Some("busy\r\nadmin\u{2028}ok"), ..) =
+    failure.error
+  assert llm_wire.describe_failure(failure)
+    == "Provider answered with HTTP status 503 busy  admin ok (typesafe, completed)"
 }
 
 // --- what to do next ---------------------------------------------------------
 
 /// Google documents these codes for the Interactions API:
 /// https://aistudio.google.com/docs/api-errors
-pub fn a_used_up_transcription_quota_is_not_a_passing_limit_test() {
+pub fn a_used_up_transcription_quota_is_not_a_passing_limit_test() -> Nil {
   let advice = fn(status, code) {
     let body = "{\"error\":{\"code\":\"" <> code <> "\",\"message\":\"m\"}}"
     llm_wire.advise(transcription(whole(status, body)))
@@ -218,7 +245,7 @@ pub fn a_used_up_transcription_quota_is_not_a_passing_limit_test() {
     == llm_wire.RetryAdvice(llm_wire.MayHelp, wait)
 }
 
-pub fn a_cut_transcription_429_may_hide_a_used_up_quota_test() {
+pub fn a_cut_transcription_429_may_hide_a_used_up_quota_test() -> Nil {
   let wait = llm_wire.ProviderDelay(duration.seconds(9))
   assert llm_wire.advise(transcription(dropped(429, ["{\"error\""])))
     == llm_wire.RetryAdvice(llm_wire.Unknown, wait)
@@ -229,7 +256,7 @@ pub fn a_cut_transcription_429_may_hide_a_used_up_quota_test() {
 
 // --- what it cost ------------------------------------------------------------
 
-pub fn a_refused_transcription_reply_says_what_it_cost_test() {
+pub fn a_refused_transcription_reply_says_what_it_cost_test() -> Nil {
   let usage =
     ",\"usage\":{\"total_input_tokens\":7,\"total_output_tokens\":23,\"total_thought_tokens\":49,\"total_cached_tokens\":3,\"total_tokens\":79}}"
   list.each(
@@ -255,7 +282,7 @@ pub fn a_refused_transcription_reply_says_what_it_cost_test() {
   )
 }
 
-pub fn a_refused_classification_reply_says_what_it_cost_test() {
+pub fn a_refused_classification_reply_says_what_it_cost_test() -> Nil {
   let usage = ",\"usage\":{\"input_tokens\":12,\"output_tokens\":8}}"
   list.each(
     [
@@ -274,7 +301,7 @@ pub fn a_refused_classification_reply_says_what_it_cost_test() {
 
 /// A wire of the application states the cost of a reply it refuses. Counts
 /// below zero are no counts.
-pub fn a_custom_wire_states_the_cost_of_a_refusal_test() {
+pub fn a_custom_wire_states_the_cost_of_a_refusal_test() -> Nil {
   let refuse = fn(usage) {
     let wire =
       classify.wire(
@@ -290,7 +317,17 @@ pub fn a_custom_wire_states_the_cost_of_a_refusal_test() {
   assert failure.error == error.Protocol("no answer")
   assert failure.usage == counted
   assert failure.sent == llm_wire.Completed
-  let negative = refuse(Some(message.Usage(-1, 8, 7, None, None, None)))
-  assert negative.error == error.Protocol("no answer")
-  assert negative.usage == None
+  list.each(
+    [
+      message.Usage(-1, 8, 7, None, None, None),
+      message.Usage(12, 8, 20, Some(-1), None, None),
+      message.Usage(12, 8, 20, None, Some(-1), None),
+      message.Usage(12, 8, 20, None, None, Some(-1)),
+    ],
+    fn(usage) {
+      let negative = refuse(Some(usage))
+      assert negative.error == error.Protocol("no answer")
+      assert negative.usage == None
+    },
+  )
 }

@@ -16,5 +16,5 @@
 ## Evidence and limits
 
 - `test/llm_wire_status_error_test.gleam` serves error bodies shaped as each provider documents them. Before the change, OpenAI's `insufficient_quota` 429 failed as `Status(429, "{\"error\":{...\"code\":\"insufficient_quota\"}}", None)` and `advise` answered `MayHelp`.
-- Classification and transcription keep no error body, as before, so their `Status` carries neither field. [ADR 0037](0037-report-every-failed-call-the-same-way.md) changed this on 2026-12-28.
+- Classification and transcription keep no error body, as before, so their `Status` carries neither field.
 - The body shapes follow the providers' error documentation as read on 2026-11-25 and the shapes this repository's testing kit already sends; no live error was recorded.
