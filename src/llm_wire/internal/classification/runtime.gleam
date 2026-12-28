@@ -15,7 +15,6 @@ import llm_wire
 import llm_wire/classify/protocol
 import llm_wire/classify/question
 import llm_wire/error
-import llm_wire/internal/classification/batch
 import llm_wire/internal/classification/wire as json_wire
 import llm_wire/internal/endpoint
 import llm_wire/internal/http_client
@@ -475,15 +474,6 @@ pub fn receipt_codec(
       })
     },
     schema: None,
-    placeholder: Outcome(
-      batch.placeholder(questions),
-      "",
-      "",
-      None,
-      "",
-      "",
-      value.Null,
-    ),
   )
 }
 

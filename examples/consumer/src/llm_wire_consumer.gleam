@@ -73,11 +73,12 @@ pub type Weather {
 }
 
 pub fn weather_codec() -> codec.Codec(Weather) {
+  use <- codec.record
   use city <- codec.field("city", codec.string(), get: fn(w: Weather) { w.city })
   use celsius <- codec.field("celsius", codec.int(), get: fn(w: Weather) {
     w.celsius
   })
-  codec.success(Weather(city:, celsius:))
+  codec.build(fn(row) { Weather(city: city(row), celsius: celsius(row)) })
 }
 
 pub fn forecast_request(city: String) -> llm_wire.Request(Weather) {
@@ -115,8 +116,9 @@ pub fn forecast(
 // --- a tool round trip -------------------------------------------------------
 
 fn city_codec() -> codec.Codec(String) {
+  use <- codec.record
   use city <- codec.field("city", codec.string(), get: fn(city) { city })
-  codec.success(city)
+  codec.build(city)
 }
 
 pub fn temperature_tool() -> tool.Tool {

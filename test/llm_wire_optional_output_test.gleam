@@ -46,14 +46,16 @@ pub type Doc {
 }
 
 fn line() -> codec.Codec(Line) {
+  use <- codec.record
   use sku <- codec.field("sku", codec.string(), get: fn(l: Line) { l.sku })
   use note <- codec.optional_field("note", codec.string(), get: fn(l: Line) {
     l.note
   })
-  codec.success(Line(sku:, note:))
+  codec.build(fn(row) { Line(sku: sku(row), note: note(row)) })
 }
 
 fn contact() -> codec.Codec(Contact) {
+  use <- codec.record
   use email <- codec.optional_field(
     "email",
     codec.string(),
@@ -64,12 +66,13 @@ fn contact() -> codec.Codec(Contact) {
     codec.nullable(codec.string()),
     get: fn(c: Contact) { c.phone },
   )
-  codec.success(Contact(email:, phone:))
+  codec.build(fn(row) { Contact(email: email(row), phone: phone(row)) })
 }
 
 fn page() -> codec.Codec(Option(Int)) {
+  use <- codec.record
   use page <- codec.optional_field("page", codec.int(), get: fn(p) { p })
-  codec.success(page)
+  codec.build(page)
 }
 
 fn source() -> codec.Codec(Source) {
@@ -86,6 +89,7 @@ fn source() -> codec.Codec(Source) {
 }
 
 fn doc() -> codec.Codec(Doc) {
+  use <- codec.record
   use title <- codec.optional_field("title", codec.string(), get: fn(d: Doc) {
     d.title
   })
@@ -94,7 +98,14 @@ fn doc() -> codec.Codec(Doc) {
   })
   use contact <- codec.field("contact", contact(), get: fn(d: Doc) { d.contact })
   use source <- codec.field("source", source(), get: fn(d: Doc) { d.source })
-  codec.success(Doc(title:, lines:, contact:, source:))
+  codec.build(fn(row) {
+    Doc(
+      title: title(row),
+      lines: lines(row),
+      contact: contact(row),
+      source: source(row),
+    )
+  })
 }
 
 fn wires() -> List(#(message.Provider, llm_wire.Config)) {
@@ -293,8 +304,9 @@ pub fn text_that_is_not_json_stays_as_sent_test() {
 
 pub fn an_optional_any_property_keeps_its_null_test() {
   let output = {
+    use <- codec.record
     use extra <- codec.optional_field("extra", codec.value(), get: fn(e) { e })
-    codec.success(extra)
+    codec.build(extra)
   }
   let assert Ok(prepared) =
     llm_wire.prepare(

@@ -16,6 +16,7 @@ import llm_wire/tool
 
 fn lookup() -> tool.Tool {
   tool.new("lookup", "Look up a customer", {
+    use <- codec.record
     use id <- codec.field(
       "id",
       codec.string(),
@@ -26,7 +27,7 @@ fn lookup() -> tool.Tool {
       codec.string(),
       get: fn(a: #(String, Option(String))) { a.1 },
     )
-    codec.success(#(id, region))
+    codec.build(fn(row) { #(id(row), region(row)) })
   })
 }
 

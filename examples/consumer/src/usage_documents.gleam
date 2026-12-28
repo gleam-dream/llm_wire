@@ -24,17 +24,19 @@ pub type Note {
 }
 
 fn note_codec() -> codec.Codec(Note) {
+  use <- codec.record
   use text <- codec.field("text", codec.string(), get: fn(n: Note) { n.text })
   use page <- codec.optional_field("page", codec.int(), get: fn(n: Note) {
     n.page
   })
-  codec.success(Note(text:, page:))
+  codec.build(fn(row) { Note(text: text(row), page: page(row)) })
 }
 
 /// `due_date` and each note's `page` are optional. OpenAI and Anthropic are
 /// sent them as required and nullable; a `null` in the answer reads as
 /// absent.
 pub fn invoice_codec() -> codec.Codec(Invoice) {
+  use <- codec.record
   use number <- codec.field("number", codec.string(), get: fn(i: Invoice) {
     i.number
   })
@@ -48,7 +50,9 @@ pub fn invoice_codec() -> codec.Codec(Invoice) {
     codec.list(note_codec()),
     get: fn(i: Invoice) { i.notes },
   )
-  codec.success(Invoice(number:, due_date:, notes:))
+  codec.build(fn(row) {
+    Invoice(number: number(row), due_date: due_date(row), notes: notes(row))
+  })
 }
 
 pub fn main() -> Nil {

@@ -65,9 +65,8 @@ pub fn noul(
       Some(#(yes, no))
     }
   })
-  Ok(internal.question(
-    protocol.YesProbability(instructions, criteria),
-    fn(raw) {
+  Ok(
+    internal.question(protocol.YesProbability(instructions, criteria), fn(raw) {
       case raw {
         protocol.Yes(yes) -> checked_number(yes, 0.0, 1.0) |> result.map(Noul)
         _ ->
@@ -75,9 +74,8 @@ pub fn noul(
             "classifier answer kind differs from its question",
           ))
       }
-    },
-    Noul(0.0),
-  ))
+    }),
+  )
 }
 
 /// Labels map to application-native values. The original labels and complete
@@ -108,13 +106,8 @@ pub fn choice(
     value.object(criteria)
     |> result.map_error(fn(_) { wire.InvalidValue("duplicate Choice label") }),
   )
-  use first <- result.try(
-    list.first(alternatives)
-    |> result.replace_error(wire.InvalidValue("a Choice requires 2–255 options")),
-  )
-  Ok(internal.question(
-    protocol.Choice(instructions, criteria),
-    fn(raw) {
+  Ok(
+    internal.question(protocol.Choice(instructions, criteria), fn(raw) {
       use #(selected, probabilities, confidence) <- result.try(case raw {
         protocol.Selected(selected, probabilities, confidence) ->
           Ok(#(selected, probabilities, confidence))
@@ -146,9 +139,8 @@ pub fn choice(
       ))
       use confidence <- result.map(check_confidence(confidence))
       Choice(chosen.value, selected, typed, confidence)
-    },
-    Choice(first.value, first.label, [], None),
-  ))
+    }),
+  )
 }
 
 /// The position belongs to the authored rubric, from 0 through levels - 1.
@@ -163,9 +155,8 @@ pub fn score(
   ))
   use levels <- result.try(list.try_map(levels, wire.content))
   let indices = list.index_map(levels, fn(_, index) { index })
-  Ok(internal.question(
-    protocol.Score(instructions, levels),
-    fn(raw) {
+  Ok(
+    internal.question(protocol.Score(instructions, levels), fn(raw) {
       use #(position, probabilities, returned_levels, confidence) <- result.try(
         case raw {
           protocol.Rated(position, probabilities, levels, confidence) ->
@@ -201,9 +192,8 @@ pub fn score(
       ))
       use confidence <- result.map(check_confidence(confidence))
       Score(position, indexed, confidence, levels)
-    },
-    Score(0.0, [], None, levels),
-  ))
+    }),
+  )
 }
 
 pub fn ask(id: String, question: Question(a)) -> Result(Batch(a), wire.Error) {
@@ -212,15 +202,11 @@ pub fn ask(id: String, question: Question(a)) -> Result(Batch(a), wire.Error) {
     "empty classifier question ID",
   ))
   let decode = internal.question_decode(question)
-  internal.batch(
-    [#(id, internal.question_definition(question))],
-    fn(fields) {
-      list.key_find(fields, id)
-      |> result.replace_error(wire.MissingField(id))
-      |> result.try(decode)
-    },
-    internal.question_placeholder(question),
-  )
+  internal.batch([#(id, internal.question_definition(question))], fn(fields) {
+    list.key_find(fields, id)
+    |> result.replace_error(wire.MissingField(id))
+    |> result.try(decode)
+  })
 }
 
 /// Independent questions share one state and HTTP request, with native answers.
@@ -241,15 +227,11 @@ pub fn combine(
   let decode_left = internal.decode(left)
   let decode_right = internal.decode(right)
   Ok(
-    internal.batch(
-      entries,
-      fn(fields) {
-        use left <- result.try(decode_left(fields))
-        use right <- result.map(decode_right(fields))
-        #(left, right)
-      },
-      #(internal.placeholder(left), internal.placeholder(right)),
-    ),
+    internal.batch(entries, fn(fields) {
+      use left <- result.try(decode_left(fields))
+      use right <- result.map(decode_right(fields))
+      #(left, right)
+    }),
   )
 }
 

@@ -1,6 +1,6 @@
-# Changes after LLM Wire 0.7.0
+# Migrating from LLM Wire 0.8 to 0.9
 
-These changes are on `main` and not released yet.
+LLM Wire 0.9 is not released yet. This section describes what `main` changes.
 
 | Change                                                                                                   | Who must act                                                                                          |
 | -------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
@@ -8,8 +8,6 @@ These changes are on `main` and not released yet.
 | [`provider.Event` has no `id` and `retry`](#providerevent-has-no-id-and-retry)                           | Custom adapters that read them                                                                        |
 | [An error reply that breaks off is a `Status`](#an-error-reply-that-breaks-off-is-a-status)              | Code that reads `error.Status.body`, retries only on `MayHelp`, or reads `error.kind` or `error.name` |
 | [A usage update is a running total](#a-usage-update-is-a-running-total)                                  | Code that adds `UsageUpdate` values together                                                          |
-| [A transcription deadline is `DeadlineExceeded`](#a-transcription-deadline-is-deadlineexceeded)          | Code that handles a transcription failure                                                             |
-| [Tool arguments are the same JSON value](#tool-arguments-are-the-same-json-value)                        | Code that reads, compares or hashes the text of `arguments_json`                                      |
 
 ## A custom adapter's step says what one event showed
 
@@ -143,6 +141,10 @@ case advice.prospect {
 
 **What to do.** Take the last update; never add them together. The outcome carries the last one.
 
+# Migrating from LLM Wire 0.7 to 0.8
+
+LLM Wire 0.8.0 requires `json_blueprint >= 5.0.0 and < 6.0.0`. No signature of LLM Wire changes.
+
 ## A transcription deadline is `DeadlineExceeded`
 
 **What changed.** When the deadline of a transcription passes, `Failure.error` is `error.DeadlineExceeded(error.WholeCall)`. When the call is cancelled, it is `error.Cancelled`. Both were `error.Http(_)`.
@@ -170,9 +172,11 @@ Names and kinds change too, in logs, stored records and code that reads them:
 | `error.name` of a cancellation    | `http.cancelled`         | `cancelled`                    |
 | `error.kind` of a cancellation    | `Transport`              | `Ended`                        |
 
+**What is lost.** When the deadline passes while the response body is being read, the error no longer holds the response's status and headers. `llm_wire.advise` then cannot see a `Retry-After`: after a 429 with `Retry-After: 9` it gave `ProviderDelay` of 9 seconds, and now gives `Backoff`. In every other case the advice is the same. `Failure.sent` does not change.
+
 ## Tool arguments are the same JSON value
 
-**What changed.** A tool receives the same JSON value that the model wrote, on every provider. The text of that value is not promised. Gemini's numbers passed through a float before; they are now exact, however long. An argument that Gemini sends as `20.0` can come back as `20` in `ToolCall.arguments_json`, and `-0` as `0`.
+**What changed.** A tool receives the same JSON value that the model wrote, on every provider. The text of that value is not promised. Gemini's numbers passed through a float before; they are now exact, however long. An argument that Gemini sends as `20.0` can come back as `20` in `ToolCall.arguments_json`, and `-0` as `0`. An integer of more than 50 digits arrived as integer text and now arrives with an exponent, such as `1.2345e69`.
 
 **What to do.** Nothing, if you read arguments with `tool.decode_arguments` or a Blueprint codec. If you compare the text of `arguments_json`, or store a hash of it, compare the value instead. If you parse the text yourself, accept a whole number in both forms:
 
@@ -183,6 +187,10 @@ decode.at(["amount"], decode.float)
 // After
 decode.at(["amount"], decode.one_of(decode.float, [decode.map(decode.int, int.to_float)]))
 ```
+
+`decode.int` does not read an integer of more than 50 digits any more, and a float does not hold it exactly. Read such a number with Blueprint's `codec.number()`.
+
+**Going back to 0.7.0.** 0.7.0 refuses to replay a stored Gemini turn when it would write one of its numbers differently. That includes ordinary small numbers: this version writes `0.00001`, and 0.7.0 writes `1.0e-5`. `0.00015`, `1e-7` and `1e60` are refused too.
 
 ## Usage in every result
 

@@ -575,13 +575,14 @@ pub fn google_arguments_keep_every_number_test() -> Nil {
   assert value.parse(part, value.default_limits())
     == value.parse(signed_part(arguments), value.default_limits())
     as written
-  let assert Ok(_) =
+  let assert Ok(next) =
     llm_wire.request("gemini-3.8-flash", [
       message.User("double it"),
       message.Assistant(turn),
       message.ToolResult("call_1", "14"),
     ])
     |> llm_wire.prepare(config, _)
+  assert string.contains(llm_wire.request_json(next), part) as written
 }
 
 /// The same, when the call has no signature: the next request then writes the
@@ -645,21 +646,56 @@ pub fn google_minus_zero_reaches_the_tool_as_zero_test() -> Nil {
   assert call.arguments_json == "{\"x\":0}" as written
 }
 
-/// Which of the two the model meant cannot be known.
+/// Which of the two the model meant cannot be known. The tool is declared and a
+/// failed check is only reported, so nothing else refuses the reply.
 pub fn google_arguments_with_a_repeated_name_are_refused_test() -> Nil {
-  let config = google_options.new("k") |> google_options.config
   let assert Ok(prepared) =
-    llm_wire.prepare(
-      config,
-      llm_wire.request("gemini-3.8-flash", [message.User("double it")]),
+    google_options.new("k")
+    |> google_options.config
+    |> llm_wire.with_tool_call_checks(tool.ReportInvalidToolCalls)
+    |> llm_wire.prepare(
+      llm_wire.request("gemini-3.8-flash", [message.User("double it")])
+      |> llm_wire.with_tools([tool_fixtures.int_field_tool("calc", "x")]),
     )
-  let assert Error(failure) =
+  let reply = fn(arguments) {
     http_test_helpers.run_reply(
       prepared,
-      one_part_reply(signed_part("{\"x\":1,\"x\":2}")),
+      one_part_reply(signed_part(arguments)),
     )
+  }
+  let assert Ok(llm_wire.NeedsTools(..)) = reply("{\"x\":1,\"y\":2}")
+  let assert Error(failure) = reply("{\"x\":1,\"x\":2}")
   let assert error.Protocol(_) = failure.error
   Nil
+}
+
+/// A tool result is sent as the object it is when it is one, by the same rule
+/// as a call's arguments.
+pub fn google_tool_result_is_an_object_by_the_same_rule_as_arguments_test() -> Nil {
+  let repeated = "{\"x\":1,\"x\":2}"
+  use #(content, response) <- list.each([
+    #("{\"x\":1e400}", "{\"x\":1e400}"),
+    #("[1]", "{\"output\":\"[1]\"}"),
+    #(repeated, "{\"output\":" <> json.to_string(json.string(repeated)) <> "}"),
+  ])
+  let assert Ok(prepared) =
+    google_options.new("k")
+    |> google_options.config
+    |> llm_wire.prepare(
+      llm_wire.request("gemini-3.8-flash", [
+        message.User("double it"),
+        message.Assistant(message.AssistantTurn(
+          provider: None,
+          text: "",
+          calls: [message.tool_call("call_1", "calc", "{}")],
+          response_id: None,
+          provider_data: None,
+        )),
+        message.ToolResult("call_1", content),
+      ]),
+    )
+  let body = llm_wire.request_json(prepared)
+  assert string.contains(body, "\"response\":" <> response <> "}") as body
 }
 
 fn one_part_reply(part: String) -> testing.Reply {

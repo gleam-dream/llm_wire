@@ -1,8 +1,6 @@
 # LLM Wire
 
-> **LLM Wire 0.7.0 lets a tool answer with images and files.** Build the result with `llm_wire.tool_result_parts`. Code that matches `message.Message` without a `_` arm needs an arm for `ToolResultParts`.
->
-> **0.6.0 requires JSON Blueprint 4.** Read the [migration guide](https://github.com/gleam-dream/llm_wire/blob/main/docs/MIGRATION.md) before you upgrade from 0.5. The [changelog](https://github.com/gleam-dream/llm_wire/blob/main/CHANGELOG.md) lists every release and the changes on `main` that are not released yet, such as two fixes to the token usage a call reports.
+> **LLM Wire 0.8.0 requires JSON Blueprint 5.** Read the [migration guide](https://github.com/gleam-dream/llm_wire/blob/main/docs/MIGRATION.md) before you upgrade from 0.7. A transcription that passes its deadline or is cancelled now fails with the same errors as every other call. The [changelog](https://github.com/gleam-dream/llm_wire/blob/main/CHANGELOG.md) lists every release.
 
 [![CI](https://github.com/gleam-dream/llm_wire/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/gleam-dream/llm_wire/actions/workflows/ci.yml)
 [![llm_wire on Hex](https://img.shields.io/hexpm/v/llm_wire?label=Hex%3A%20llm_wire)](https://hex.pm/packages/llm_wire)
@@ -124,7 +122,7 @@ Whether to try again is a separate question: `llm_wire.advise` answers it.
 
 ## Codecs and process copies
 
-LLM Wire requires `json_blueprint` 4.0.0 or later, below 5.0.0. Which codec shape to use, and why, is in the
+LLM Wire requires `json_blueprint` 5.0.0 or later, below 6.0.0. Which codec shape to use, and why, is in the
 [JSON Blueprint codec practice guide](https://github.com/gleam-dream/json_blueprint/blob/main/docs/CODEC-PRACTICE.md); this section states only what LLM Wire copies.
 
 Each call starts an owner process, and the owner starts an HTTP worker. The BEAM copies what a process start or a message carries, without keeping shared terms shared. A call copies its tool list about five times: three times into the owner and twice into the worker. It also copies the prepared request, which holds the conversation messages, twice (once into the owner, once into the worker). A tool built with `tool.new` holds its schema, its contract and a decode function that holds the whole input codec, so every copy includes that codec. Tools built with `tool.from_contract` or `tool.from_json_schema` hold no codec and copy only schema data. The output codec of `with_output` is not copied to the owner or the worker: only its schema enters the call they receive. The codec itself stays in the `Request`, the `Prepared` and the `Stream`, whose decode functions hold it, and `run` and `next` decode the answer in the calling process. Sending a `Request`, a `Prepared` or a `Stream` to another process therefore copies the codec: a 2,899-word output codec raised a `Request` from 32 to 3,303 words, a `Prepared` from 234 to 3,315 and a `Stream` to 3,103, and left the call the owner receives at 147.
