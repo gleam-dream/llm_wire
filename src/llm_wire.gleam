@@ -71,6 +71,7 @@ import llm_wire/internal/google
 import llm_wire/internal/http_client
 import llm_wire/internal/limits
 import llm_wire/internal/observe
+import llm_wire/internal/one_line
 import llm_wire/internal/owner
 import llm_wire/internal/stream_types
 import llm_wire/internal/tool_def
@@ -841,7 +842,7 @@ pub fn close(stream: Stream(o)) -> CloseOutcome {
 pub fn describe_failure(failure: Failure) -> String {
   error.describe(failure.error)
   <> " ("
-  <> message.provider_name(failure.provider)
+  <> one_line.from(message.provider_name(failure.provider))
   <> ", "
   <> case failure.sent {
     NotSent -> "not sent"

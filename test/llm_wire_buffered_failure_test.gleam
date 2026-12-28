@@ -223,6 +223,10 @@ pub fn a_code_with_a_line_break_is_described_on_one_line_test() -> Nil {
     failure.error
   assert llm_wire.describe_failure(failure)
     == "Provider answered with HTTP status 503 busy  admin ok (typesafe, completed)"
+  assert llm_wire.describe_failure(
+      llm_wire.Failure(..failure, provider: message.Custom("my\nown")),
+    )
+    == "Provider answered with HTTP status 503 busy  admin ok (my own, completed)"
 }
 
 // --- what to do next ---------------------------------------------------------

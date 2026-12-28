@@ -30,7 +30,7 @@ Release notes begin with the first published version ([ADR 0016](docs/adr/0016-r
 ### Fixed
 
 - **A refused transcription or classification says what it cost.** `Failure.usage` was always `None` for a transcription. It was also `None` for a TypeSafe reply whose answers or model could not be read.
-- **`error.describe` and `llm_wire.describe_failure` always give one line.** A line break or another control character in a provider's own text is now a space. The text in the error itself is unchanged.
+- **`error.describe` and `llm_wire.describe_failure` always give one line.** A line break or another control character in a provider's own text, or in the name of a custom provider, is now a space. The text in the error itself is unchanged.
 - **`Failure.sent` is `MaybeSent` after every hosted tool that LLM Wire recognises.** It was `Completed` when the reply finished and was then refused, for example because its text did not decode.
 - **`Failure.partial_output` is `False` when no output had arrived.** It was `True` when OpenAI finished without text and the output did not decode.
 - **Malformed counts no longer fail a finished OpenAI reply.** `usage` is then the last readable report, or `None`.
