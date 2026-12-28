@@ -312,8 +312,9 @@ fn whole_seconds(delay: Duration) -> String {
 
 /// A `llm_wire.Failure` for `error` from `provider`, as a failed call would
 /// return it, without running a call. `sent` follows the error: `NotSent`
-/// for an HTTP Gun failure that sent nothing, `Completed` for a status, a
-/// provider error or invalid output, `MaybeSent` otherwise. There is no
+/// for an HTTP Gun failure that sent nothing, `Completed` for a status with its
+/// whole or unread body, a provider error or invalid output, `MaybeSent`
+/// otherwise. There is no
 /// partial output and no usage; change a field with a record update:
 /// `llm_wire.Failure(..testing.failure(p, e), partial_output: True)`.
 pub fn failure(provider: Provider, error: error.Error) -> llm_wire.Failure {
@@ -325,6 +326,7 @@ pub fn failure(provider: Provider, error: error.Error) -> llm_wire.Failure {
           http_error.NotSent -> llm_wire.NotSent
           http_error.MaybeSent -> llm_wire.MaybeSent
         }
+      error.Status(body: error.CutBody(_), ..) -> llm_wire.MaybeSent
       error.Status(..)
       | error.Provider(..)
       | error.InvalidOutput(..)

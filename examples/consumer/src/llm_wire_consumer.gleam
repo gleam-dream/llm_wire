@@ -219,6 +219,10 @@ pub type RetryError {
 /// An unaffordable delay returns the original failure, never an early retry.
 /// Expiry closes the owned stream; the shared client stays caller-owned.
 /// Runtime startup, read cancellation and cleanup have their own bounds.
+///
+/// It also repeats a call whose `sent` is `MaybeSent`, so tokens can be paid
+/// twice. Check `failure.sent` first when the request turns on a tool that the
+/// provider runs itself and that must not run twice.
 pub fn run_with_retries(
   client: http_gun.Client,
   prepared: llm_wire.Prepared(o),

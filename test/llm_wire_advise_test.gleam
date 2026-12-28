@@ -635,6 +635,20 @@ pub fn quota_details_are_read_only_from_google_test() {
 const cut_quota =
   "{\"error\": {\"message\": \"Quota \\u00e9 🚀\", \"n\": -1.5e3, \"param\": null, \"code\": \"insufficient_quota\"}}"
 
+/// The whole error arrived and the connection then broke. A code that nobody
+/// knows says as little as none, and a known one still decides.
+pub fn a_cut_429_with_an_unknown_code_is_unknown_test() {
+  let cut = fn(code) {
+    let body = "{\"error\":{\"code\":\"" <> code <> "\"}}"
+    error.Status(429, Some(code), None, error.CutBody(body), None)
+  }
+  assert prospect(message.OpenAI, cut("future_code")) == llm_wire.Unknown
+  assert prospect(message.OpenAI, cut("rate_limit_exceeded"))
+    == llm_wire.MayHelp
+  assert prospect(message.OpenAI, cut("insufficient_quota"))
+    == llm_wire.WillNotHelpUnchanged
+}
+
 /// Wherever a 429's body is cut, its code cannot be read, so the advice does
 /// not claim that a retry may help.
 pub fn a_429_cut_anywhere_is_unknown_test() {

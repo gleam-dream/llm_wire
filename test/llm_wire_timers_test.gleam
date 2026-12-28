@@ -6,6 +6,8 @@ import gleam/bit_array
 import gleam/erlang/process
 import gleam/list
 import gleam/option.{Some}
+import gleam/otp/system
+import gleam/string
 import gleam/time/duration
 import gleeunit/should
 import http_gun
@@ -182,6 +184,22 @@ pub fn next_waits_for_an_event_and_next_within_gives_up_test() {
   fake_server.stop(server)
 }
 
+/// Until the owner has seen counts and its reader waits for the next event. A
+/// waiting reader has taken the counts already.
+fn wait_until_counts_are_read(owner: process.Pid) -> Nil {
+  let state = string.inspect(system.get_state(owner))
+  case
+    string.contains(state, "Observed(Some(Usage(")
+    && string.contains(state, "Some(PendingRead(")
+  {
+    True -> Nil
+    False -> {
+      process.sleep(20)
+      wait_until_counts_are_read(owner)
+    }
+  }
+}
+
 /// The owner is gone, so only the counts `collect` read are known.
 pub fn collect_keeps_its_counts_when_the_owner_is_lost_test() {
   let #(start, _) = anthropic_text("lost")
@@ -191,7 +209,7 @@ pub fn collect_keeps_its_counts_when_the_owner_is_lost_test() {
     client.open_anthropic_stream(http, server.port, fn(c) { c }, [])
   let assert Ok(pid) = owner.owner_pid(call.source(stream))
   process.spawn_unlinked(fn() {
-    process.sleep(1000)
+    wait_until_counts_are_read(pid)
     process.kill(pid)
   })
   let assert Error(failure) = llm_wire.collect(stream)

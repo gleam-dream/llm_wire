@@ -862,7 +862,7 @@ pub fn describe_failure(failure: Failure) -> String {
 /// codes are matched exactly per provider, in a stream error and in an error
 /// status's `code`, where a known code decides before the status: OpenAI's
 /// `insufficient_quota` 429 will not help. A 429 whose body was cut
-/// (`error.CutBody`) before its code could be read is `Unknown`: it may be a
+/// (`error.CutBody`) and that shows no known code is `Unknown`: it may be a
 /// passing limit or a used-up quota. A Google `RESOURCE_EXHAUSTED` status whose `QuotaFailure`
 /// details name a per-day quota will not help unchanged, with `Backoff`;
 /// other quota overruns may help. Prose is never parsed. The `delay` is
@@ -929,8 +929,8 @@ pub fn advise(failure: Failure) -> RetryAdvice {
         case option.map(code, assess_code(failure.provider, _)) {
           Some(MayHelp) -> MayHelp
           Some(WillNotHelpUnchanged) -> WillNotHelpUnchanged
-          Some(Unknown) -> assess_status(failure.provider, status)
-          None ->
+          // No code, or one that says nothing: only the status is left.
+          Some(Unknown) | None ->
             case status, failure.provider {
               // A code of a custom provider is never judged.
               429, message.OpenAI

@@ -11,7 +11,7 @@ A provider that refuses a call says so in the status line, and may ask for a wai
 - **An error status is reported from the response head,** in every call type, whatever then happens to the body.
 - **The code that reads the body says how much of it there is:** `WholeBody`, `CutBody` with the part that arrived, up to its last whole character, or `UnreadBody`. Classification and transcription do not read the body of an error. This changes the type of `Status.body` from `String`.
 - **The caller's own cancellation outranks it.** The caller knows why the call ended.
-- **`advise` answers `Unknown` for a 429 whose body was cut,** on a built-in provider. The code is in the body, and without it a used-up quota looks like a passing rate limit. All three providers answer both with a 429: OpenAI `insufficient_quota`, Google a per-day quota, and Anthropic its [spend cap](https://platform.claude.com/docs/en/api/errors). The wait the provider asked for stays.
+- **`advise` answers `Unknown` for a 429 whose body was cut,** on a built-in provider, unless the part that arrived is a complete error with a code that `advise` knows. The code is in the body, and without it a used-up quota looks like a passing rate limit. All three providers answer both with a 429: OpenAI `insufficient_quota`, Google a per-day quota, and Anthropic its [spend cap](https://platform.claude.com/docs/en/api/errors). The wait the provider asked for stays.
 
 ## Costs
 
