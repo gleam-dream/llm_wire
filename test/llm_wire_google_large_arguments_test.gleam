@@ -29,11 +29,11 @@ pub fn google_large_argument_array_is_read_in_bounded_time_test() {
 @external(erlang, "llm_wire_measure_ffi", "reductions")
 fn reductions(run: fn() -> a) -> Int
 
-/// A decimal costs about twelve times the work of a small integer, nearly all
-/// of it where JSON Blueprint writes the number as text again. The work is
-/// counted in reductions, which do not depend on the machine or its load: about
-/// 515 for each of these decimals with Blueprint 4.0.0. The limit is about twice
-/// that. Work that grows with the square of the size exceeds it many times.
+/// A decimal costs between four and five times the work of a small integer,
+/// nearly all of it where JSON Blueprint writes the number as text again. The
+/// work is counted in reductions, which do not depend on the machine or its load:
+/// about 200 for each of these decimals with Blueprint 5.0.0. The limit is about
+/// five times that. Work that grows with the square of the size exceeds it many times.
 pub fn google_large_decimal_array_costs_bounded_work_for_each_number_test() -> Nil {
   let reducer = google.new(limits.default())
   let event = google_part_encoding_bench.event("-46.633308", 80_000)
