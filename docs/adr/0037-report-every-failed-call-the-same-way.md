@@ -5,7 +5,7 @@
 The owner of the project chose this on 2026-12-28. It replaces these parts of earlier decisions, and the rest of them stands:
 
 - ADR 0009: a transcription returned a String, and the caller's HTTP client limited the size of its reply.
-- ADR 0023 and ADR 0036: classification and transcription did not read the body of an error.
+- ADR 0023: classification and transcription did not read the body of an error.
 
 ADR 0035 and ADR 0036 made a failed generation call say what it cost, whether something may have happened, and what the provider asked for. Classification and transcription still lost three of these facts:
 
@@ -25,7 +25,7 @@ ADR 0035 and ADR 0036 made a failed generation call say what it cost, whether so
 
 - A body limit on the HTTP client of a transcription stops having an effect, and the compiler does not show it. An application that set one moves the number to `with_response_limit`.
 - `error.Http` holds no response headers. HTTP Gun attaches them only in `send`. An error status has its `Retry-After`; other headers of a reply that broke off, such as a request id, are lost, as they were in generation.
-- A long error body that was read whole can now be cut, with `MaybeSent`.
+- A long error body that was read whole can now be cut.
 - The 429 of a transcription whose body was cut is now `Unknown`, unless a complete error with a known code had arrived, as in ADR 0036.
 - The body of an error can quote the request. It now reaches the caller in these two call types too. `llm_wire.describe_failure` leaves it out.
 

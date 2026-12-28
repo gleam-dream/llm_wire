@@ -100,14 +100,14 @@ pub fn ask(
 
 A durable runtime, or any caller that records attempts at an outside effect, needs to know whether each call's effect is done (performed, with a result), failed (certainly not performed, so trying again cannot duplicate it) or uncertain (not known whether it was performed). LLM Wire keeps its own types; `run`, `collect`, classification and transcription results map to these three:
 
-| Call result                           | Effect outcome | Why                                                                                                     |
-| ------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------- |
-| `Ok(_)`                               | done           | Every `Outcome` variant, `NeedsTools` and `OutputLimited` included, is an answer the provider finished. |
-| `Error(Failure(sent: NotSent, ..))`   | failed         | Nothing reached the network.                                                                            |
-| `Error(Failure(sent: Completed, ..))` | failed         | The provider finished with an error and LLM Wire saw no provider-hosted tool start.                     |
-| `Error(Failure(sent: MaybeSent, ..))` | uncertain      | The provider may have received the request, or a provider-hosted tool started.                          |
+| Call result                           | Effect outcome | Why                                                                                                           |
+| ------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------- |
+| `Ok(_)`                               | done           | Every `Outcome` variant, `NeedsTools` and `OutputLimited` included, is an answer the provider finished.       |
+| `Error(Failure(sent: NotSent, ..))`   | failed         | Nothing reached the network.                                                                                  |
+| `Error(Failure(sent: Completed, ..))` | failed         | The provider answered with an error, such as an error status, and LLM Wire saw no provider-hosted tool start. |
+| `Error(Failure(sent: MaybeSent, ..))` | uncertain      | The provider may have received the request, or a provider-hosted tool started.                                |
 
-Whether to try again is a separate question: `llm_wire.advise` answers it.
+An error status is not proof that no work was done: a gateway can answer 504 for a request that the provider still processes. Whether to try again is a separate question: `llm_wire.advise` answers it.
 
 ## Operational notes
 

@@ -22,7 +22,7 @@ import llm_wire/internal/api
 import llm_wire/internal/observe
 import llm_wire/internal/owner
 import llm_wire/internal/retry_after
-import llm_wire/internal/stream_types
+import llm_wire/internal/stream_types.{type Broken, Broken}
 import llm_wire/limit
 import llm_wire/telemetry
 
@@ -332,11 +332,6 @@ fn header(headers: List(#(String, String)), name: String) -> String {
   |> result.unwrap("")
 }
 
-/// Why a call ended without a usable reply, and how far it had got.
-pub type Broken {
-  Broken(error: error.Error, delivery: stream_types.Delivery)
-}
-
 fn broken(failure: http_error.Failure) -> Broken {
   Broken(wire_error(failure), case http_error.evidence(failure) {
     http_error.NotSent -> stream_types.NoRequestSent
@@ -375,16 +370,8 @@ pub fn exchange(
         )
       let reply = stream_types.ErrorReply(..reply, body: arrived)
       Error(case ending {
-        Ok(Nil) ->
-          Broken(
-            stream_types.status_error(reply, error.WholeBody),
-            stream_types.ResponseCompleted,
-          )
-        Error(Broken(problem, delivery)) ->
-          Broken(
-            stream_types.reported(problem, Some(reply), error.CutBody),
-            delivery,
-          )
+        Ok(Nil) -> stream_types.error_status(reply, error.WholeBody)
+        Error(broken) -> stream_types.reported(broken, Some(reply))
       })
     }
   }

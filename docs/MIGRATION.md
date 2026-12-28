@@ -2,15 +2,15 @@
 
 LLM Wire 0.9 is not released yet. This section describes what `main` changes.
 
-| Change                                                                                                        | Who must act                                                                                          |
-| ------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| [A custom adapter's step says what one event showed](#a-custom-adapters-step-says-what-one-event-showed)      | Everyone who wrote an adapter with `llm_wire/provider`                                                |
-| [`provider.Event` has no `id` and `retry`](#providerevent-has-no-id-and-retry)                                | Custom adapters that read them                                                                        |
-| [An error reply that breaks off is a `Status`](#an-error-reply-that-breaks-off-is-a-status)                   | Code that reads `error.Status.body`, retries only on `MayHelp`, or reads `error.kind` or `error.name` |
-| [A transcription has its own response limit](#a-transcription-has-its-own-response-limit)                     | Transcriptions whose HTTP client sets `http_gun.with_body_limit`; the compiler does not show it       |
-| [A transcription returns its text and its usage](#a-transcription-returns-its-text-and-its-usage)             | Everyone who calls `transcribe.run`                                                                   |
-| [A classification wire says what a refused reply cost](#a-classification-wire-says-what-a-refused-reply-cost) | Everyone who wrote a wire with `classify.wire`                                                        |
-| [A usage update is a running total](#a-usage-update-is-a-running-total)                                       | Code that adds `UsageUpdate` values together                                                          |
+| Change                                                                                                        | Who must act                                                                                                    |
+| ------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| [A custom adapter's step says what one event showed](#a-custom-adapters-step-says-what-one-event-showed)      | Everyone who wrote an adapter with `llm_wire/provider`                                                          |
+| [`provider.Event` has no `id` and `retry`](#providerevent-has-no-id-and-retry)                                | Custom adapters that read them                                                                                  |
+| [An error reply that breaks off is a `Status`](#an-error-reply-that-breaks-off-is-a-status)                   | Code that reads `error.Status.body`, `Failure.sent`, `error.kind` or `error.name`, or retries only on `MayHelp` |
+| [A transcription has its own response limit](#a-transcription-has-its-own-response-limit)                     | Transcriptions whose HTTP client sets `http_gun.with_body_limit`; the compiler does not show it                 |
+| [A transcription returns its text and its usage](#a-transcription-returns-its-text-and-its-usage)             | Everyone who calls `transcribe.run`                                                                             |
+| [A classification wire says what a refused reply cost](#a-classification-wire-says-what-a-refused-reply-cost) | Everyone who wrote a wire with `classify.wire`                                                                  |
+| [A usage update is a running total](#a-usage-update-is-a-running-total)                                       | Code that adds `UsageUpdate` values together                                                                    |
 
 ## A custom adapter's step says what one event showed
 
@@ -102,7 +102,7 @@ The `body` of `error.Status` is no longer a `String`. It says how much there is:
 
 Classification and transcription read the body too, up to 64 KiB. It was always `""` there, and `code` and `message` were always `None`. The body can quote your request, so do not log it by default: `llm_wire.describe_failure` names the status and the code without it.
 
-`Failure.sent` is `MaybeSent` when the body broke off, as before, also for a 401 or a 429. It says that the reply did not arrive whole. That the provider refused the call is in the status.
+`Failure.sent` is `Completed` for every error status. It was `MaybeSent` when the body broke off. If your code holds a `MaybeSent` call as uncertain, it no longer holds a 401 or a 429 whose body was cut. A status does not prove that no work was done: a gateway can answer 504 for a request that the provider still processes. That was already so for a 504 whose body arrived whole.
 
 **Why.** The status and the wait say what to do next, and they were lost ([ADR 0036](https://github.com/gleam-dream/llm_wire/blob/main/docs/adr/0036-report-an-error-reply-from-its-head.md)).
 

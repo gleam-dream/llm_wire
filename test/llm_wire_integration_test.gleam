@@ -608,6 +608,6 @@ pub fn an_error_body_past_its_bound_keeps_the_status_test() {
     body: error.CutBody("xxxxxxxxxxxxxxxx"),
     ..,
   ) = failure.error
-  assert failure.sent == llm_wire.MaybeSent
+  assert failure.sent == llm_wire.Completed
   fake_server.stop(server)
 }

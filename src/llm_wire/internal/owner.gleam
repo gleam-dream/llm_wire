@@ -422,15 +422,15 @@ fn handle_message(state: State, msg: Message) -> actor.Next(State, Message) {
       }
     ErrorReplyEnded ->
       case state.ending, state.error_reply {
-        Open, Some(reply) ->
+        Open, Some(reply) -> {
+          let stream_types.Broken(error:, delivery:) =
+            stream_types.error_status(reply, error.WholeBody)
           // The reply is whole, so it is no longer one that can be cut.
           finish(
             perform_cleanup(State(..state, error_reply: None)),
-            stream_types.StreamFailed(
-              stream_types.status_error(reply, error.WholeBody),
-              stream_types.ResponseCompleted,
-            ),
+            stream_types.StreamFailed(error, delivery),
           )
+        }
         _, _ -> actor.continue(state)
       }
     RequestWasSent(error_reply:) -> {
@@ -827,10 +827,12 @@ fn finish(
   terminal: TerminalOutcome,
 ) -> actor.Next(State, Message) {
   let terminal = case terminal {
-    stream_types.StreamFailed(problem, delivery) ->
-      problem
-      |> stream_types.reported(state.error_reply, error.CutBody)
-      |> stream_types.StreamFailed(delivery)
+    stream_types.StreamFailed(problem, delivery) -> {
+      let stream_types.Broken(error:, delivery:) =
+        stream_types.Broken(problem, delivery)
+        |> stream_types.reported(state.error_reply)
+      stream_types.StreamFailed(error, delivery)
+    }
     stream_types.StreamFinished(_) | stream_types.StreamCancelledLocally ->
       terminal
   }
