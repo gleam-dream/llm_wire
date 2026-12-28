@@ -116,7 +116,7 @@ error.Status(status:, body: error.UnreadBody, ..) -> log(status, "")
 
 A test that builds the error writes `error.Status(429, None, None, error.WholeBody("slow"), None)`.
 
-Then decide what your code does with `Unknown`. For a 429 of generation whose body was cut, also before its first byte, `llm_wire.advise` now answers `Unknown`: the lost part may say that a quota is used up. If you retry only on `MayHelp`, you stop retrying there. To go on as before, for a limited number of attempts:
+Then decide what your code does with `Unknown`. For a 429 of generation whose body was cut, also before its first byte, `llm_wire.advise` now answers `Unknown`: the lost part may say that a quota is used up. Only when the part that arrived is a complete error with a code that `advise` knows does that code decide. If you retry only on `MayHelp`, you stop retrying there. To go on as before, for a limited number of attempts:
 
 ```gleam
 // Before
