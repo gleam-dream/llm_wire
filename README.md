@@ -18,7 +18,7 @@ Typed, bounded LLM calls for Gleam on Erlang/OTP, with typed results and applica
 - Finite request, response, queue, text, and tool-argument bounds, with whole-call, first-progress, and idle-gap timeouts.
 - Normalized outcomes and failures with send evidence, plus retry advice that can include the provider's `Retry-After` delay.
 - Typed classification questions with a built-in TypeSafe wire, custom pure wires, and durable evidence receipts.
-- Bounded inline Google audio transcription that returns completed text.
+- Bounded inline Google audio transcription that returns completed text and its token usage.
 - Offline scripted-provider testing and correlated Sinal lifecycle observations.
 
 ## When to use it

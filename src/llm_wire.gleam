@@ -71,8 +71,8 @@ import llm_wire/internal/google
 import llm_wire/internal/http_client
 import llm_wire/internal/limits
 import llm_wire/internal/observe
+import llm_wire/internal/one_line
 import llm_wire/internal/owner
-import llm_wire/internal/retry_after
 import llm_wire/internal/stream_types
 import llm_wire/internal/tool_def
 import llm_wire/limit.{type Limit}
@@ -249,7 +249,7 @@ pub type RetryAdvice {
 /// without counting an attempt, up to a cap of its own, and back off
 /// otherwise.
 pub type RetryDelay {
-  /// The provider's own `Retry-After`, read from the response headers, or
+  /// The provider's own `Retry-After`, sent with an error status, or
   /// for a Google quota overrun the `RetryInfo` delay in its error body. A
   /// scheduler may map it to a snooze: the provider chose the time, so no
   /// attempt is spent. (Not a scheduler's "retry after": that spends one.) LLM
@@ -257,8 +257,8 @@ pub type RetryDelay {
   /// the number of snoozes, since a provider can name a delay for a quota
   /// that waiting never clears. A date in the past is a zero delay.
   ProviderDelay(Duration)
-  /// The provider named no delay: choose a backoff. Also the delay of a
-  /// failure that carried no response headers, such as a timeout.
+  /// The provider named no delay: choose a backoff. Also the delay of every
+  /// failure other than an error status, such as a timeout.
   Backoff
 }
 
@@ -842,7 +842,7 @@ pub fn close(stream: Stream(o)) -> CloseOutcome {
 pub fn describe_failure(failure: Failure) -> String {
   error.describe(failure.error)
   <> " ("
-  <> message.provider_name(failure.provider)
+  <> one_line.from(message.provider_name(failure.provider))
   <> ", "
   <> case failure.sent {
     NotSent -> "not sent"
@@ -870,7 +870,8 @@ pub fn describe_failure(failure: Failure) -> String {
 /// seconds or an HTTP date), or, for a Google quota overrun that may help,
 /// a `RetryInfo` delay, and `Backoff` otherwise. An exhausted Google quota
 /// is always `Backoff`, even with a `Retry-After`: waiting does not clear
-/// it. LLM Wire never retries by itself.
+/// it. In transcription Google names it `quota_exceeded`. LLM Wire never
+/// retries by itself.
 ///
 /// The advice does not look at `failure.sent`. A `MaybeSent` call may have
 /// spent tokens, and one of the provider's own tools may have had its effect,
@@ -899,7 +900,7 @@ pub fn advise(failure: Failure) -> RetryAdvice {
           | http_error.Misuse
           | http_error.Playback -> WillNotHelpUnchanged
         },
-        delay(retry_after.from_headers(http_error.headers(http_failure))),
+        Backoff,
       )
     // The provider's code is more specific than the status: OpenAI answers
     // an exhausted quota and a rate limit both with 429.
@@ -924,6 +925,10 @@ pub fn advise(failure: Failure) -> RetryAdvice {
           RetryAdvice(MayHelp, delay(option.or(after, details.retry_delay)))
       }
     }
+    // The Interactions API, which transcription calls, has a code for it.
+    error.Status(_, Some("quota_exceeded"), ..)
+      if failure.provider == message.Google
+    -> RetryAdvice(WillNotHelpUnchanged, Backoff)
     error.Status(status, code, _, body, after) ->
       RetryAdvice(
         case option.map(code, assess_code(failure.provider, _)) {
@@ -939,7 +944,7 @@ pub fn advise(failure: Failure) -> RetryAdvice {
               ->
                 case body {
                   error.CutBody(_) -> Unknown
-                  error.WholeBody(_) | error.UnreadBody -> MayHelp
+                  error.WholeBody(_) -> MayHelp
                 }
               _, _ -> assess_status(failure.provider, status)
             }
@@ -1022,19 +1027,37 @@ fn assess_anthropic_code(code: String) -> RetryProspect {
   }
 }
 
-// Canonical status strings that GenerateContent sends in `error.status`:
+// Generation gets the upper-case strings that GenerateContent sends in
+// `error.status`:
 // https://docs.cloud.google.com/vertex-ai/generative-ai/docs/model-reference/api-errors
-// The snake_case `error.code` values at https://aistudio.google.com/docs/api-errors
-// belong to the Interactions API, which generation does not call.
+// Transcription gets the lower-case values that the Interactions API sends in
+// `error.code`: https://aistudio.google.com/docs/api-errors
 fn assess_google_code(code: String) -> RetryProspect {
   case code {
-    "RESOURCE_EXHAUSTED" | "INTERNAL" | "UNAVAILABLE" | "DEADLINE_EXCEEDED" ->
-      MayHelp
+    "RESOURCE_EXHAUSTED"
+    | "INTERNAL"
+    | "UNAVAILABLE"
+    | "DEADLINE_EXCEEDED"
+    | "rate_limit_exceeded"
+    | "too_many_requests"
+    | "api_error"
+    | "service_unavailable"
+    | "deadline_exceeded" -> MayHelp
     "INVALID_ARGUMENT"
     | "FAILED_PRECONDITION"
     | "UNAUTHENTICATED"
     | "PERMISSION_DENIED"
-    | "NOT_FOUND" -> WillNotHelpUnchanged
+    | "NOT_FOUND"
+    | "invalid_request"
+    | "failed_precondition"
+    | "out_of_range"
+    | "parameter_unknown"
+    | "authentication"
+    | "payment_required"
+    | "permission_denied"
+    | "not_found"
+    | "model_not_found"
+    | "unimplemented" -> WillNotHelpUnchanged
     _ -> Unknown
   }
 }

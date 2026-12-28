@@ -5,7 +5,9 @@
 ////   null, and `type` names the error then.
 //// - Anthropic: `{"type": "error", "error": {"type", "message"}}`.
 //// - Google: `{"error": {"code": 429, "message", "status"}}`, where `status`
-////   is the canonical code and `code` repeats the HTTP status.
+////   is the canonical code and `code` repeats the HTTP status. The
+////   Interactions API, which transcription calls, sends
+////   `{"error": {"code": "quota_exceeded", "message"}}`.
 ////
 //// An OpenAI-compatible server or a custom provider that uses one of these
 //// envelopes is read the same way. A body without one yields no code and

@@ -135,9 +135,42 @@ fn process_candidates(
 }
 
 fn reported_usage(payload: Value) -> Option(message.Usage) {
-  use meta <- option.then(
-    get_field(payload, "usageMetadata") |> option.from_result,
+  counts(
+    payload,
+    in: "usageMetadata",
+    input: "promptTokenCount",
+    output: "candidatesTokenCount",
+    thoughts: "thoughtsTokenCount",
+    cached: "cachedContentTokenCount",
+    total: "totalTokenCount",
   )
+}
+
+/// The usage in a reply of the Interactions API, which transcription calls.
+pub fn interaction_usage(reply: Value) -> Option(message.Usage) {
+  counts(
+    reply,
+    in: "usage",
+    input: "total_input_tokens",
+    output: "total_output_tokens",
+    thoughts: "total_thought_tokens",
+    cached: "total_cached_tokens",
+    total: "total_tokens",
+  )
+}
+
+/// Google's APIs name the same counts differently. In each, the output count
+/// leaves out the thoughts.
+fn counts(
+  payload: Value,
+  in member: String,
+  input input: String,
+  output output: String,
+  thoughts thoughts: String,
+  cached cached: String,
+  total total: String,
+) -> Option(message.Usage) {
+  use meta <- option.then(get_field(payload, member) |> option.from_result)
   // Google leaves out a count that is zero, so an absent candidate or
   // thought count reads as 0; output counts both (ADR 0020).
   let count = fn(name) {
@@ -147,11 +180,11 @@ fn reported_usage(payload: Value) -> Option(message.Usage) {
     }
   }
   case
-    get_field(meta, "promptTokenCount") |> result.try(get_int),
-    count("candidatesTokenCount"),
-    count("thoughtsTokenCount"),
-    count("cachedContentTokenCount"),
-    get_field(meta, "totalTokenCount") |> result.try(get_int)
+    get_field(meta, input) |> result.try(get_int),
+    count(output),
+    count(thoughts),
+    count(cached),
+    get_field(meta, total) |> result.try(get_int)
   {
     Ok(prompt), Ok(candidates), Ok(thoughts), Ok(cached), Ok(total) -> {
       let candidates = option.unwrap(candidates, 0)

@@ -164,7 +164,7 @@ pub fn shared_parsing_keeps_the_default_nesting_depth_of_128_test() {
       "https://extension.example/classify",
       fn(_, _, _) { Ok("{}") },
       fn(_) {
-        Ok(classify.decoded("extension", [#("yes", protocol.Yes(0.9))], None))
+        classify.decoded("extension", [#("yes", protocol.Yes(0.9))], None)
       },
     )
   let receipt = classify.receipt_codec(wire, yes_batch("yes"))
@@ -270,9 +270,7 @@ fn state_wire(expected: value.Value) -> classify.Wire {
           )
       }
     },
-    fn(_) {
-      Ok(classify.decoded("extension", [#("yes", protocol.Yes(0.9))], None))
-    },
+    fn(_) { classify.decoded("extension", [#("yes", protocol.Yes(0.9))], None) },
   )
 }
 

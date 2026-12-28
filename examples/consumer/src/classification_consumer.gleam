@@ -177,7 +177,8 @@ fn encode(
   value.to_string(value.Array([value.String(model), state, value.Array(tasks)]))
 }
 
-fn decode(raw: String) -> Result(classify.Decoded, error.Error) {
+/// This protocol reports no usage, so the wire says `None` on both paths.
+fn decode(raw: String) -> classify.Decoded {
   let distribution = codec.list(codec.pair(codec.string(), codec.float()))
   let choices =
     codec.list(codec.pair(
@@ -186,14 +187,19 @@ fn decode(raw: String) -> Result(classify.Decoded, error.Error) {
     ))
   let yes = codec.list(codec.pair(codec.string(), codec.float()))
   let response = codec.pair(codec.string(), codec.pair(choices, yes))
-  use #(model, #(choices, yes)) <- result.map(
-    codec.decode_json(response, raw)
-    |> result.replace_error(error.Protocol("invalid other-provider response")),
-  )
-  let candidates =
-    list.append(
-      list.map(choices, fn(c) { #(c.0, protocol.Selected(c.1.0, c.1.1, None)) }),
-      list.map(yes, fn(c) { #(c.0, protocol.Yes(c.1)) }),
-    )
-  classify.decoded(model, candidates, None)
+  case codec.decode_json(response, raw) {
+    Error(_) ->
+      classify.undecodable(
+        error.Protocol("invalid other-provider response"),
+        None,
+      )
+    Ok(#(model, #(choices, yes))) -> {
+      let choices =
+        list.map(choices, fn(c) {
+          #(c.0, protocol.Selected(c.1.0, c.1.1, None))
+        })
+      let yes = list.map(yes, fn(c) { #(c.0, protocol.Yes(c.1)) })
+      classify.decoded(model, list.append(choices, yes), None)
+    }
+  }
 }

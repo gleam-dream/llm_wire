@@ -12,14 +12,10 @@ import http_gun
 import http_gun/config as http_config
 import http_gun/error as http_error
 import http_gun/testing as http_testing
-import json/blueprint/value
 import llm_wire
-import llm_wire/classify
-import llm_wire/classify/question
 import llm_wire/error
 import llm_wire/internal/api
 import llm_wire/internal/call
-import llm_wire/internal/classification/runtime
 import llm_wire/internal/limits
 import llm_wire/internal/owner
 import llm_wire/internal/stream_types
@@ -105,21 +101,6 @@ fn is_refused_and_cut(failure: llm_wire.Failure, body: String) -> Nil {
     )
 }
 
-/// Classification and transcription read no error body, so the advice goes by
-/// the status alone.
-fn is_refused_unread(failure: llm_wire.Failure) -> Nil {
-  assert failure.error
-    == error.Status(
-      429,
-      None,
-      None,
-      error.UnreadBody,
-      Some(duration.seconds(9)),
-    )
-  assert failure.sent == llm_wire.MaybeSent
-  waits_nine_seconds(failure)
-}
-
 pub fn an_error_body_cut_by_the_deadline_test() {
   let ending = cut(http_error.DeadlineExceeded)
   generation(fn(c) { c }, reply(["{\"err", "or\": {"], ending))
@@ -145,26 +126,6 @@ pub fn an_error_body_over_the_limit_test() {
     reply(["{\"a", "é🚀\"}"], http_testing.Finished([])),
   )
   |> is_refused_and_cut("{\"aé")
-}
-
-pub fn a_buffered_error_body_cut_short_test() {
-  let assert Ok(prepared) =
-    classify.prepare(
-      classify.typesafe(),
-      classify.config(fn() { "k" }),
-      classify.request(
-        "m",
-        value.String("s"),
-        question.ask("yes", question.noul(value.String("Is it?"), None)),
-      ),
-    )
-  list.each([cut(http_error.DeadlineExceeded), dropped()], fn(ending) {
-    let request = runtime.http_request(prepared)
-    let client = play(http_testing.exchange(request, reply(["{"], ending)))
-    let assert Error(failure) = classify.run(client, prepared)
-    http_gun.stop(client)
-    is_refused_unread(failure)
-  })
 }
 
 /// The owner's own timer ends the call while the error body is read.

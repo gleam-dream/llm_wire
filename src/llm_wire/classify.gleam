@@ -34,6 +34,7 @@ pub type Prepared(a) =
 pub type Outcome(a) =
   runtime.Outcome(a)
 
+/// What a wire read from a reply: built with `decoded` or `undecodable`.
 pub type Decoded =
   runtime.Decoded
 
@@ -49,23 +50,36 @@ pub fn typesafe() -> Wire {
 /// and Blueprint's default nesting depth of 128. No value-count or
 /// numeric-token limit is added here. The wire checks its own mandatory fields
 /// and precise numbers before Float conversion; shared admission checks
-/// candidate evidence against the authored questions.
+/// candidate evidence against the authored questions. The decoder returns
+/// `decoded`, or `undecodable` for a reply it refuses.
 pub fn wire(
   provider: message.Provider,
   endpoint: String,
   encode: fn(String, Value, List(#(String, protocol.QuestionView))) ->
     Result(String, error.PrepareError),
-  decode: fn(String) -> Result(Decoded, error.Error),
+  decode: fn(String) -> Decoded,
 ) -> Wire {
   runtime.wire(provider, endpoint, encode, decode)
 }
 
+/// The answers a wire read from a reply. `usage` is `None` when the provider
+/// does not report it.
 pub fn decoded(
   model: String,
   answers: List(#(String, protocol.Answer)),
   usage: Option(message.Usage),
 ) -> Decoded {
-  runtime.Decoded(model, answers, usage)
+  runtime.Decoded(Ok(runtime.Reply(model, answers)), usage)
+}
+
+/// A reply that a wire refuses. The provider charged for it all the same:
+/// `usage` is what the reply reports, and reaches the caller in the failure.
+/// Pass `None` only when the reply does not say.
+pub fn undecodable(
+  problem: error.Error,
+  usage: Option(message.Usage),
+) -> Decoded {
+  runtime.Decoded(Error(problem), usage)
 }
 
 /// Live settings contain no protocol. The key is a reveal closure and is
@@ -104,6 +118,10 @@ pub fn with_request_limit(config: Config, bytes: Int) -> Config {
   runtime.with_request_limit(config, bytes)
 }
 
+/// Bound the body of a successful reply, 1 MiB by default and at most the
+/// wire's receipt limit. A larger one fails with `error.Http`, whose HTTP Gun
+/// failure has the kind `TooLarge`. The body limit of the HTTP client has no
+/// effect. An error reply is read up to the default of `limit.ErrorBodyBytes`.
 pub fn with_response_limit(config: Config, bytes: Int) -> Config {
   runtime.with_response_limit(config, bytes)
 }

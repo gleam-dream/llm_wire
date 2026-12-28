@@ -1,9 +1,10 @@
-//// Runs one prepared call over the application's HTTP Gun client and feeds
-//// its response into the call's owner.
+//// Runs one prepared call over the application's HTTP Gun client. `open` feeds
+//// a streamed response into the call's owner; `exchange` reads a whole reply.
 
 import gleam/bit_array
 import gleam/erlang/process
 import gleam/http
+import gleam/http/request.{type Request}
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -18,10 +19,12 @@ import http_gun/destination
 import http_gun/error as http_error
 import llm_wire/error
 import llm_wire/internal/api
+import llm_wire/internal/observe
 import llm_wire/internal/owner
 import llm_wire/internal/retry_after
 import llm_wire/internal/stream_types
 import llm_wire/limit
+import llm_wire/telemetry
 
 type Control {
   More
@@ -118,8 +121,18 @@ fn start(
                   owner.request_was_sent(stream, refused)
                   case refused, validate_headers(response.headers) {
                     Some(_), _ -> {
-                      let limit = setup.limits.error_body_bytes_limit
-                      error_body(response.body, stream, limit, limit)
+                      let #(Nil, ending) =
+                        error_body(
+                          response.body,
+                          setup.limits.error_body_bytes_limit,
+                          Nil,
+                          fn(_, bytes) { owner.feed_error_body(stream, bytes) },
+                        )
+                      case ending {
+                        Ok(Nil) -> owner.error_reply_ended(stream)
+                        Error(Broken(problem, delivery)) ->
+                          owner.feed_failure(stream, problem, delivery)
+                      }
                       Reported
                     }
                     None, Ok(Nil) -> read(response.body, control, stream, setup)
@@ -247,37 +260,50 @@ fn read_to_end(
   }
 }
 
-/// Hands each part of an error body to the owner, up to `left` bytes.
+/// Reads the body of an error reply, up to `limit_bytes`, and folds each part
+/// that arrives into `state`. An error says why the body is not whole.
 fn error_body(
   source: body.Body,
-  stream: owner.Stream,
+  limit_bytes: Int,
+  state: a,
+  add: fn(a, BitArray) -> a,
+) -> #(a, Result(Nil, Broken)) {
+  error_body_loop(source, limit_bytes, limit_bytes, state, add)
+}
+
+fn error_body_loop(
+  source: body.Body,
   limit_bytes: Int,
   left: Int,
-) -> Nil {
+  state: a,
+  add: fn(a, BitArray) -> a,
+) -> #(a, Result(Nil, Broken)) {
   case body.next(source) {
-    Ok(body.End(_)) -> owner.error_reply_ended(stream)
+    Ok(body.End(_)) -> #(state, Ok(Nil))
     Ok(body.Chunk(bytes)) -> {
       let size = bit_array.byte_size(bytes)
       case bytes {
         <<fits:bytes-size(left), _, _:bits>> -> {
-          owner.feed_error_body(stream, fits)
-          owner.feed_failure(
-            stream,
-            error.LimitExceeded(
-              limit.ErrorBodyBytes,
-              limit_bytes,
-              limit_bytes - left + size,
-            ),
-            stream_types.MayHaveReachedProvider,
+          let measured = limit_bytes - left + size
+          #(
+            add(state, fits),
+            Error(Broken(
+              error.LimitExceeded(limit.ErrorBodyBytes, limit_bytes, measured),
+              stream_types.MayHaveReachedProvider,
+            )),
           )
         }
-        _ -> {
-          owner.feed_error_body(stream, bytes)
-          error_body(source, stream, limit_bytes, left - size)
-        }
+        _ ->
+          error_body_loop(
+            source,
+            limit_bytes,
+            left - size,
+            add(state, bytes),
+            add,
+          )
       }
     }
-    Error(failure) -> fail(stream, failure)
+    Error(failure) -> #(state, Error(broken(failure)))
   }
 }
 
@@ -306,40 +332,62 @@ fn header(headers: List(#(String, String)), name: String) -> String {
   |> result.unwrap("")
 }
 
+/// Why a call ended without a usable reply, and how far it had got.
+pub type Broken {
+  Broken(error: error.Error, delivery: stream_types.Delivery)
+}
+
+fn broken(failure: http_error.Failure) -> Broken {
+  Broken(wire_error(failure), case http_error.evidence(failure) {
+    http_error.NotSent -> stream_types.NoRequestSent
+    http_error.MaybeSent -> stream_types.MayHaveReachedProvider
+  })
+}
+
 fn fail(stream: owner.Stream, failure: http_error.Failure) -> Nil {
-  owner.feed_failure(
-    stream,
-    wire_error(failure),
-    case http_error.evidence(failure) {
-      http_error.NotSent -> stream_types.NoRequestSent
-      http_error.MaybeSent -> stream_types.MayHaveReachedProvider
-    },
-  )
+  let Broken(problem, delivery) = broken(failure)
+  owner.feed_failure(stream, problem, delivery)
 }
 
-/// The error a buffered call reports. HTTP Gun's failure holds the head of a
-/// response whose body it could not finish.
-pub fn buffered_error(failure: http_error.Failure) -> error.Error {
-  let refusal =
-    http_error.status(failure)
-    |> option.then(error_reply(_, http_error.headers(failure)))
-  stream_types.reported(wire_error(failure), refusal, unread)
-}
-
-/// The error of a buffered reply, from its head alone: classification and
-/// transcription do not read an error body.
-pub fn check_status(
-  status: Int,
-  headers: List(#(String, String)),
-) -> Result(Nil, error.Error) {
-  case error_reply(status, headers) {
-    None -> Ok(Nil)
-    Some(reply) -> Error(stream_types.status_error(reply, unread))
+/// Runs one call whose reply is read whole, as in classification and
+/// transcription, and returns the body of a 200. An error reply is read as in
+/// generation, so its failure holds the same facts.
+pub fn exchange(
+  client: http_gun.Client,
+  request: Request(BitArray),
+  context: observe.Context,
+  response_limit: Int,
+) -> Result(BitArray, Broken) {
+  use response <- http_gun.with_response(client, request, broken)
+  observe.emit(context, telemetry.RequestSent, telemetry.ResponseStarted)
+  case error_reply(response.status, response.headers) {
+    None ->
+      body.collect(response.body, response_limit)
+      |> result.map(fn(collected) { collected.bytes })
+      |> result.map_error(broken)
+    Some(reply) -> {
+      let #(arrived, ending) =
+        error_body(
+          response.body,
+          limit.default(limit.ErrorBodyBytes),
+          <<>>,
+          bit_array.append,
+        )
+      let reply = stream_types.ErrorReply(..reply, body: arrived)
+      Error(case ending {
+        Ok(Nil) ->
+          Broken(
+            stream_types.status_error(reply, error.WholeBody),
+            stream_types.ResponseCompleted,
+          )
+        Error(Broken(problem, delivery)) ->
+          Broken(
+            stream_types.reported(problem, Some(reply), error.CutBody),
+            delivery,
+          )
+      })
+    }
   }
-}
-
-fn unread(_nothing: String) -> error.ErrorBody {
-  error.UnreadBody
 }
 
 fn error_reply(

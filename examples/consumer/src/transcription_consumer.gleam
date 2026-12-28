@@ -4,7 +4,7 @@ import gleam/bit_array
 import gleam/http
 import gleam/http/request
 import gleam/http/response
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import http_gun
@@ -15,14 +15,16 @@ import llm_wire/error
 import llm_wire/transcribe
 
 type Note {
-  Note(id: Int, text: String)
+  Note(id: Int, text: String, tokens: Option(Int))
 }
 
 fn record(
   client: http_gun.Client,
   call: transcribe.Prepared,
 ) -> Result(Note, llm_wire.Failure) {
-  transcribe.run(client, call) |> result.map(fn(text) { Note(42, text) })
+  use transcript <- result.map(transcribe.run(client, call))
+  let tokens = option.map(transcript.usage, fn(usage) { usage.total_tokens })
+  Note(42, transcript.text, tokens)
 }
 
 pub fn main() -> Nil {
@@ -38,6 +40,7 @@ pub fn main() -> Nil {
     config
     |> transcribe.with_endpoint("https://proxy.example.test/transcribe")
     |> transcribe.with_request_limit(2048)
+    |> transcribe.with_response_limit(4096)
   let settings =
     transcribe.Settings("chosen-model", ["en-US", "es-ES"], transcribe.Smart)
   let assert Ok(call) = transcribe.prepare(configured, settings, audio)
@@ -56,13 +59,18 @@ pub fn main() -> Nil {
     response.new(200)
     |> response.set_body([
       <<
-        "{\"status\":\"completed\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"text\",\"text\":\"Hello\"}]}]}",
+        "{\"status\":\"completed\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"text\",\"text\":\"Hello\"}]}],\"usage\":{\"total_input_tokens\":7,\"total_output_tokens\":2,\"total_tokens\":9}}",
       >>,
     ])
   let success = testing.Respond(response, testing.Finished([]))
   let quota =
     testing.Respond(
-      response.new(429) |> response.set_body([]),
+      response.new(429)
+        |> response.set_body([
+          <<
+            "{\"error\":{\"code\":\"quota_exceeded\",\"message\":\"Used up\"}}",
+          >>,
+        ]),
       testing.Finished([]),
     )
   let assert Ok(client) =
@@ -72,12 +80,16 @@ pub fn main() -> Nil {
       testing.exchange(req, success),
     ])
     |> testing.playback(config.default())
-  let assert Ok(Note(42, "Hello")) = record(client, call)
+  let assert Ok(Note(42, "Hello", Some(9))) = record(client, call)
   let assert Error(failure) = record(client, call)
-  let assert error.Status(429, _, _, error.UnreadBody, None) = failure.error
+  let assert error.Status(429, Some("quota_exceeded"), Some("Used up"), ..) =
+    failure.error
+  // A used-up quota is not a limit that passes soon.
+  let assert llm_wire.RetryAdvice(llm_wire.WillNotHelpUnchanged, _) =
+    llm_wire.advise(failure)
   let assert llm_wire.Completed = failure.sent
   // The failed call did not consume the following explicit attempt.
-  let assert Ok(Note(42, "Hello")) = record(client, call)
+  let assert Ok(Note(42, "Hello", Some(9))) = record(client, call)
   let assert Ok(stats) = http_gun.stats(client)
   let assert 0 = stats.open_bodies
   http_gun.stop(client)

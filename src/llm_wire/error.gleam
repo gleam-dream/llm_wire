@@ -19,7 +19,8 @@
 //// identifier for logs and stored records.
 ////
 //// `Http` carries HTTP Gun's opaque `Failure`, so `http_gun/error.kind`,
-//// `is_retryable`, `status` and `headers` apply to it directly.
+//// `is_retryable` and `status` apply to it directly. It holds no response
+//// headers.
 ////
 //// `prepare` is pure, so its `PrepareError` never describes the network: it
 //// names the setting, request field, schema or tool result that must
@@ -34,20 +35,23 @@ import http_gun/error as http_error
 import json/blueprint/codec
 import json/blueprint/contract
 import json/blueprint/value
+import llm_wire/internal/one_line
 import llm_wire/limit.{type Limit}
 import llm_wire/thinking
 
 /// Why an executed call failed.
 pub type Error {
   /// The HTTP exchange failed. The opaque `Failure` keeps HTTP Gun's
-  /// `Kind`, evidence, status and response headers.
+  /// `Kind`, evidence and status. A classification or transcription reply over
+  /// its response limit is this error too, with the kind `TooLarge`.
   Http(failure: http_error.Failure)
   /// The provider answered with an HTTP `status` other than 200. `code` and
   /// `message` are the provider's own, read from its error body: OpenAI's
   /// `error.code` (or `error.type` when the code is null), such as
   /// `"insufficient_quota"` or `"context_length_exceeded"`; Anthropic's
   /// `error.type`, such as `"overloaded_error"`; Google's `error.status`,
-  /// such as `"RESOURCE_EXHAUSTED"`. Each is `None` when the body does not
+  /// such as `"RESOURCE_EXHAUSTED"`, or in transcription its `error.code`,
+  /// such as `"quota_exceeded"`. Each is `None` when the body does not
   /// carry it, as with a proxy's page, or when the part that holds it did not
   /// arrive. `body` says how much of the body there is. `retry_after` comes
   /// from a `Retry-After` header in seconds or as an HTTP date.
@@ -128,8 +132,6 @@ pub type ErrorBody {
   /// `limit.ErrorBodyBytes`. `arrived` is the part before that, up to its last
   /// whole character. The provider's code may have been in the rest.
   CutBody(arrived: String)
-  /// Classification and transcription do not read the body of an error.
-  UnreadBody
 }
 
 /// The timers of a call. Only generation has the last two.
@@ -270,8 +272,13 @@ pub type ResultProblem {
   NoPrecedingCalls
 }
 
-/// A one-line description for logs.
+/// A one-line description for logs. A provider can write anything in its own
+/// texts, so every line break and other control character in them is a space.
 pub fn describe(error: Error) -> String {
+  one_line.from(description(error))
+}
+
+fn description(error: Error) -> String {
   case error {
     Http(failure) -> "HTTP failure: " <> http_error.describe(failure)
     // The provider's message stays out: an authentication message can quote

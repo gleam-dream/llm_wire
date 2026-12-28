@@ -68,21 +68,33 @@ fn encode(
   )
 }
 
-fn decode(raw: String) -> Result(runtime.Decoded, error.Error) {
-  decode_response(raw)
-  |> result.map_error(fn(problem) {
-    error.Protocol(wire.describe_error(problem))
-  })
+fn decode(raw: String) -> runtime.Decoded {
+  let fields = wire.parse(raw) |> result.try(wire.object)
+  // Read first: a reply whose answers are then refused still cost this much.
+  let usage = result.try(fields, usage)
+  let reply = {
+    use fields <- result.try(fields)
+    use model <- result.try(
+      wire.required(fields, "model") |> result.try(wire.text),
+    )
+    use answers <- result.try(
+      wire.required(fields, "answers") |> result.try(decode_answers),
+    )
+    use _ <- result.map(usage)
+    runtime.Reply(model, answers)
+  }
+  runtime.Decoded(
+    reply
+      |> result.map_error(fn(problem) {
+        error.Protocol(wire.describe_error(problem))
+      }),
+    option.from_result(usage),
+  )
 }
 
-fn decode_response(raw: String) -> Result(runtime.Decoded, wire.Error) {
-  use fields <- result.try(wire.parse(raw) |> result.try(wire.object))
-  use model <- result.try(
-    wire.required(fields, "model") |> result.try(wire.text),
-  )
-  use answers <- result.try(
-    wire.required(fields, "answers") |> result.try(decode_answers),
-  )
+fn usage(
+  fields: List(#(String, value.Value)),
+) -> Result(message.Usage, wire.Error) {
   use usage <- result.try(
     wire.required(fields, "usage") |> result.try(wire.object),
   )
@@ -92,11 +104,7 @@ fn decode_response(raw: String) -> Result(runtime.Decoded, wire.Error) {
   use output <- result.map(
     wire.required(usage, "output_tokens") |> result.try(wire.integer),
   )
-  runtime.Decoded(
-    model,
-    answers,
-    Some(message.Usage(input, output, input + output, None, None, None)),
-  )
+  message.Usage(input, output, input + output, None, None, None)
 }
 
 /// TypeSafe-specific JSON parsing precedes provider-neutral admission.
