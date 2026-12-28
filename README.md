@@ -98,7 +98,7 @@ pub fn ask(
 
 ## Outcomes as done, failed or uncertain
 
-A durable runtime, or any caller that records attempts at an outside effect, needs to know whether each call's effect is done (performed, with a result), failed (certainly not performed, so trying again cannot duplicate it) or uncertain (not known whether it was performed). LLM Wire keeps its own types; `run`, `collect`, classification and transcription results map to these three:
+A durable runtime, or any caller that records attempts at an outside effect, needs to know whether each call's effect is done (performed, with a result), failed (nothing beyond spent tokens is known to have happened, so trying again can only spend tokens again) or uncertain (not known whether it was performed). LLM Wire keeps its own types; `run`, `collect`, classification and transcription results map to these three:
 
 | Call result                           | Effect outcome | Why                                                                                                           |
 | ------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------- |
@@ -107,7 +107,7 @@ A durable runtime, or any caller that records attempts at an outside effect, nee
 | `Error(Failure(sent: Completed, ..))` | failed         | The provider answered with an error, such as an error status, and LLM Wire saw no provider-hosted tool start. |
 | `Error(Failure(sent: MaybeSent, ..))` | uncertain      | The provider may have received the request, or a provider-hosted tool started.                                |
 
-An error status is not proof that no work was done: a gateway can answer 504 for a request that the provider still processes. Whether to try again is a separate question: `llm_wire.advise` answers it.
+An error status is not proof that no work was done: a gateway can answer 504 for a request that the provider still processes. That work spends tokens and has no other effect, unless the provider runs a tool of its own. LLM Wire has no option that turns such a tool on. If your own adapter does, read a `Completed` failure with status 408 or 5xx as uncertain. Whether to try again is a separate question: `llm_wire.advise` answers it.
 
 ## Operational notes
 
