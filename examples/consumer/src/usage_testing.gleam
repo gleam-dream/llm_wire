@@ -66,6 +66,9 @@ pub fn main() -> Nil {
 
   // Build a `Failure` for code that only consumes failures.
   let failure =
-    testing.failure(message.OpenAI, error.Status(429, None, None, "slow", None))
+    testing.failure(
+      message.OpenAI,
+      error.Status(429, None, None, error.WholeBody("slow"), None),
+    )
   io.println(llm_wire.describe_failure(failure))
 }

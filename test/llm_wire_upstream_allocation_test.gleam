@@ -9,7 +9,6 @@ import gleam/erlang/process
 import gleam/int
 import gleam/json
 import gleam/list
-import gleam/option.{None}
 import gleam/string
 import gleam/time/duration
 import http_gun
@@ -289,7 +288,7 @@ pub fn custom_reducer_never_receives_an_event_over_its_bound_test() {
         provider.reducer(
           Nil,
           fn(_, _) { panic as "the reducer received an oversized event" },
-          fn(_) { None },
+          starts_hosted_tool: fn(_) { False },
         )
       },
     )

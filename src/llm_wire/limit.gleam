@@ -31,6 +31,9 @@
 //// | `ProviderMetadataBytes` | 1 MiB | ids, signatures and replay data |
 //// | `ExtensionBytes` | 16 KiB | the name of an unrecognized provider event |
 ////
+//// A `message.UsageUpdate` takes no place in the queue: only the newest one
+//// waits for `next`.
+////
 //// Every limit must be positive; `llm_wire.prepare` rejects any other value
 //// with `error.InvalidSetting(error.LimitSetting(limit), ..)`.
 

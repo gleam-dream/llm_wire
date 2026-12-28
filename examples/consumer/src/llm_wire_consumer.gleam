@@ -219,6 +219,10 @@ pub type RetryError {
 /// An unaffordable delay returns the original failure, never an early retry.
 /// Expiry closes the owned stream; the shared client stays caller-owned.
 /// Runtime startup, read cancellation and cleanup have their own bounds.
+///
+/// It also repeats a call whose `sent` is `MaybeSent`, so tokens can be paid
+/// twice. Check `failure.sent` first when the request turns on a tool that the
+/// provider runs itself and that must not run twice.
 pub fn run_with_retries(
   client: http_gun.Client,
   prepared: llm_wire.Prepared(o),
@@ -309,10 +313,6 @@ fn collect_before(
 
 // --- a custom adapter --------------------------------------------------------
 
-type AcmeState {
-  AcmeState(text: String, usage: Option(message.Usage), done: Bool)
-}
-
 /// A provider the built-in adapters do not cover: it streams `delta`
 /// events and ends with `done`. The key stays inside the header closure.
 pub fn acme_config(api_key: String) -> llm_wire.Config {
@@ -320,7 +320,9 @@ pub fn acme_config(api_key: String) -> llm_wire.Config {
     message.Custom("acme"),
     "https://llm.acme.test/v1",
     acme_encode,
-    fn() { provider.reducer(AcmeState("", None, False), acme_step, acme_end) },
+    fn() {
+      provider.reducer("", acme_step, starts_hosted_tool: fn(_) { False })
+    },
   )
   |> provider.with_headers(fn() { [#("authorization", "Bearer " <> api_key)] })
   |> provider.config
@@ -349,37 +351,23 @@ fn acme_encode(
   ))
 }
 
-fn acme_step(
-  state: AcmeState,
-  event: provider.Event,
-) -> Result(#(AcmeState, List(message.Progress)), error.Error) {
+/// The state is the text so far.
+fn acme_step(text: String, event: provider.Event) -> provider.Step(String) {
   case event.event {
     Some("delta") ->
-      Ok(
-        #(AcmeState(..state, text: state.text <> event.data), [
-          message.TextDelta("0", event.data),
-        ]),
-      )
+      provider.continue(text <> event.data, [message.TextDelta("0", event.data)])
     Some("done") ->
       case int.parse(event.data) {
-        Ok(tokens) -> {
-          let usage = message.Usage(0, tokens, tokens, None, None, None)
-          Ok(
-            #(AcmeState(..state, usage: Some(usage), done: True), [
-              message.UsageUpdate(usage),
-            ]),
+        Ok(tokens) ->
+          provider.end(
+            provider.text(text),
+            Some(message.Usage(0, tokens, tokens, None, None, None)),
+            [],
           )
-        }
-        Error(Nil) -> Error(error.Protocol("done carries a token count"))
+        Error(Nil) ->
+          provider.reject(error.Protocol("done carries a token count"), [])
       }
-    _ -> Ok(#(state, []))
-  }
-}
-
-fn acme_end(state: AcmeState) -> Option(provider.Terminal) {
-  case state.done {
-    True -> Some(provider.text(state.text, state.usage))
-    False -> None
+    _ -> provider.continue(text, [])
   }
 }
 

@@ -167,7 +167,8 @@ pub fn classification_error_with_an_unreadable_body_keeps_its_status_test() {
     failure
   }
   let failure = respond(503)
-  let assert error.Status(status: 503, body: "", ..) = failure.error
+  let assert error.Status(status: 503, body: error.UnreadBody, ..) =
+    failure.error
   llm_wire.advise(failure)
   |> should.equal(llm_wire.RetryAdvice(
     llm_wire.MayHelp,

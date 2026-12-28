@@ -185,7 +185,7 @@ pub fn signed_history_and_repeated_ids_stay_with_their_caller_owned_round_test()
 // --- a custom adapter that owns its replay data --------------------------------
 
 type State {
-  State(text: String, calls: List(message.ToolCall), done: Bool)
+  State(text: String, calls: List(message.ToolCall))
 }
 
 /// A custom adapter, ported from the former `external_provider` fixture.
@@ -193,7 +193,7 @@ type State {
 /// replays that data after checking it against the turn.
 fn replaying_adapter(identity: message.Provider) -> llm_wire.Config {
   provider.new(identity, "https://custom.example/v1", encode, fn() {
-    provider.reducer(State("", [], False), step, terminal)
+    provider.reducer(State("", []), step, starts_hosted_tool: fn(_) { False })
   })
   |> provider.with_headers(fn() { [#("X-Fixture", "fourth")] })
   |> provider.config
@@ -300,50 +300,36 @@ fn restore(
   )
 }
 
-fn step(
-  state: State,
-  event: provider.Event,
-) -> Result(#(State, List(message.Progress)), error.Error) {
+fn step(state: State, event: provider.Event) -> provider.Step(State) {
   case event.event {
     Some("text") ->
-      Ok(
-        #(State(..state, text: state.text <> event.data), [
-          message.TextDelta("0", event.data),
-        ]),
-      )
+      provider.continue(State(..state, text: state.text <> event.data), [
+        message.TextDelta("0", event.data),
+      ])
     Some("tool") ->
       case string.split(event.data, "|") {
-        [id, name, arguments] ->
-          Ok(
-            #(
-              State(
-                ..state,
-                calls: list.append(state.calls, [
-                  message.tool_call(id, name, arguments),
-                ]),
-              ),
-              [],
-            ),
-          )
-        _ -> Error(error.Protocol("Malformed fixture tool event"))
+        [id, name, arguments] -> {
+          let call = message.tool_call(id, name, arguments)
+          let calls = list.append(state.calls, [call])
+          provider.continue(State(..state, calls:), [])
+        }
+        _ -> provider.reject(error.Protocol("Malformed fixture tool event"), [])
       }
-    Some("done") -> Ok(#(State(..state, done: True), []))
-    _ -> Ok(#(state, []))
+    Some("done") -> provider.end(terminal(state), None, [])
+    _ -> provider.continue(state, [])
   }
 }
 
-fn terminal(state: State) -> Option(provider.Terminal) {
-  case state.done, state.calls {
-    False, _ -> None
-    True, [] -> Some(provider.text(state.text, None))
-    True, calls ->
-      Some(provider.tool_calls(
+fn terminal(state: State) -> provider.Terminal {
+  case state.calls {
+    [] -> provider.text(state.text)
+    calls ->
+      provider.tool_calls(
         state.text,
         calls,
         Some("response-fourth"),
         Some(json.to_string(assistant_calls(state.text, calls))),
-        None,
-      ))
+      )
   }
 }
 

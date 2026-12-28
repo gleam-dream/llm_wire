@@ -26,9 +26,7 @@ pub opaque type Reducer {
     calls: List(message.ToolCall),
     total_text_bytes: Int,
     total_argument_bytes: Int,
-    terminal_outcome: Option(adapter.Terminal),
     response_id: Option(String),
-    usage: Option(message.Usage),
     provider_parts: List(String),
   )
 }
@@ -40,36 +38,18 @@ pub fn new(limits: limits.Limits) -> Reducer {
     calls: [],
     total_text_bytes: 0,
     total_argument_bytes: 0,
-    terminal_outcome: None,
     response_id: None,
-    usage: None,
     provider_parts: [],
   )
-}
-
-pub fn terminal(reducer: Reducer) -> Option(adapter.Terminal) {
-  reducer.terminal_outcome
-}
-
-/// The Gemini reducer recognises no provider-hosted tool, and application
-/// function calls run only in the application, so a failure it reports never
-/// leaves a hosted effect unknown.
-fn failed(reducer: Reducer, problem: error.Error) -> adapter.Terminal {
-  adapter.Failed(problem, reducer.usage, False)
 }
 
 pub fn step(
   reducer: Reducer,
   event: sse.ServerSentEvent,
 ) -> adapter.Step(Reducer) {
-  case reducer.terminal_outcome, string.trim(event.data) {
-    Some(_), _ ->
-      adapter.Step(
-        None,
-        Error(error.Protocol("Event received after stream terminal")),
-      )
-    None, "" -> adapter.Step(None, Ok(#(reducer, [])))
-    None, data -> handle_json_chunk(reducer, data)
+  case string.trim(event.data) {
+    "" -> adapter.continue(reducer, [])
+    data -> handle_json_chunk(reducer, data)
   }
 }
 
@@ -77,15 +57,17 @@ fn handle_json_chunk(reducer: Reducer, data: String) -> adapter.Step(Reducer) {
   // `EventBytes` already bounds the text.
   case value.parse(data, value.unlimited()) {
     Error(_) ->
-      adapter.Step(
-        None,
-        Error(error.Protocol("Malformed Google response JSON")),
-      )
+      adapter.reject(error.Protocol("Malformed Google response JSON"), [])
     Ok(payload) -> {
-      // Read before the rest of the payload, which may be refused.
-      let usage = reported_usage(payload)
-      let reducer = Reducer(..reducer, usage: option.or(usage, reducer.usage))
-      adapter.Step(usage, process_google_payload(reducer, payload, usage))
+      let usage = case reported_usage(payload) {
+        Some(usage) -> [message.UsageUpdate(usage)]
+        None -> []
+      }
+      case process_google_payload(reducer, payload) {
+        Ok(#(next, progress)) ->
+          adapter.Step(list.append(usage, progress), False, next)
+        Error(problem) -> adapter.reject(problem, usage)
+      }
     }
   }
 }
@@ -93,11 +75,13 @@ fn handle_json_chunk(reducer: Reducer, data: String) -> adapter.Step(Reducer) {
 fn process_google_payload(
   reducer: Reducer,
   payload: Value,
-  usage: Option(message.Usage),
-) -> Result(#(Reducer, List(message.Progress)), error.Error) {
-  // 1. Check for top-level error object: {"error": {"code": 400, "message": "...", "status": "..."}}
-  case get_field(payload, "error") {
-    Ok(error_obj) -> {
+) -> Result(#(adapter.Next(Reducer), List(message.Progress)), error.Error) {
+  let block_reason =
+    get_field(payload, "promptFeedback")
+    |> result.try(get_field(_, "blockReason"))
+    |> result.try(get_string)
+  case get_field(payload, "error"), block_reason {
+    Ok(error_obj), _ -> {
       let message =
         get_field(error_obj, "message")
         |> result.try(get_string)
@@ -106,94 +90,45 @@ fn process_google_payload(
         get_field(error_obj, "status")
         |> result.try(get_string)
         |> option.from_result
-      let outcome = failed(reducer, error.Provider(status, message))
-      Ok(#(Reducer(..reducer, terminal_outcome: Some(outcome)), []))
+      Ok(#(adapter.Ended(adapter.Failed(error.Provider(status, message))), []))
     }
-    Error(Nil) -> {
-      // 2. Check for promptFeedback block: {"promptFeedback": {"blockReason": "SAFETY"}}
-      case get_field(payload, "promptFeedback") {
-        Ok(feedback) ->
-          case get_field(feedback, "blockReason") |> result.try(get_string) {
-            Ok(reason) -> {
-              let outcome =
-                failed(reducer, error.ContentFiltered(error.InPrompt, reason))
-              Ok(#(Reducer(..reducer, terminal_outcome: Some(outcome)), []))
-            }
-            Error(Nil) -> process_candidates(reducer, payload, usage)
-          }
-        Error(Nil) -> process_candidates(reducer, payload, usage)
-      }
+    Error(Nil), Ok(reason) -> {
+      let problem = error.ContentFiltered(error.InPrompt, reason)
+      Ok(#(adapter.Ended(adapter.Failed(problem)), []))
     }
+    Error(Nil), Error(Nil) -> process_candidates(reducer, payload)
   }
 }
 
 fn process_candidates(
   reducer: Reducer,
   payload: Value,
-  usage: Option(message.Usage),
-) -> Result(#(Reducer, List(message.Progress)), error.Error) {
+) -> Result(#(adapter.Next(Reducer), List(message.Progress)), error.Error) {
   let response_id =
     get_field(payload, "responseId")
     |> result.try(get_string)
     |> option.from_result
-  let current_response_id = case response_id {
-    Some(_) -> response_id
-    None -> reducer.response_id
-  }
-
-  let usage_progress = case usage {
-    Some(usage) -> [message.UsageUpdate(usage)]
-    None -> []
-  }
-
-  // Extract candidates list
-  case get_field(payload, "candidates") {
-    Error(Nil) -> {
-      // Chunk may contain only usage or metadata without candidates
-      Ok(#(Reducer(..reducer, response_id: current_response_id), usage_progress))
-    }
-    Ok(candidates_val) -> {
-      use candidates <- result.try(case get_list(candidates_val) {
-        Ok(items) -> Ok(items)
-        Error(Nil) -> Error(error.Protocol("candidates field must be an array"))
-      })
-
-      case candidates {
-        [] ->
-          Ok(#(
-            Reducer(..reducer, response_id: current_response_id),
-            usage_progress,
-          ))
-        [first_candidate, ..] -> {
-          // Process parts of the primary candidate
-          use #(reducer_after_parts, part_progress) <- result.try(
-            process_candidate_content(reducer, first_candidate),
-          )
-
-          // Process finishReason if present
-          let finish_reason =
-            get_field(first_candidate, "finishReason")
-            |> result.try(get_string)
-            |> option.from_result
-
-          let final_reducer =
-            Reducer(..reducer_after_parts, response_id: current_response_id)
-
-          case finish_reason {
-            None ->
-              Ok(#(final_reducer, list.append(usage_progress, part_progress)))
-            Some(reason) -> {
-              use terminated_reducer <- result.try(apply_finish_reason(
-                final_reducer,
-                reason,
-              ))
-              Ok(#(
-                terminated_reducer,
-                list.append(usage_progress, part_progress),
-              ))
-            }
-          }
-        }
+    |> option.or(reducer.response_id)
+  let reducer = Reducer(..reducer, response_id:)
+  use candidates <- result.try(case get_field(payload, "candidates") {
+    // Chunk may contain only usage or metadata without candidates
+    Error(Nil) -> Ok([])
+    Ok(value) ->
+      get_list(value)
+      |> result.replace_error(error.Protocol(
+        "candidates field must be an array",
+      ))
+  })
+  case candidates {
+    [] -> Ok(#(adapter.Continue(reducer), []))
+    [candidate, ..] -> {
+      use #(reducer, progress) <- result.map(process_candidate_content(
+        reducer,
+        candidate,
+      ))
+      case get_field(candidate, "finishReason") |> result.try(get_string) {
+        Error(Nil) -> #(adapter.Continue(reducer), progress)
+        Ok(reason) -> #(adapter.Ended(ending(reducer, reason)), progress)
       }
     }
   }
@@ -446,30 +381,23 @@ fn process_function_call(
   }
 }
 
-fn apply_finish_reason(
-  reducer: Reducer,
-  reason: String,
-) -> Result(Reducer, error.Error) {
+fn ending(reducer: Reducer, reason: String) -> adapter.Terminal {
   case reason {
     "STOP" -> {
       case reducer.calls {
         [] -> {
-          let outcome = adapter.Text(reducer.text_buffer, reducer.usage)
-          Ok(Reducer(..reducer, terminal_outcome: Some(outcome)))
+          adapter.Text(reducer.text_buffer)
         }
         _ -> {
-          let outcome =
-            adapter.ToolCalls(
-              reducer.text_buffer,
-              list.reverse(reducer.calls),
-              reducer.response_id,
-              Some(
-                json.array(list.reverse(reducer.provider_parts), json.string)
-                |> json.to_string,
-              ),
-              reducer.usage,
-            )
-          Ok(Reducer(..reducer, terminal_outcome: Some(outcome)))
+          adapter.ToolCalls(
+            reducer.text_buffer,
+            list.reverse(reducer.calls),
+            reducer.response_id,
+            Some(
+              json.array(list.reverse(reducer.provider_parts), json.string)
+              |> json.to_string,
+            ),
+          )
         }
       }
     }
@@ -477,9 +405,7 @@ fn apply_finish_reason(
     // finished, which is the output limit for one request.
     "MAX_TOKENS" | "CONTINUATION" -> {
       let calls = list.reverse(reducer.calls)
-      let outcome =
-        adapter.OutputLimited(reducer.text_buffer, calls, reducer.usage)
-      Ok(Reducer(..reducer, terminal_outcome: Some(outcome)))
+      adapter.OutputLimited(reducer.text_buffer, calls)
     }
     // The safety, recitation, blocklist, sensitive-data and escalation
     // filters (Gemini `FinishReason`).
@@ -492,9 +418,7 @@ fn apply_finish_reason(
     | "IMAGE_PROHIBITED_CONTENT"
     | "IMAGE_RECITATION"
     | "ESCALATION" -> {
-      let outcome =
-        failed(reducer, error.ContentFiltered(error.InOutput, reason))
-      Ok(Reducer(..reducer, terminal_outcome: Some(outcome)))
+      adapter.Failed(error.ContentFiltered(error.InOutput, reason))
     }
     // Faults the provider names: a malformed or unexpected function call,
     // a tool loop, a missing thought signature, a malformed response, an
@@ -509,28 +433,16 @@ fn apply_finish_reason(
     | "NO_IMAGE"
     | "IMAGE_OTHER"
     | "PUP_LIMITED_DISABLED" -> {
-      let outcome =
-        failed(
-          reducer,
-          error.Provider(
-            Some(reason),
-            "Google generation stopped with reason: " <> reason,
-          ),
-        )
-      Ok(Reducer(..reducer, terminal_outcome: Some(outcome)))
+      adapter.Failed(error.Provider(
+        Some(reason),
+        "Google generation stopped with reason: " <> reason,
+      ))
     }
     // `OTHER` is Gemini's own unknown reason, and any other value was added
     // after this version: the caller decides what it means.
     other -> {
       let calls = list.reverse(reducer.calls)
-      let outcome =
-        adapter.UnrecognizedStop(
-          other,
-          reducer.text_buffer,
-          calls,
-          reducer.usage,
-        )
-      Ok(Reducer(..reducer, terminal_outcome: Some(outcome)))
+      adapter.UnrecognizedStop(other, reducer.text_buffer, calls)
     }
   }
 }

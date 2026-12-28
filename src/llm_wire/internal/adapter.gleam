@@ -2,15 +2,13 @@
 //// built-in adapters build them directly.
 
 import gleam/json
-import gleam/list
-import gleam/option.{type Option, None, Some}
-import gleam/result
+import gleam/option.{type Option}
 import json/blueprint/codec
 import llm_wire/cache
 import llm_wire/error.{type Error, type PrepareError}
 import llm_wire/internal/limits.{type Limits}
 import llm_wire/internal/sse
-import llm_wire/message.{type Message, type Progress, type ToolCall, type Usage}
+import llm_wire/message.{type Message, type Progress, type ToolCall}
 import llm_wire/thinking
 
 /// The admitted request an adapter encodes. Tools and output format are
@@ -54,44 +52,49 @@ pub type Encoded {
 pub type Event =
   sse.ServerSentEvent
 
-/// How a reducer's response ended.
+/// How the provider ended its response.
 pub type Terminal {
-  Text(text: String, usage: Option(Usage))
+  Text(text: String)
   ToolCalls(
     text: String,
     calls: List(ToolCall),
     response_id: Option(String),
     provider_data: Option(String),
-    usage: Option(Usage),
   )
-  OutputLimited(
-    partial_text: String,
-    partial_calls: List(ToolCall),
-    usage: Option(Usage),
-  )
-  Refusal(reason: String, usage: Option(Usage))
+  OutputLimited(partial_text: String, partial_calls: List(ToolCall))
+  Refusal(reason: String)
   /// The provider ended with a stop reason the adapter does not know.
   UnrecognizedStop(
     reason: String,
     partial_text: String,
     partial_calls: List(ToolCall),
-    usage: Option(Usage),
   )
   /// The provider reported a failure as the end of its response.
-  /// `effect_unknown` is the reducer's report that a provider-hosted effect
-  /// had started, so the failure leaves its outcome unknown.
-  Failed(error: Error, usage: Option(Usage), effect_unknown: Bool)
+  Failed(error: Error)
 }
 
-/// What one event did. `usage` stands beside the result, not inside it: the
-/// tokens are spent even when the event is refused, so a step that fails
-/// still says what usage it saw.
+/// What one event showed. The facts stand beside what happens next, so they
+/// count even when the event is refused.
 pub type Step(state) {
-  Step(usage: Option(Usage), next: Result(#(state, List(Progress)), Error))
+  Step(
+    /// Usage included: a `UsageUpdate` is the counts so far.
+    progress: List(Progress),
+    /// Whether the event started a tool that the provider runs itself.
+    hosted_tool: Bool,
+    next: Next(state),
+  )
+}
+
+pub type Next(state) {
+  Continue(state)
+  /// The provider finished. No state is left, so nothing can follow.
+  Ended(Terminal)
+  /// The event is not acceptable, and the provider had not finished.
+  Rejected(Error)
 }
 
 pub type Reducer {
-  Reducer(step: fn(Event) -> Step(Reducer), terminal: fn() -> Option(Terminal))
+  Reducer(step: fn(Event) -> Step(Reducer))
 }
 
 pub opaque type Adapter {
@@ -108,55 +111,31 @@ pub opaque type Adapter {
   )
 }
 
-/// A reducer whose step reports the usage it saw.
-pub fn reducer(
-  state: state,
-  step: fn(state, Event) -> Step(state),
-  terminal: fn(state) -> Option(Terminal),
-) -> Reducer {
-  Reducer(
-    step: fn(event) {
-      let Step(usage:, next:) = step(state, event)
-      Step(usage:, next: {
-        use #(next_state, progress) <- result.map(next)
-        #(reducer(next_state, step, terminal), progress)
-      })
-    },
-    terminal: fn() { terminal(state) },
-  )
+pub fn reducer(state: state, step: fn(state, Event) -> Step(state)) -> Reducer {
+  Reducer(step: fn(event) {
+    let Step(progress:, hosted_tool:, next:) = step(state, event)
+    Step(progress:, hosted_tool:, next: case next {
+      Continue(state) -> Continue(reducer(state, step))
+      Ended(terminal) -> Ended(terminal)
+      Rejected(problem) -> Rejected(problem)
+    })
+  })
 }
 
-/// A custom adapter's step. It reports usage in its terminal or as a
-/// `UsageUpdate`; the terminal's count is the later one.
-pub fn custom_step(
-  next: Result(#(state, List(Progress)), Error),
-  terminal: fn(state) -> Option(Terminal),
-) -> Step(state) {
-  let usage = case next {
-    Error(_) -> None
-    Ok(#(state, progress)) ->
-      option.then(terminal(state), terminal_usage)
-      |> option.or(
-        list.fold(progress, None, fn(last, item) {
-          case item {
-            message.UsageUpdate(usage) -> Some(usage)
-            _ -> last
-          }
-        }),
-      )
-  }
-  Step(usage:, next:)
+pub fn continue(state: state, progress: List(Progress)) -> Step(state) {
+  Step(progress:, hosted_tool: False, next: Continue(state))
 }
 
-fn terminal_usage(terminal: Terminal) -> Option(Usage) {
-  case terminal {
-    Text(usage:, ..)
-    | ToolCalls(usage:, ..)
-    | OutputLimited(usage:, ..)
-    | Refusal(usage:, ..)
-    | UnrecognizedStop(usage:, ..)
-    | Failed(usage:, ..) -> usage
-  }
+pub fn end(terminal: Terminal, progress: List(Progress)) -> Step(state) {
+  Step(progress:, hosted_tool: False, next: Ended(terminal))
+}
+
+pub fn reject(problem: Error, progress: List(Progress)) -> Step(state) {
+  Step(progress:, hosted_tool: False, next: Rejected(problem))
+}
+
+pub fn hosted_tool_started(step: Step(state)) -> Step(state) {
+  Step(..step, hosted_tool: True)
 }
 
 pub fn new(

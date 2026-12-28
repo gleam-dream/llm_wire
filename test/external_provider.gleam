@@ -15,17 +15,6 @@ type Turn {
   Turn(text: String, calls: List(message.ToolCall))
 }
 
-type State {
-  State(
-    text: String,
-    calls: List(message.ToolCall),
-    done: Bool,
-    limited: Bool,
-    refusal: Option(String),
-    failure: Option(error.Error),
-  )
-}
-
 /// The fixture adapter at `endpoint`, named `scripted-fourth`.
 pub fn adapter(endpoint: String) -> provider.Adapter {
   configured_adapter(endpoint, message.Custom("scripted-fourth"))
@@ -41,7 +30,7 @@ fn configured_adapter(
   identity: message.Provider,
 ) -> provider.Adapter {
   provider.new(identity, endpoint, encode_request, fn() {
-    provider.reducer(State("", [], False, False, None, None), step, terminal)
+    provider.reducer(Turn("", []), step, starts_hosted_tool: fn(_) { False })
   })
   |> provider.with_headers(fn() { [#("X-Fixture", "fourth")] })
 }
@@ -156,64 +145,52 @@ fn assistant_calls(text: String, calls: List(message.ToolCall)) -> json.Json {
   ])
 }
 
-fn step(
-  state: State,
-  event: provider.Event,
-) -> Result(#(State, List(message.Progress)), error.Error) {
+fn step(turn: Turn, event: provider.Event) -> provider.Step(Turn) {
   case event.event {
-    Some("text") -> {
-      let next = State(..state, text: state.text <> event.data)
-      Ok(#(next, [message.TextDelta("0", event.data)]))
-    }
-    Some("tool") -> {
-      use call <- result.try(parse_call(event.data))
-      Ok(#(State(..state, calls: list.append(state.calls, [call])), []))
-    }
-    Some("done") -> Ok(#(State(..state, done: True), []))
+    Some("text") ->
+      provider.continue(Turn(..turn, text: turn.text <> event.data), [
+        message.TextDelta("0", event.data),
+      ])
+    Some("tool") ->
+      case parse_call(event.data) {
+        Ok(call) ->
+          provider.continue(
+            Turn(..turn, calls: list.append(turn.calls, [call])),
+            [],
+          )
+        Error(problem) -> provider.reject(problem, [])
+      }
+    Some("done") -> provider.end(finished(turn), None, [])
     Some("oversized_done") ->
-      Ok(
-        #(State(..state, text: event.data, done: True), [
-          message.TextDelta("0", event.data),
-        ]),
-      )
-    Some("long_id") -> Ok(#(state, [message.TextDelta(event.data, "x")]))
+      provider.end(finished(Turn(..turn, text: event.data)), None, [
+        message.TextDelta("0", event.data),
+      ])
+    Some("long_id") ->
+      provider.continue(turn, [message.TextDelta(event.data, "x")])
     Some("batch_over_limit") ->
-      Ok(
-        #(state, [
-          message.TextDelta("0", "ok"),
-          message.TextDelta("0", event.data),
-        ]),
-      )
+      provider.continue(turn, [
+        message.TextDelta("0", "ok"),
+        message.TextDelta("0", event.data),
+      ])
     Some("metadata_tool") -> {
       let call = message.tool_call("call-1", "calc", "{\"x\":7}")
-      Ok(
-        #(
-          State(
-            ..state,
-            calls: [message.ToolCall(..call, provider_state: Some(event.data))],
-            done: True,
-          ),
-          [],
-        ),
-      )
+      let calls = [message.ToolCall(..call, provider_state: Some(event.data))]
+      provider.end(finished(Turn(..turn, calls:)), None, [])
     }
-    Some("limited") -> Ok(#(State(..state, done: True, limited: True), []))
-    Some("refusal") ->
-      Ok(#(State(..state, done: True, refusal: Some(event.data)), []))
+    Some("limited") ->
+      provider.end(provider.output_limited(turn.text, turn.calls), None, [])
+    Some("refusal") -> provider.end(provider.refused(event.data), None, [])
     Some("failure") ->
-      Ok(
-        #(
-          State(
-            ..state,
-            done: True,
-            failure: Some(error.Provider(Some("fixture"), event.data)),
-          ),
-          [],
-        ),
+      provider.end(
+        provider.failed(error.Provider(Some("fixture"), event.data)),
+        None,
+        [],
       )
     Some("extension") ->
-      Ok(#(state, [message.UnrecognizedEvent("scripted-fourth", event.data)]))
-    _ -> Ok(#(state, []))
+      provider.continue(turn, [
+        message.UnrecognizedEvent("scripted-fourth", event.data),
+      ])
+    _ -> provider.continue(turn, [])
   }
 }
 
@@ -231,22 +208,16 @@ fn parse_call(raw: String) -> Result(message.ToolCall, error.Error) {
   }
 }
 
-fn terminal(state: State) -> Option(provider.Terminal) {
-  case state.done, state.failure, state.refusal, state.limited, state.calls {
-    False, _, _, _, _ -> None
-    True, Some(failure), _, _, _ -> Some(provider.failed(failure, None))
-    True, None, Some(reason), _, _ -> Some(provider.refused(reason, None))
-    True, None, None, True, _ ->
-      Some(provider.output_limited(state.text, state.calls, None))
-    True, None, None, False, [] -> Some(provider.text(state.text, None))
-    True, None, None, False, calls ->
-      Some(provider.tool_calls(
-        state.text,
+fn finished(turn: Turn) -> provider.Terminal {
+  case turn.calls {
+    [] -> provider.text(turn.text)
+    calls ->
+      provider.tool_calls(
+        turn.text,
         calls,
         Some("response-fourth"),
-        Some(assistant_calls(state.text, calls) |> json.to_string),
-        None,
-      ))
+        Some(assistant_calls(turn.text, calls) |> json.to_string),
+      )
   }
 }
 

@@ -49,7 +49,7 @@ pub fn a_crashing_owner_fails_the_call_without_ending_the_caller_test() {
         provider.reducer(
           Nil,
           fn(_, _) { panic as "controlled reducer exception" },
-          fn(_) { None },
+          starts_hosted_tool: fn(_) { False },
         )
       },
     )

@@ -29,7 +29,13 @@ pub fn main() -> Nil {
   let limited =
     testing.failure(
       message.OpenAI,
-      error.Status(429, None, None, "slow down", Some(duration.seconds(2))),
+      error.Status(
+        429,
+        None,
+        None,
+        error.WholeBody("slow down"),
+        Some(duration.seconds(2)),
+      ),
     )
   // The provider named a wait: the caller may snooze without counting an
   // attempt, up to a cap of its own snoozes.
@@ -41,7 +47,10 @@ pub fn main() -> Nil {
 
   // No named wait: the caller's own backoff applies.
   let unavailable =
-    testing.failure(message.OpenAI, error.Status(503, None, None, "busy", None))
+    testing.failure(
+      message.OpenAI,
+      error.Status(503, None, None, error.WholeBody("busy"), None),
+    )
   let assert llm_wire.RetryAdvice(
     prospect: llm_wire.MayHelp,
     delay: llm_wire.Backoff,

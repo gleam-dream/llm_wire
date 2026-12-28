@@ -11,14 +11,12 @@ import llm_wire
 import llm_wire/anthropic as anthropic_options
 import llm_wire/google as google_options
 import llm_wire/internal/adapter
-import llm_wire/internal/anthropic
-import llm_wire/internal/google
 import llm_wire/internal/limits
-import llm_wire/internal/openai
 import llm_wire/internal/sse
 import llm_wire/message
 import llm_wire/openai as openai_options
 import llm_wire/testing
+import reading
 
 pub fn complete_provider_interactions_survive_every_byte_split_test() {
   openai_interaction_splits()
@@ -35,16 +33,16 @@ fn openai_interaction_splits() {
   check_session_fragments(raw, message.OpenAI)
   check_splits(raw, fn(events) {
     let assert Ok(reducer) =
-      list.fold(events, Ok(openai.new(limits.default())), fn(acc, event) {
+      list.fold(events, Ok(reading.openai(limits.default())), fn(acc, event) {
         use current <- result.try(acc)
-        openai.step(current, event).next
+        reading.step(current, event)
         |> result.map(fn(pair) {
           let #(next, _) = pair
           next
         })
       })
-    openai.terminal(reducer)
-    |> should.equal(Some(adapter.Text("oé🦊", None)))
+    reading.terminal(reducer)
+    |> should.equal(Some(adapter.Text("oé🦊")))
   })
 }
 
@@ -59,18 +57,18 @@ fn anthropic_interaction_splits() {
   check_session_fragments(raw, message.Anthropic)
   check_splits(raw, fn(events) {
     let assert Ok(reducer) =
-      list.fold(events, Ok(anthropic.new(limits.default())), fn(acc, event) {
+      list.fold(events, Ok(reading.anthropic(limits.default())), fn(acc, event) {
         use current <- result.try(acc)
-        anthropic.step(current, event).next
+        reading.step(current, event)
         |> result.map(fn(pair) {
           let #(next, _) = pair
           next
         })
       })
-    anthropic.terminal(reducer)
-    |> should.equal(
-      Some(adapter.Text("oé🦊", Some(message.Usage(1, 1, 2, None, None, None)))),
-    )
+    reading.terminal(reducer)
+    |> should.equal(Some(adapter.Text("oé🦊")))
+    assert reading.usage(reducer)
+      == Some(message.Usage(1, 1, 2, None, None, None))
   })
 }
 
@@ -81,16 +79,16 @@ fn google_interaction_splits() {
   check_session_fragments(raw, message.Google)
   check_splits(raw, fn(events) {
     let assert Ok(reducer) =
-      list.fold(events, Ok(google.new(limits.default())), fn(acc, event) {
+      list.fold(events, Ok(reading.google(limits.default())), fn(acc, event) {
         use current <- result.try(acc)
-        google.step(current, event).next
+        reading.step(current, event)
         |> result.map(fn(pair) {
           let #(next, _) = pair
           next
         })
       })
-    google.terminal(reducer)
-    |> should.equal(Some(adapter.Text("oé🦊", None)))
+    reading.terminal(reducer)
+    |> should.equal(Some(adapter.Text("oé🦊")))
   })
 }
 

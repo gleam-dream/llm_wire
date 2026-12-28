@@ -29,8 +29,6 @@ pub fn byte_by_byte_split_test() {
     sse.ServerSentEvent(
       event: Some("message"),
       data: "{\"text\": \"hello 🚀 world\"}",
-      id: None,
-      retry: None,
     ),
   ])
 }
@@ -43,20 +41,13 @@ pub fn representative_frames_survive_every_single_byte_boundary_test() {
         sse.ServerSentEvent(
           event: Some("response.output_text.delta"),
           data: "{\"delta\":\"left 🚀 right\"}",
-          id: None,
-          retry: None,
         ),
       ],
     ),
     #(
       ": keepalive\r\nevent: usage\r\ndata: first\r\ndata: second\r\nid: m-1\r\nretry: 3000\r\n\r\n",
       [
-        sse.ServerSentEvent(
-          event: Some("usage"),
-          data: "first\nsecond",
-          id: Some("m-1"),
-          retry: Some(3000),
-        ),
+        sse.ServerSentEvent(event: Some("usage"), data: "first\nsecond"),
       ],
     ),
   ]
@@ -104,7 +95,7 @@ pub fn finish_uncommitted_event_test() {
   let assert Ok(events) = sse.finish(framer2)
   events
   |> should.equal([
-    sse.ServerSentEvent(event: None, data: "final line", id: None, retry: None),
+    sse.ServerSentEvent(event: None, data: "final line"),
   ])
 }
 
@@ -164,7 +155,7 @@ pub fn long_line_in_small_chunks_is_scanned_in_linear_time_test() {
   let elapsed = monotonic_time(millisecond) - started
   events
   |> should.equal([
-    sse.ServerSentEvent(event: None, data: payload, id: None, retry: None),
+    sse.ServerSentEvent(event: None, data: payload),
   ])
   { elapsed < 1000 } |> should.be_true
 }
@@ -214,7 +205,7 @@ pub fn feed_partial_keeps_events_before_invalid_utf8_test() {
     sse.feed_partial(framer, <<"data: one\n\ndata: ":utf8, 0xff, "\n\n":utf8>>)
   events
   |> should.equal([
-    sse.ServerSentEvent(event: None, data: "one", id: None, retry: None),
+    sse.ServerSentEvent(event: None, data: "one"),
   ])
   result |> should.equal(Error(error.Protocol("Invalid UTF-8 in SSE stream")))
 }
@@ -236,4 +227,11 @@ pub fn feed_partial_keeps_events_up_to_the_event_count_bound_test() {
     sse.feed_partial(framer, <<"data: one\n\ndata: two\n\n":utf8>>)
   list.length(events) |> should.equal(1)
   result |> should.equal(Error(error.LimitExceeded(limit.QueueCount, 1, 2)))
+}
+
+/// `id` and `retry` serve a client that reconnects; this one never does.
+pub fn a_frame_with_only_an_id_is_no_event_test() {
+  let assert Ok(#(_, events)) =
+    sse.new(limits.default()) |> sse.feed(<<"id: 7\nretry: 3000\n\n">>)
+  assert events == []
 }

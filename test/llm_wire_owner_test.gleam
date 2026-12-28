@@ -142,7 +142,7 @@ pub fn owner_concurrent_read_conflict_test() {
   owner.close(stream) |> should.equal(stream_types.ConsumerClosed)
   // The waiting reader is released with the cancellation terminal.
   let assert Ok(Ok(stream_types.StreamTerminal(
-    stream_types.StreamCancelledLocally(_),
+    stream_types.StreamCancelledLocally,
     _,
   ))) = process.receive(test_subject, 2000)
 }
@@ -398,7 +398,7 @@ pub fn owner_argument_disconnect_never_emits_partial_tool_call_test() {
   owner.feed_failure(
     stream,
     error.Http(reset),
-    stream_types.RequestMayHaveReachedProvider,
+    stream_types.MayHaveReachedProvider,
   )
   // Usage and argument progress may precede failure; a partial tool call must
   // never be returned as a completed call.
@@ -500,10 +500,10 @@ pub fn events_before_a_framing_failure_are_delivered_before_it_test() {
   let assert Ok(stream_types.NextProgress(message.TextDelta(_, "Hi!"))) =
     owner.next(stream, Some(1000))
   let assert Ok(stream_types.StreamTerminal(
-    stream_types.StreamFailed(error.Protocol(_), evidence),
-    _,
+    stream_types.StreamFailed(error.Protocol(_), _),
+    observed,
   )) = owner.next(stream, Some(1000))
-  evidence.semantic_progress_observed |> should.be_true
+  observed.output_started |> should.be_true
 }
 
 fn hosted_tool_started() -> BitArray {
@@ -512,18 +512,17 @@ fn hosted_tool_started() -> BitArray {
   >>
 }
 
-fn failed_classification(
-  stream: owner.Stream,
-) -> stream_types.RetryClassification {
-  let assert Ok(stream_types.StreamFailed(_, evidence)) =
-    read_to_terminal(stream)
-  evidence.classification
+fn failed_delivery(stream: owner.Stream) -> stream_types.Delivery {
+  let assert Ok(stream_types.StreamTerminal(
+    stream_types.StreamFailed(_, delivery),
+    observed,
+  )) = owner.next(stream, Some(1000))
+  assert observed.hosted_tool
+  delivery
 }
 
-/// After a hosted tool started, the failure that ends the call decides the
-/// classification: a provider-reported error keeps the reducer's
-/// EffectUnknown, an HTTP failure keeps the transport's classification, and
-/// an owner timer or limit failure reports RequestMayHaveReachedProvider.
+/// The failure that ends the call decides its delivery. That a hosted tool
+/// started stands beside it, whatever ended the call.
 pub fn the_failure_that_ends_the_call_decides_its_classification_test() {
   let start = fn(bounds, timeouts) {
     let assert Ok(stream) =
@@ -542,7 +541,7 @@ pub fn the_failure_that_ends_the_call_decides_its_classification_test() {
   owner.feed_chunk(stream, <<
     "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"failure\"}}\n\n":utf8,
   >>)
-  failed_classification(stream) |> should.equal(stream_types.EffectUnknown)
+  failed_delivery(stream) |> should.equal(stream_types.ResponseCompleted)
 
   // An HTTP failure ends the call.
   let stream = start(limits.default(), config.default_timeouts())
@@ -552,16 +551,16 @@ pub fn the_failure_that_ends_the_call_decides_its_classification_test() {
       http_error.RequestFailed(http_error.ConnectionReset),
       http_error.MaybeSent,
     )),
-    stream_types.RequestMayHaveReachedProvider,
+    stream_types.MayHaveReachedProvider,
   )
-  failed_classification(stream)
-  |> should.equal(stream_types.RequestMayHaveReachedProvider)
+  failed_delivery(stream)
+  |> should.equal(stream_types.MayHaveReachedProvider)
 
   // The owner's timer ends the call.
   let stream =
     start(limits.default(), owner_provider_helper.timeouts(100, None, None))
-  failed_classification(stream)
-  |> should.equal(stream_types.RequestMayHaveReachedProvider)
+  failed_delivery(stream)
+  |> should.equal(stream_types.MayHaveReachedProvider)
 
   // A limit ends the call.
   let stream =
@@ -570,13 +569,13 @@ pub fn the_failure_that_ends_the_call_decides_its_classification_test() {
       config.default_timeouts(),
     )
   owner.feed_chunk(stream, <<string.repeat("x", 300):utf8>>)
-  failed_classification(stream)
-  |> should.equal(stream_types.RequestMayHaveReachedProvider)
+  failed_delivery(stream)
+  |> should.equal(stream_types.MayHaveReachedProvider)
 }
 
-/// A progress event refused by the queue bound ends the call, even when the
-/// same event also completed the response.
-pub fn terminal_cannot_bypass_queue_admission_failure_test() {
+/// Nobody read, so the queue is full when the reply ends with its counts. The
+/// next read gets them, so they need no place and the paid reply stands.
+pub fn final_counts_need_no_place_in_a_full_queue_test() {
   let bounds =
     limits.default()
     |> limits.set(limit.QueueCount, 1)
@@ -596,17 +595,24 @@ pub fn terminal_cannot_bypass_queue_admission_failure_test() {
   owner.feed_chunk(stream, <<
     "event: response.output_item.done\ndata: {\"output_index\": 0, \"item_id\": \"item_1\"}\n\n":utf8,
   >>)
-  // The queue holds one TextDelta. response.completed with usage produces a
-  // UsageUpdate beyond the queue count limit and a nominal completed
-  // terminal; the admission failure remains authoritative.
+  // The queue holds one TextDelta when the update arrives.
   owner.feed_chunk(stream, <<
     "event: response.completed\ndata: {\"response\": {\"id\": \"resp_1\", \"status\": \"completed\", \"usage\": {\"input_tokens\": 1, \"output_tokens\": 1, \"total_tokens\": 2}}}\n\n":utf8,
   >>)
-  let assert Ok(stream_types.NextProgress(_)) = owner.next(stream, Some(1000))
+  assert owner.next(stream, Some(1000))
+    == Ok(
+      stream_types.NextProgress(
+        message.UsageUpdate(message.Usage(1, 1, 2, None, None, None)),
+      ),
+    )
+  let assert Ok(stream_types.NextProgress(message.TextDelta(..))) =
+    owner.next(stream, Some(1000))
+  owner.body_released(stream)
   let assert Ok(stream_types.StreamTerminal(
-    stream_types.StreamFailed(error.LimitExceeded(limit.QueueCount, _, _), _),
-    _,
+    stream_types.StreamFinished(stream_types.CompletedText("Hi")),
+    observed,
   )) = owner.next(stream, Some(1000))
+  assert observed.usage == Some(message.Usage(1, 1, 2, None, None, None))
   let _ = owner.close(stream)
   Nil
 }

@@ -2,6 +2,30 @@
 
 Release notes begin with the first published version ([ADR 0016](docs/adr/0016-record-unpublished-changes-in-adrs-not-a-changelog.md)). Present behavior lives in the design layer, and the reasons for each change live in the ADRs.
 
+## Unreleased
+
+### Breaking
+
+- **A custom adapter's step says what one event showed.** This changes `llm_wire/provider` for everyone who wrote an adapter; other callers change no code. `provider.reducer` takes a state and one function, which answers with `provider.continue`, `provider.end` or `provider.reject`. `provider.end` takes the final usage, which the endings such as `provider.text` took before. `provider.reducer` also asks for `starts_hosted_tool`, which says whether an event shows that the provider runs a tool itself. `provider.step`, `provider.terminal` and `provider.event` are gone. Read the [migration note](docs/MIGRATION.md) and [ADR 0035](docs/adr/0035-let-a-step-state-what-its-event-showed.md).
+- **`provider.Event` has no `id` and `retry`.** They serve a client that reconnects to a stream, and a provider call never reconnects. A custom adapter that read them must stop. See the [migration note](docs/MIGRATION.md).
+  - A frame with only an `id` line is no longer an event, as in the server-sent events standard.
+- **`error.Status` says how much of the body arrived.** Its `body` was a `String` and is now an `error.ErrorBody`: `WholeBody(text)`, `CutBody(arrived)` or `UnreadBody`. Classification and transcription do not read the body of an error; it was `""` there and is now `UnreadBody`. The compiler finds every place that reads or builds the body. See the [migration note](docs/MIGRATION.md).
+- **An error reply that breaks off keeps its status and its wait.** When a deadline, a dropped connection or a size limit cut the body of an error reply, the error was `DeadlineExceeded`, `Http` or `LimitExceeded`. It is now `error.Status` with the `Retry-After`, in every call type. In generation it also holds the part of the body that arrived ([ADR 0036](docs/adr/0036-report-an-error-reply-from-its-head.md)).
+  - **What it costs:** for a 429 whose body was cut, also before its first byte, `llm_wire.advise` answers `Unknown`, because the lost part may say that a quota is used up. It answered `MayHelp` after a deadline or a dropped connection. A caller who retries only on `MayHelp` stops retrying there. The wait is in the advice. Classification and transcription still answer `MayHelp`.
+  - The error no longer says what cut the body. `error.kind` and `error.name` change with it, in logs and stored records too. `Failure.sent` is `MaybeSent`, as before.
+- **`UsageUpdate` is a running total, and a read gets the newest.** Code that adds the updates together must take the last one instead. An update no longer takes a place in the progress queue, so a full queue cannot fail a call because of it. A slow reader sees fewer updates, and one can come before text that arrived earlier.
+
+### Changed
+
+- **An Anthropic stream reports its input tokens at the start.** It sends one more `UsageUpdate`, before the text, with a very small output count. A caller who closes the stream midway can now know them.
+- **The documentation says what is not reported.** `llm_wire.close` does not report the cost of a call. `Sent` names the hosted tools that LLM Wire does not see, such as Anthropic's `mcp_tool_use`; a successful outcome never says that a hosted tool ran.
+
+### Fixed
+
+- **`Failure.sent` is `MaybeSent` after every hosted tool that LLM Wire recognises.** It was `Completed` when the reply finished and was then refused, for example because its text did not decode.
+- **`Failure.partial_output` is `False` when no output had arrived.** It was `True` when OpenAI finished without text and the output did not decode.
+- **Malformed counts no longer fail a finished OpenAI reply.** `usage` is then the last readable report, or `None`.
+
 ## 0.8.0
 
 ### Breaking

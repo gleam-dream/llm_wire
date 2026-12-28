@@ -181,7 +181,7 @@ pub fn a_body_without_an_envelope_keeps_only_the_status_test() {
     status: 502,
     code: None,
     message: None,
-    body: found,
+    body: error.WholeBody(found),
     ..,
   ) = failure.error
   assert found == body

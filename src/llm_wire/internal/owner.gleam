@@ -19,8 +19,7 @@ import llm_wire/internal/limits.{type Limits}
 import llm_wire/internal/observe
 import llm_wire/internal/sse
 import llm_wire/internal/stream_types.{
-  type ReadError, type ReadResult, type RetryClassification,
-  type TerminalOutcome,
+  type Delivery, type ReadError, type ReadResult, type TerminalOutcome,
 }
 import llm_wire/internal/tool_def
 import llm_wire/limit
@@ -84,8 +83,13 @@ type Message {
   FeedEof
   BodyReleased
   ReadToEndBackstop
-  FeedFailure(error.Error, RetryClassification)
-  RequestWasSent
+  FeedFailure(error.Error, Delivery)
+  /// The next part of the body of an error reply.
+  FeedErrorBody(BitArray)
+  /// The body of an error reply ended, so the reply is complete.
+  ErrorReplyEnded
+  /// The response head arrived. `error_reply` is set for an error status.
+  RequestWasSent(error_reply: Option(stream_types.ErrorReply))
   TimerFired(timeout: error.Timeout)
   DownMessage(process.Down)
 }
@@ -100,7 +104,7 @@ type State {
     reducer: adapter.Reducer,
     admitted_tools: List(tool_def.Tool),
     tool_call_checks: tool.ToolCallChecks,
-    queue: List(ReadResult),
+    queue: List(message.Progress),
     queue_count: Int,
     queue_bytes: Int,
     pending_read: Option(PendingRead),
@@ -111,11 +115,16 @@ type State {
     idle_timer: Option(process.Timer),
     ending: Ending,
     response_bytes_received: Int,
-    semantic_progress_observed: Bool,
     progress_text_bytes: Int,
     progress_blocks: List(#(String, Int)),
     outstanding_read_credit: Bool,
-    last_usage: Option(message.Usage),
+    observed: stream_types.Observed,
+    /// An error status whose body is still being read.
+    error_reply: Option(stream_types.ErrorReply),
+    /// No read has been given the counts in `observed` yet. They replace each
+    /// other, so they wait here and never in the queue. A waiting reader gets
+    /// them at once, so while one waits this is `False`.
+    counts_unread: Bool,
     consumer_monitor: process.Monitor,
   )
 }
@@ -202,11 +211,12 @@ pub fn start(
           idle_timer: None,
           ending: Open,
           response_bytes_received: 0,
-          semantic_progress_observed: False,
           progress_text_bytes: 0,
           progress_blocks: [],
           outstanding_read_credit: True,
-          last_usage: None,
+          observed: stream_types.nothing_observed,
+          error_reply: None,
+          counts_unread: False,
           consumer_monitor: consumer_monitor,
         )
       transport.request_more()
@@ -348,13 +358,24 @@ pub fn body_released(stream: Stream) -> Nil {
 pub fn feed_failure(
   stream: Stream,
   failure: error.Error,
-  classification: RetryClassification,
+  delivery: Delivery,
 ) -> Nil {
-  process.send(stream.subject, FeedFailure(failure, classification))
+  process.send(stream.subject, FeedFailure(failure, delivery))
 }
 
-pub fn request_was_sent(stream: Stream) -> Nil {
-  process.send(stream.subject, RequestWasSent)
+pub fn feed_error_body(stream: Stream, bytes: BitArray) -> Nil {
+  process.send(stream.subject, FeedErrorBody(bytes))
+}
+
+pub fn error_reply_ended(stream: Stream) -> Nil {
+  process.send(stream.subject, ErrorReplyEnded)
+}
+
+pub fn request_was_sent(
+  stream: Stream,
+  error_reply: Option(stream_types.ErrorReply),
+) -> Nil {
+  process.send(stream.subject, RequestWasSent(error_reply:))
 }
 
 fn handle_message(state: State, msg: Message) -> actor.Next(State, Message) {
@@ -377,27 +398,48 @@ fn handle_message(state: State, msg: Message) -> actor.Next(State, Message) {
     FeedChunk(chunk) -> handle_chunk(state, chunk)
     FeedEof -> handle_eof(state)
     BodyReleased | ReadToEndBackstop -> end_reading(state)
-    FeedFailure(failure, classification) ->
+    FeedFailure(failure, delivery) ->
       case state.ending {
         ReadingToEnd(..) | Ended(_) -> actor.continue(state)
         Open -> {
           let cleaned = perform_cleanup(state)
-          finish(
-            cleaned,
-            stream_types.StreamFailed(
-              failure,
-              evidence(cleaned, classification),
-            ),
-          )
+          finish(cleaned, stream_types.StreamFailed(failure, delivery))
         }
       }
-    RequestWasSent -> {
+    FeedErrorBody(bytes) ->
+      case state.ending, state.error_reply {
+        Open, Some(reply) -> {
+          let error_reply =
+            Some(
+              stream_types.ErrorReply(..reply, body: <<
+                reply.body:bits,
+                bytes:bits,
+              >>),
+            )
+          actor.continue(State(..state, error_reply:))
+        }
+        _, _ -> actor.continue(state)
+      }
+    ErrorReplyEnded ->
+      case state.ending, state.error_reply {
+        Open, Some(reply) ->
+          // The reply is whole, so it is no longer one that can be cut.
+          finish(
+            perform_cleanup(State(..state, error_reply: None)),
+            stream_types.StreamFailed(
+              stream_types.status_error(reply, error.WholeBody),
+              stream_types.ResponseCompleted,
+            ),
+          )
+        _, _ -> actor.continue(state)
+      }
+    RequestWasSent(error_reply:) -> {
       observe.emit(
         state.context,
         telemetry.RequestSent,
         telemetry.ResponseStarted,
       )
-      actor.continue(state)
+      actor.continue(State(..state, error_reply:))
     }
     TimerFired(timeout) -> handle_timer(state, timeout)
     DownMessage(down) -> handle_down(state, down)
@@ -423,19 +465,24 @@ fn handle_next(
       actor.continue(state)
     }
     None ->
-      case state.queue {
-        [head, ..tail] -> {
-          process.send(reply_to, Ok(head))
+      case unread_counts(state), state.queue {
+        Some(usage), _ -> {
+          let counts = stream_types.NextProgress(message.UsageUpdate(usage))
+          process.send(reply_to, Ok(counts))
+          if_needed_request_bytes(State(..state, counts_unread: False))
+        }
+        None, [head, ..tail] -> {
+          process.send(reply_to, Ok(stream_types.NextProgress(head)))
           let updated =
             State(
               ..state,
               queue: tail,
               queue_count: state.queue_count - 1,
-              queue_bytes: state.queue_bytes - size_of_result(head),
+              queue_bytes: state.queue_bytes - size_of_progress(head),
             )
           if_needed_request_bytes(updated)
         }
-        [] ->
+        None, [] ->
           case state.ending {
             Ended(terminal) -> {
               process.send(reply_to, Ok(terminal_result(state, terminal)))
@@ -454,8 +501,15 @@ fn handle_next(
   }
 }
 
+fn unread_counts(state: State) -> Option(message.Usage) {
+  case state.counts_unread {
+    True -> state.observed.usage
+    False -> None
+  }
+}
+
 fn terminal_result(state: State, terminal: TerminalOutcome) -> ReadResult {
-  stream_types.StreamTerminal(terminal, state.last_usage)
+  stream_types.StreamTerminal(terminal, state.observed)
 }
 
 fn handle_close(
@@ -480,11 +534,7 @@ fn handle_close(
     Open -> {
       let cleaned = perform_cleanup(state)
       observe.emit(state.context, telemetry.Cancelled, telemetry.ConsumerClosed)
-      let outcome =
-        stream_types.StreamCancelledLocally(evidence(
-          cleaned,
-          stream_types.RequestMayHaveReachedProvider,
-        ))
+      let outcome = stream_types.StreamCancelledLocally
       case cleaned.pending_read {
         Some(pending) -> {
           process.demonitor_process(pending.monitor)
@@ -555,86 +605,124 @@ fn process_sse_events(
     [event, ..rest] -> {
       // Any provider event, a ping included, shows the stream is alive.
       let state = touch_idle_timer(state)
-      let adapter.Step(usage:, next:) = state.reducer.step(event)
-      // The one place usage is recorded: before the step's result, the queue
-      // or a terminal can end the call.
-      let state = State(..state, last_usage: option.or(usage, state.last_usage))
-      case next {
-        Error(problem) -> fail_stream(state, problem)
-        Ok(#(next_reducer, progress)) ->
-          case
-            ingest_progress(State(..state, reducer: next_reducer), progress)
-          {
-            Error(#(partial, problem)) -> fail_stream(partial, problem)
-            Ok(after) ->
-              case terminal_provider(after) {
-                Ok(Some(terminal)) -> read_to_end(after, terminal)
-                Ok(None) -> process_sse_events(after, rest, framing)
-                Error(problem) ->
-                  read_to_end(
-                    after,
-                    stream_types.StreamFailed(
-                      problem,
-                      evidence(after, stream_types.ResponseCompleted),
-                    ),
-                  )
-              }
-          }
+      let adapter.Step(progress:, hosted_tool:, next:) =
+        state.reducer.step(event)
+      // The facts come first: neither the step's result, the queue nor an
+      // ending can lose them.
+      let #(counts, output) = list.partition(progress, is_counts)
+      let state = record_facts(state, counts, hosted_tool)
+      case next, ingest_output(state, output) {
+        adapter.Rejected(problem), Ok(after)
+        | adapter.Rejected(problem), Error(#(after, _))
+        | _, Error(#(after, problem))
+        -> fail_stream(after, problem)
+        adapter.Continue(reducer), Ok(after) ->
+          process_sse_events(State(..after, reducer:), rest, framing)
+        adapter.Ended(terminal), Ok(after) ->
+          read_to_end(after, case admit(after, terminal) {
+            Ok(outcome) -> stream_types.StreamFinished(outcome)
+            Error(problem) ->
+              stream_types.StreamFailed(problem, stream_types.ResponseCompleted)
+          })
       }
     }
   }
 }
 
-fn ingest_progress(
+fn is_counts(progress: message.Progress) -> Bool {
+  case progress {
+    message.UsageUpdate(_) -> True
+    _ -> False
+  }
+}
+
+/// The one place where the facts of an event are recorded. A waiting reader
+/// gets new counts at once; otherwise the next read does.
+fn record_facts(
   state: State,
-  progress_list: List(message.Progress),
+  counts: List(message.Progress),
+  hosted_tool: Bool,
+) -> State {
+  let observed = stream_types.with_counts(state.observed, counts)
+  let hosted_tool = observed.hosted_tool || hosted_tool
+  let state =
+    State(..state, observed: stream_types.Observed(..observed, hosted_tool:))
+  case list.last(counts), state.pending_read {
+    Error(Nil), _ -> state
+    Ok(newest), Some(pending) -> deliver(state, pending, newest)
+    Ok(_), None -> State(..state, counts_unread: True)
+  }
+}
+
+fn deliver(
+  state: State,
+  pending: PendingRead,
+  progress: message.Progress,
+) -> State {
+  process.demonitor_process(pending.monitor)
+  process.send(pending.caller, Ok(stream_types.NextProgress(progress)))
+  State(..state, pending_read: None)
+}
+
+fn ingest_output(
+  state: State,
+  output: List(message.Progress),
 ) -> Result(State, #(State, error.Error)) {
-  list.try_fold(progress_list, state, fn(current, progress) {
-    use validated <- result.try(
-      validate_progress(current, progress)
+  list.try_fold(output, state, fn(current, progress) {
+    use accepted <- result.map(
+      accept_progress(current, progress)
       |> result.map_error(fn(problem) { #(current, problem) }),
     )
-    let size = size_of_progress(progress)
-    use Nil <- result.try(
-      case validated.queue_count + 1 > validated.limits.queue_count_limit {
-        True ->
-          Error(#(
-            current,
-            error.LimitExceeded(
-              limit.QueueCount,
-              validated.limits.queue_count_limit,
-              validated.queue_count + 1,
-            ),
-          ))
-        False -> Ok(Nil)
-      },
-    )
-    use Nil <- result.try(
-      case validated.queue_bytes + size > validated.limits.queue_bytes_limit {
-        True ->
-          Error(#(
-            current,
-            error.LimitExceeded(
-              limit.QueueBytes,
-              validated.limits.queue_bytes_limit,
-              validated.queue_bytes + size,
-            ),
-          ))
-        False -> Ok(Nil)
-      },
-    )
-    let observed = case is_semantic_progress(progress) {
-      True -> first_progress(validated)
-      False -> validated
+    case accepted.pending_read {
+      Some(pending) -> deliver(accepted, pending, progress)
+      None ->
+        State(
+          ..accepted,
+          queue: list.append(accepted.queue, [progress]),
+          queue_count: accepted.queue_count + 1,
+          queue_bytes: accepted.queue_bytes + size_of_progress(progress),
+        )
     }
-    Ok(dispatch_or_queue_progress(observed, progress, size))
   })
+}
+
+fn accept_progress(
+  state: State,
+  progress: message.Progress,
+) -> Result(State, error.Error) {
+  use validated <- result.try(validate_progress(state, progress))
+  use Nil <- result.map(queue_room(validated, size_of_progress(progress)))
+  case is_semantic_progress(progress) {
+    True -> first_progress(validated)
+    False -> validated
+  }
+}
+
+fn queue_room(state: State, size: Int) -> Result(Nil, error.Error) {
+  let count = state.queue_count + 1
+  let bytes = state.queue_bytes + size
+  let limits = state.limits
+  case count > limits.queue_count_limit, bytes > limits.queue_bytes_limit {
+    True, _ ->
+      Error(error.LimitExceeded(
+        limit.QueueCount,
+        limits.queue_count_limit,
+        count,
+      ))
+    _, True ->
+      Error(error.LimitExceeded(
+        limit.QueueBytes,
+        limits.queue_bytes_limit,
+        bytes,
+      ))
+    False, False -> Ok(Nil)
+  }
 }
 
 /// The first progress event ends the first-token timer and starts the idle
 /// gap.
 fn first_progress(state: State) -> State {
-  case state.semantic_progress_observed {
+  case state.observed.output_started {
     True -> state
     False -> {
       cancel(state.first_token_timer)
@@ -642,7 +730,10 @@ fn first_progress(state: State) -> State {
       touch_idle_timer(
         State(
           ..state,
-          semantic_progress_observed: True,
+          observed: stream_types.Observed(
+            ..state.observed,
+            output_started: True,
+          ),
           first_token_timer: None,
         ),
       )
@@ -728,27 +819,6 @@ fn add_progress_text(
   }
 }
 
-fn dispatch_or_queue_progress(
-  state: State,
-  progress: message.Progress,
-  size: Int,
-) -> State {
-  case state.pending_read {
-    Some(pending) if state.queue == [] -> {
-      process.demonitor_process(pending.monitor)
-      process.send(pending.caller, Ok(stream_types.NextProgress(progress)))
-      State(..state, pending_read: None)
-    }
-    _ ->
-      State(
-        ..state,
-        queue: list.append(state.queue, [stream_types.NextProgress(progress)]),
-        queue_count: state.queue_count + 1,
-        queue_bytes: state.queue_bytes + size,
-      )
-  }
-}
-
 /// Records the terminal and delivers it when a reader waits and no progress
 /// is queued ahead of it. The terminal has its own slot, outside the
 /// bounded progress queue.
@@ -756,6 +826,14 @@ fn finish(
   state: State,
   terminal: TerminalOutcome,
 ) -> actor.Next(State, Message) {
+  let terminal = case terminal {
+    stream_types.StreamFailed(problem, delivery) ->
+      problem
+      |> stream_types.reported(state.error_reply, error.CutBody)
+      |> stream_types.StreamFailed(delivery)
+    stream_types.StreamFinished(_) | stream_types.StreamCancelledLocally ->
+      terminal
+  }
   observe_terminal(state, terminal)
   settle(state, terminal)
 }
@@ -840,39 +918,9 @@ fn fail_stream(
   state: State,
   problem: error.Error,
 ) -> actor.Next(State, Message) {
-  let cleaned = perform_cleanup(state)
   finish(
-    cleaned,
-    stream_types.StreamFailed(
-      problem,
-      evidence(cleaned, stream_types.RequestMayHaveReachedProvider),
-    ),
-  )
-}
-
-/// A failure found after the provider finished its response, such as a
-/// tool call that fails admission.
-fn fail_completed(
-  state: State,
-  problem: error.Error,
-) -> actor.Next(State, Message) {
-  let cleaned = perform_cleanup(state)
-  finish(
-    cleaned,
-    stream_types.StreamFailed(
-      problem,
-      evidence(cleaned, stream_types.ResponseCompleted),
-    ),
-  )
-}
-
-fn evidence(
-  state: State,
-  classification: RetryClassification,
-) -> stream_types.RetryEvidence {
-  stream_types.RetryEvidence(
-    classification:,
-    semantic_progress_observed: state.semantic_progress_observed,
+    perform_cleanup(state),
+    stream_types.StreamFailed(problem, stream_types.MayHaveReachedProvider),
   )
 }
 
@@ -882,20 +930,12 @@ fn handle_eof(state: State) -> actor.Next(State, Message) {
     Open ->
       case sse.finish(state.framer) {
         Error(problem) -> fail_stream(state, problem)
-        Ok(_) -> end_of_stream(state)
+        Ok(_) ->
+          fail_stream(
+            state,
+            error.Protocol("Unexpected EOF before stream completed"),
+          )
       }
-  }
-}
-
-fn end_of_stream(state: State) -> actor.Next(State, Message) {
-  case terminal_provider(state) {
-    Ok(Some(outcome)) -> finish(perform_cleanup(state), outcome)
-    Ok(None) ->
-      fail_stream(
-        state,
-        error.Protocol("Unexpected EOF before stream completed"),
-      )
-    Error(problem) -> fail_completed(state, problem)
   }
 }
 
@@ -943,7 +983,7 @@ fn handle_down(state: State, down: process.Down) -> actor.Next(State, Message) {
 
 /// Restarts the idle-gap timer once the first progress event arrived.
 fn touch_idle_timer(state: State) -> State {
-  case state.semantic_progress_observed, state.ending {
+  case state.observed.output_started, state.ending {
     True, Open -> {
       cancel(state.idle_timer)
       State(
@@ -999,7 +1039,7 @@ fn terminal_outcome_name(terminal: TerminalOutcome) -> telemetry.Outcome {
     stream_types.StreamFinished(stream_types.UnrecognizedStop(..)) ->
       telemetry.UnrecognizedStop
     stream_types.StreamFailed(_, _) -> telemetry.Failed
-    stream_types.StreamCancelledLocally(_) -> telemetry.CallCancelled
+    stream_types.StreamCancelledLocally -> telemetry.CallCancelled
   }
 }
 
@@ -1023,17 +1063,17 @@ fn if_needed_request_bytes(state: State) -> actor.Next(State, Message) {
   }
 }
 
-fn terminal_provider(
+/// Checks how the provider ended. An error is the failure to report: its own,
+/// or a finished reply that is not acceptable.
+fn admit(
   state: State,
-) -> Result(Option(TerminalOutcome), error.Error) {
-  case state.reducer.terminal() {
-    None -> Ok(None)
-    Some(adapter.Text(text:, ..)) ->
+  terminal: adapter.Terminal,
+) -> Result(stream_types.Outcome, error.Error) {
+  case terminal {
+    adapter.Text(text:) ->
       call_admission.validate_text(state.limits, text)
-      |> result.map(fn(_) {
-        Some(stream_types.StreamFinished(stream_types.CompletedText(text)))
-      })
-    Some(adapter.ToolCalls(text:, calls:, response_id:, provider_data:, ..)) -> {
+      |> result.map(fn(_) { stream_types.CompletedText(text) })
+    adapter.ToolCalls(text:, calls:, response_id:, provider_data:) -> {
       use Nil <- result.try(call_admission.validate_text(state.limits, text))
       use Nil <- result.try(call_admission.validate_metadata(
         state.limits,
@@ -1047,19 +1087,15 @@ fn terminal_provider(
         state.limits,
         state.tool_call_checks,
       ))
-      Ok(
-        Some(
-          stream_types.StreamFinished(stream_types.CompletedToolCalls(
-            text,
-            calls,
-            response_id,
-            provider_data,
-            issues,
-          )),
-        ),
-      )
+      Ok(stream_types.CompletedToolCalls(
+        text,
+        calls,
+        response_id,
+        provider_data,
+        issues,
+      ))
     }
-    Some(adapter.OutputLimited(partial_text: text, partial_calls: calls, ..)) -> {
+    adapter.OutputLimited(partial_text: text, partial_calls: calls) -> {
       use Nil <- result.try(call_admission.validate_text(state.limits, text))
       use Nil <- result.try(call_admission.validate_metadata(
         state.limits,
@@ -1068,18 +1104,9 @@ fn terminal_provider(
         None,
       ))
       use Nil <- result.try(validate_partial_calls(state.limits, calls))
-      Ok(
-        Some(
-          stream_types.StreamFinished(stream_types.OutputLimited(text, calls)),
-        ),
-      )
+      Ok(stream_types.OutputLimited(text, calls))
     }
-    Some(adapter.UnrecognizedStop(
-      reason:,
-      partial_text: text,
-      partial_calls: calls,
-      ..,
-    )) -> {
+    adapter.UnrecognizedStop(reason:, partial_text: text, partial_calls: calls) -> {
       use Nil <- result.try(call_admission.validate_text(state.limits, reason))
       use Nil <- result.try(call_admission.validate_text(state.limits, text))
       use Nil <- result.try(call_admission.validate_metadata(
@@ -1089,33 +1116,12 @@ fn terminal_provider(
         None,
       ))
       use Nil <- result.try(validate_partial_calls(state.limits, calls))
-      Ok(
-        Some(
-          stream_types.StreamFinished(stream_types.UnrecognizedStop(
-            reason,
-            text,
-            calls,
-          )),
-        ),
-      )
+      Ok(stream_types.UnrecognizedStop(reason, text, calls))
     }
-    Some(adapter.Refusal(reason:, ..)) ->
+    adapter.Refusal(reason:) ->
       call_admission.validate_text(state.limits, reason)
-      |> result.map(fn(_) {
-        Some(stream_types.StreamFinished(stream_types.Refused(reason)))
-      })
-    // A provider-reported failure completes the response, unless the
-    // reducer reported a hosted effect whose outcome it leaves unknown.
-    Some(adapter.Failed(error: problem, effect_unknown:, ..)) ->
-      Ok(
-        Some(stream_types.StreamFailed(
-          problem,
-          evidence(state, case effect_unknown {
-            True -> stream_types.EffectUnknown
-            False -> stream_types.ResponseCompleted
-          }),
-        )),
-      )
+      |> result.map(fn(_) { stream_types.Refused(reason) })
+    adapter.Failed(problem) -> Error(problem)
   }
 }
 
@@ -1167,13 +1173,6 @@ fn is_semantic_progress(progress: message.Progress) -> Bool {
   }
 }
 
-fn size_of_result(result: ReadResult) -> Int {
-  case result {
-    stream_types.NextProgress(p) -> size_of_progress(p)
-    stream_types.StreamTerminal(..) -> 64
-  }
-}
-
 fn size_of_progress(progress: message.Progress) -> Int {
   case progress {
     message.TextDelta(id, t)
@@ -1183,7 +1182,8 @@ fn size_of_progress(progress: message.Progress) -> Int {
       bit_array.byte_size(bit_array.from_string(id))
       + bit_array.byte_size(bit_array.from_string(t))
       + 32
-    message.UsageUpdate(_) -> 24
+    // Never queued.
+    message.UsageUpdate(_) -> 0
     message.UnrecognizedEvent(provider_name, e) ->
       bit_array.byte_size(bit_array.from_string(provider_name))
       + bit_array.byte_size(bit_array.from_string(e))
