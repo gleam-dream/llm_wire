@@ -21,6 +21,7 @@ import json/blueprint/value
 import llm_wire
 import llm_wire/error
 import llm_wire/internal/endpoint
+import llm_wire/internal/google
 import llm_wire/internal/http_client
 import llm_wire/internal/observe
 import llm_wire/limit
@@ -216,13 +217,20 @@ pub fn run(
       }),
     )
     observe.emit(context, telemetry.RequestSent, telemetry.ResponseStarted)
-    decode_response(buffered.response, buffered.truncated)
-    |> result.map_error(
-      failure(_, case buffered.truncated {
-        True -> llm_wire.MaybeSent
-        False -> llm_wire.Completed
-      }),
+    let sent = case buffered.truncated {
+      True -> llm_wire.MaybeSent
+      False -> llm_wire.Completed
+    }
+    use document <- result.try(
+      decode_response(buffered.response, buffered.truncated)
+      |> result.map_error(failure(_, sent)),
     )
+    // The provider counted the tokens of a reply that is then refused.
+    transcript(document)
+    |> result.map_error(fn(problem) {
+      let usage = google.interaction_usage(document)
+      llm_wire.Failure(..failure(problem, sent), usage:)
+    })
   }
   observe.emit(context, telemetry.Terminal, case outcome {
     Ok(_) -> telemetry.Answered
@@ -282,7 +290,7 @@ fn encode(settings: Settings, input: Audio) -> json.Json {
 fn decode_response(
   reply: response.Response(BitArray),
   truncated: Bool,
-) -> Result(String, error.Error) {
+) -> Result(value.Value, error.Error) {
   use Nil <- result.try(http_client.check_status(reply.status, reply.headers))
   // After the status: an error reply says more than its missing body.
   use Nil <- result.try(case truncated {
@@ -297,15 +305,17 @@ fn decode_response(
   )
   // Blueprint's parser bounds the response's nesting; its size is already
   // bounded by the HTTP client's collection limit.
-  use document <- result.try(
-    value.parse(body, value.unlimited() |> value.with_max_depth(64))
-    |> result.map_error(fn(problem) {
-      case value.is_limit_exceeded(problem) {
-        True -> error.Protocol("transcription JSON exceeds depth limit")
-        False -> error.Protocol("malformed transcription response")
-      }
-    }),
-  )
+  value.parse(body, value.unlimited() |> value.with_max_depth(64))
+  |> result.map_error(fn(problem) {
+    case value.is_limit_exceeded(problem) {
+      True -> error.Protocol("transcription JSON exceeds depth limit")
+      False -> error.Protocol("malformed transcription response")
+    }
+  })
+}
+
+/// The text of a completed reply.
+fn transcript(document: value.Value) -> Result(String, error.Error) {
   use parsed <- result.try(
     response_pieces(document)
     |> result.replace_error(error.Protocol("malformed transcription response")),
