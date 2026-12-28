@@ -2,6 +2,7 @@ import gleeunit/should
 import http_gun/error as http_error
 import llm_wire/error
 import llm_wire/internal/http_client
+import llm_wire/limit
 
 pub fn http_deadline_keeps_deadline_classification_test() {
   http_client.wire_error(http_error.new(
@@ -24,4 +25,16 @@ pub fn diagnostic_text_does_not_determine_failure_category_test() {
   let assert error.Http(failure) = http_client.wire_error(refused)
   http_error.reason(failure)
   |> should.equal(http_error.ConnectionFailed(http_error.ConnectionRefused))
+}
+
+/// Only the limit on a reply's size has a setter in LLM Wire. HTTP Gun's other
+/// limits are the application's own.
+pub fn only_the_response_limit_is_a_limit_of_llm_wire_test() {
+  let over = fn(kind) {
+    http_error.new(http_error.LimitExceeded(kind, 8, 9), http_error.MaybeSent)
+  }
+  assert http_client.wire_error(over(http_error.ResponseBodyBytes))
+    == error.LimitExceeded(limit.ResponseBodyBytes, 8, 9)
+  let buffered = over(http_error.BufferedBytes)
+  assert http_client.wire_error(buffered) == error.Http(buffered)
 }

@@ -119,9 +119,10 @@ pub fn with_request_limit(config: Config, bytes: Int) -> Config {
 }
 
 /// Bound the body of a successful reply, 1 MiB by default and at most the
-/// wire's receipt limit. A larger one fails with `error.Http`, whose HTTP Gun
-/// failure has the kind `TooLarge`. The body limit of the HTTP client has no
-/// effect. An error reply is read up to the default of `limit.ErrorBodyBytes`.
+/// wire's receipt limit. A larger one fails with
+/// `error.LimitExceeded(limit.ResponseBodyBytes, ..)`. The body limit of the
+/// HTTP client has no effect. An error reply is read up to the default of
+/// `limit.ErrorBodyBytes`.
 pub fn with_response_limit(config: Config, bytes: Int) -> Config {
   runtime.with_response_limit(config, bytes)
 }

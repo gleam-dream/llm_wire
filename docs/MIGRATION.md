@@ -2,15 +2,16 @@
 
 LLM Wire 0.9 is not released yet. This section describes what `main` changes.
 
-| Change                                                                                                        | Who must act                                                                                                    |
-| ------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| [A custom adapter's step says what one event showed](#a-custom-adapters-step-says-what-one-event-showed)      | Everyone who wrote an adapter with `llm_wire/provider`                                                          |
-| [`provider.Event` has no `id` and `retry`](#providerevent-has-no-id-and-retry)                                | Custom adapters that read them                                                                                  |
-| [An error reply that breaks off is a `Status`](#an-error-reply-that-breaks-off-is-a-status)                   | Code that reads `error.Status.body`, `Failure.sent`, `error.kind` or `error.name`, or retries only on `MayHelp` |
-| [A transcription has its own response limit](#a-transcription-has-its-own-response-limit)                     | Transcriptions whose HTTP client sets `http_gun.with_body_limit`; the compiler does not show it                 |
-| [A transcription returns its text and its usage](#a-transcription-returns-its-text-and-its-usage)             | Everyone who calls `transcribe.run`                                                                             |
-| [A classification wire says what a refused reply cost](#a-classification-wire-says-what-a-refused-reply-cost) | Everyone who wrote a wire with `classify.wire`                                                                  |
-| [A usage update is a running total](#a-usage-update-is-a-running-total)                                       | Code that adds `UsageUpdate` values together                                                                    |
+| Change                                                                                                        | Who must act                                                                                                               |
+| ------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| [A custom adapter's step says what one event showed](#a-custom-adapters-step-says-what-one-event-showed)      | Everyone who wrote an adapter with `llm_wire/provider`                                                                     |
+| [`provider.Event` has no `id` and `retry`](#providerevent-has-no-id-and-retry)                                | Custom adapters that read them                                                                                             |
+| [An error reply that breaks off is a `Status`](#an-error-reply-that-breaks-off-is-a-status)                   | Code that reads `error.Status.body`, `Failure.sent`, `error.kind` or `error.name`, or retries only on `MayHelp`            |
+| [A transcription has its own response limit](#a-transcription-has-its-own-response-limit)                     | Transcriptions whose HTTP client sets `http_gun.with_body_limit`; the compiler does not show it                            |
+| [A transcription returns its text and its usage](#a-transcription-returns-its-text-and-its-usage)             | Everyone who calls `transcribe.run`                                                                                        |
+| [A reply over the response limit is `LimitExceeded`](#a-reply-over-the-response-limit-is-limitexceeded)       | Code that reads the HTTP Gun kind `TooLarge` from a classification or transcription failure; the compiler does not show it |
+| [A classification wire says what a refused reply cost](#a-classification-wire-says-what-a-refused-reply-cost) | Everyone who wrote a wire with `classify.wire`                                                                             |
+| [A usage update is a running total](#a-usage-update-is-a-running-total)                                       | Code that adds `UsageUpdate` values together                                                                               |
 
 ## A custom adapter's step says what one event showed
 
@@ -144,7 +145,7 @@ In transcription, `advise` now also reads Google's code. A daily quota that is u
 
 ## A transcription has its own response limit
 
-**What changed.** The size of a transcription reply was limited by the HTTP client, with `http_gun.with_body_limit`. That setting has no effect now. The limit is `transcribe.with_response_limit`, 8 MiB by default. A larger reply still fails with `error.Http`, and its HTTP Gun kind is still `TooLarge`.
+**What changed.** The size of a transcription reply was limited by the HTTP client, with `http_gun.with_body_limit`. That setting has no effect now. The limit is `transcribe.with_response_limit`, 8 MiB by default. A larger reply fails with [`error.LimitExceeded`](#a-reply-over-the-response-limit-is-limitexceeded).
 
 **Why.** To report what arrived of a reply that breaks off, LLM Wire must read the reply itself. HTTP Gun's limit applies only to replies that HTTP Gun collects ([ADR 0037](https://github.com/gleam-dream/llm_wire/blob/main/docs/adr/0037-report-every-failed-call-the-same-way.md)).
 
@@ -177,6 +178,29 @@ save(text)
 use transcript <- result.try(transcribe.run(client, prepared))
 save(transcript.text)
 ```
+
+## A reply over the response limit is `LimitExceeded`
+
+**What changed.** A classification or transcription reply that is larger than its response limit failed with `error.Http`, whose HTTP Gun kind was `TooLarge`. It fails with `error.LimitExceeded(limit.ResponseBodyBytes, limit_value, measured)`, as in generation. `Failure.sent` is still `MaybeSent`, and `llm_wire.advise` still answers `WillNotHelpUnchanged`. `error.kind` is `OverLimit`, where it was `Transport`, and `error.name` is `"limit_exceeded.response_body_bytes"`, where it was `"http.limit_exceeded.response_body_bytes"`.
+
+HTTP Gun's other limits, such as the one on buffered bytes, are still `error.Http`. They belong to the client of the application.
+
+**What to do.** **The compiler does not find this.** Search for code that reads `http_error.TooLarge` or `http_error.LimitExceeded` from a classification or transcription failure:
+
+```gleam
+// Before
+error.Http(failure) ->
+  case http_error.kind(failure) {
+    http_error.TooLarge -> raise_the_limit()
+    _ -> report(failure)
+  }
+
+// After
+error.LimitExceeded(limit.ResponseBodyBytes, ..) -> raise_the_limit()
+error.Http(failure) -> report(failure)
+```
+
+The limit is raised with `classify.with_response_limit` or `transcribe.with_response_limit`.
 
 ## A classification wire says what a refused reply cost
 

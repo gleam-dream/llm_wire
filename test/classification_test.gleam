@@ -10,7 +10,6 @@ import gleeunit/should
 import http_gun
 import http_gun/cassette
 import http_gun/config as http_config
-import http_gun/error as http_error
 import http_gun/testing as http_testing
 import json/blueprint/codec
 import json/blueprint/value
@@ -298,12 +297,12 @@ pub fn configured_response_limit_is_enforced_before_classification_decode_test()
   let response = padded_response("\"" <> string.repeat("x", 1_048_577) <> "\"")
   let failed =
     replay_classification(config(), request(), response) |> should.be_error
-  let assert error.Http(transport) = failed.error
-  let assert http_error.LimitExceeded(kind, cap, observed) =
-    http_error.reason(transport)
-  kind |> should.equal(http_error.ResponseBodyBytes)
-  cap |> should.equal(1_048_576)
-  observed |> should.equal(bit_array.byte_size(bit_array.from_string(response)))
+  failed.error
+  |> should.equal(error.LimitExceeded(
+    limit.ResponseBodyBytes,
+    1_048_576,
+    bit_array.byte_size(bit_array.from_string(response)),
+  ))
   failed.sent |> should.equal(llm_wire.MaybeSent)
 }
 

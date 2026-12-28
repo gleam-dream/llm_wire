@@ -394,12 +394,15 @@ fn error_reply(
   }
 }
 
-/// HTTP Gun's own deadline and cancellation map to the call's; every other
-/// failure keeps HTTP Gun's opaque `Failure`.
+/// HTTP Gun's own deadline and cancellation map to the call's. Its limit on a
+/// body that it collects does too, because `exchange` passes it the call's own
+/// limit. Every other failure keeps HTTP Gun's opaque `Failure`.
 pub fn wire_error(failure: http_error.Failure) -> error.Error {
   case http_error.reason(failure) {
     http_error.DeadlineExceeded -> error.DeadlineExceeded(error.WholeCall)
     http_error.Cancelled -> error.Cancelled
+    http_error.LimitExceeded(http_error.ResponseBodyBytes, most, observed) ->
+      error.LimitExceeded(limit.ResponseBodyBytes, most, observed)
     _ -> error.Http(failure)
   }
 }

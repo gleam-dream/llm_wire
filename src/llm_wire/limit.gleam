@@ -35,7 +35,9 @@
 //// waits for `next`.
 ////
 //// Classification and transcription have two of these limits, set with their
-//// own `with_request_limit` and `with_response_limit`. They read the body of an
+//// own `with_request_limit` and `with_response_limit`, and with defaults of
+//// their own. A reply that exceeds the second fails with
+//// `error.LimitExceeded(ResponseBodyBytes, ..)` too. They read the body of an
 //// error reply up to the default of `ErrorBodyBytes`.
 ////
 //// Every limit must be positive; `llm_wire.prepare` rejects any other value

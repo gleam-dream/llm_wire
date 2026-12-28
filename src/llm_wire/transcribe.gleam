@@ -107,8 +107,8 @@ pub fn with_request_limit(config: Config, bytes: Int) -> Config {
 }
 
 /// Bound the body of a successful reply, 8 MiB by default. A larger one fails
-/// with `error.Http`, whose HTTP Gun failure has the kind `TooLarge`. This
-/// limit replaces the one of the HTTP client: `http_gun.with_body_limit` has no
+/// with `error.LimitExceeded(limit.ResponseBodyBytes, ..)`. This limit
+/// replaces the one of the HTTP client: `http_gun.with_body_limit` has no
 /// effect on a transcription. An error reply is read up to the default of
 /// `limit.ErrorBodyBytes`.
 pub fn with_response_limit(config: Config, bytes: Int) -> Config {

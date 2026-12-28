@@ -42,8 +42,7 @@ import llm_wire/thinking
 /// Why an executed call failed.
 pub type Error {
   /// The HTTP exchange failed. The opaque `Failure` keeps HTTP Gun's
-  /// `Kind`, evidence and status. A classification or transcription reply over
-  /// its response limit is this error too, with the kind `TooLarge`.
+  /// `Kind`, evidence and status.
   Http(failure: http_error.Failure)
   /// The provider answered with an HTTP `status` other than 200. `code` and
   /// `message` are the provider's own, read from its error body: OpenAI's
@@ -66,8 +65,10 @@ pub type Error {
   Provider(code: Option(String), message: String)
   /// The stream broke the provider's protocol. `detail` is diagnostic.
   Protocol(detail: String)
-  /// A bound was exceeded. `limit` names the `llm_wire.with_limit` setting
-  /// that raises it.
+  /// A bound was exceeded. In generation, `limit` names the
+  /// `llm_wire.with_limit` setting that raises it. In classification and
+  /// transcription it is `limit.ResponseBodyBytes`, which
+  /// `classify.with_response_limit` and `transcribe.with_response_limit` raise.
   LimitExceeded(limit: Limit, limit_value: Int, measured: Int)
   /// A timer expired. In generation, `timeout` names the
   /// `llm_wire.with_*_timeout` setter. Classification and transcription have
@@ -117,8 +118,7 @@ pub type Kind {
   ContentPolicy
   /// `Protocol` or `InvalidOutput`: the response arrived but cannot be used.
   UnusableResponse
-  /// `LimitExceeded`: a bound set with `llm_wire.with_limit` stopped the
-  /// call.
+  /// `LimitExceeded`: one of the call's own bounds stopped it.
   OverLimit
   /// `Cancelled` or `Stopped`: the call ended locally before a result.
   Ended
