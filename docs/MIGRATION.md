@@ -1,6 +1,6 @@
-# Changes after LLM Wire 0.7.0
+# Migrating from LLM Wire 0.7 to 0.8
 
-These changes are on `main` and not released yet. No signature changes.
+LLM Wire 0.8.0 requires `json_blueprint >= 5.0.0 and < 6.0.0`. No signature of LLM Wire changes.
 
 ## A transcription deadline is `DeadlineExceeded`
 

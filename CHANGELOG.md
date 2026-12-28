@@ -2,11 +2,11 @@
 
 Release notes begin with the first published version ([ADR 0016](docs/adr/0016-record-unpublished-changes-in-adrs-not-a-changelog.md)). Present behavior lives in the design layer, and the reasons for each change live in the ADRs.
 
-## Unreleased
+## 0.8.0
 
 ### Breaking
 
-- **JSON Blueprint moves to its next major version.** An application that writes its own codecs converts them: a record opens with `use <- codec.record` and ends in `codec.build`, where it ended in `codec.success`. `codec.try_map` and `codec.custom` have no `placeholder`, and `codec.try_map` checks what it writes. See JSON Blueprint's [migration guide](https://github.com/gleam-dream/json_blueprint/blob/main/docs/MIGRATION.md#from-4x-to-the-next-major-version). LLM Wire's own functions and types are the same.
+- **Requires `json_blueprint >= 5.0.0 and < 6.0.0`** (was `>= 4.0.0 and < 5.0.0`). An application that writes its own codecs converts them: a record opens with `use <- codec.record` and ends in `codec.build`, where it ended in `codec.success`. `codec.try_map` and `codec.custom` have no `placeholder`, and `codec.try_map` checks what it writes. See JSON Blueprint's [migration guide](https://github.com/gleam-dream/json_blueprint/blob/main/docs/MIGRATION.md#from-4x-to-50). LLM Wire's own functions and types are the same.
   - A schema given to `tool.from_json_schema` or `tool.from_contract` that allows `null` twice is sent in a shorter form, which accepts the same values: `{"anyOf": [{"type": "null"}, {}]}` goes as `{}`. If both levels have a `description`, only the outer one is sent. Every other schema is sent as before.
 - **A transcription deadline or cancellation has the same error as in the other call types.** It is now `error.DeadlineExceeded(error.WholeCall)` or `error.Cancelled`, where it was `error.Http(_)`. Other HTTP failures, connect and idle timeouts included, are still `error.Http(_)`. The compiler does not show the change. See the [migration note](docs/MIGRATION.md).
   - When the deadline passes while the response body is being read, the response's status and headers are no longer in the error. `llm_wire.advise` then gives `Backoff` where it gave the provider's `Retry-After` as `ProviderDelay`. In every other case the advice is the same as before.
@@ -17,7 +17,7 @@ Release notes begin with the first published version ([ADR 0016](docs/adr/0016-r
   - A call with `1e400` was sent back to Gemini or Anthropic as `{"unparsed_arguments": ...}` and now goes back as it was. Arguments that repeat a name, which no tool accepts, are sent back in that form now.
   - A tool result follows the same rule for Gemini. `{"x":1e400}` was sent as the string `output` and now goes as the object it is. A result that repeats a name was sent as it was and is now sent as that string.
   - A Gemini reply scripted with `llm_wire/testing` carries such a number too, so an application can test that its tool gets it. Scripted arguments that repeat a name arrive as `{"unparsed_arguments": ...}`; to test the refused reply, write Gemini's event with `testing.events`.
-  - Reading a Gemini reply with very many decimals takes longer: 80,000 numbers such as `-46.633308` in one reply take about 0.8 seconds, where they took about 0.1. As many small integers take about 20 ms.
+  - Reading a Gemini reply with very many decimals takes longer: 80,000 numbers such as `-46.633308` in one reply take about 0.17 seconds, where they took about 0.1. As many small integers take about 20 ms.
   - 0.7.0 refuses to replay a stored turn when it would write one of its numbers differently. That includes ordinary small numbers: this version writes `0.00001`, and 0.7.0 writes `1.0e-5`. `0.00015`, `1e-7`, `1e60` and a number with more digits than a float holds are refused too. This matters only if you go back to 0.7.0.
 
 ### Changed
