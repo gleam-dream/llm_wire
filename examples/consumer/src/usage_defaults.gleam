@@ -127,10 +127,12 @@ fn thinking_level() -> Nil {
       message.Google,
       testing.text("done") |> testing.with_usage(cached),
     )
-  let assert Ok(llm_wire.Answer(usage: Some(usage), ..)) = {
+  let assert Ok(outcome) = {
     use client <- scripted([testing.exchange(call, reply)])
     llm_wire.run(client, call)
   }
+  // Every outcome has its usage, so reading it needs no `case`.
+  let assert Some(usage) = outcome.usage
   let assert Some(read) = usage.cache_read_tokens
   io.println(
     "cached input: "
