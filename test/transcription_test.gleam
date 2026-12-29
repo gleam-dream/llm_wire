@@ -233,12 +233,11 @@ fn run_within(
 pub fn a_reply_over_the_response_limit_closes_the_body_test() -> Nil {
   let client = playback_client([completed(), completed()])
   let assert Error(llm_wire.Failure(
-    error: wire_error.Http(failure),
+    error: wire_error.LimitExceeded(limit.ResponseBodyBytes, 8, observed),
     sent: llm_wire.MaybeSent,
     ..,
   )) = run_within(client, 8)
-  assert error.kind(failure) == error.TooLarge
-  assert error.status(failure) == Some(200)
+  assert observed > 8
   assert run(client) == Ok(heard(expected_text))
   let assert Ok(stats) = http_gun.stats(client)
   assert stats.open_bodies == 0

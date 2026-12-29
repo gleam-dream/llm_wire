@@ -2,31 +2,40 @@
 
 LLM Wire 0.9 is not released yet. This section describes what `main` changes.
 
-| Change                                                                                                        | Who must act                                                                                          |
-| ------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| [A custom adapter's step says what one event showed](#a-custom-adapters-step-says-what-one-event-showed)      | Everyone who wrote an adapter with `llm_wire/provider`                                                |
-| [`provider.Event` has no `id` and `retry`](#providerevent-has-no-id-and-retry)                                | Custom adapters that read them                                                                        |
-| [An error reply that breaks off is a `Status`](#an-error-reply-that-breaks-off-is-a-status)                   | Code that reads `error.Status.body`, retries only on `MayHelp`, or reads `error.kind` or `error.name` |
-| [A transcription has its own response limit](#a-transcription-has-its-own-response-limit)                     | Transcriptions whose HTTP client sets `http_gun.with_body_limit`; the compiler does not show it       |
-| [A transcription returns its text and its usage](#a-transcription-returns-its-text-and-its-usage)             | Everyone who calls `transcribe.run`                                                                   |
-| [A classification wire says what a refused reply cost](#a-classification-wire-says-what-a-refused-reply-cost) | Everyone who wrote a wire with `classify.wire`                                                        |
-| [A usage update is a running total](#a-usage-update-is-a-running-total)                                       | Code that adds `UsageUpdate` values together                                                          |
+| Change                                                                                                        | Who must act                                                                                                               |
+| ------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| [A custom adapter's step says what one event showed](#a-custom-adapters-step-says-what-one-event-showed)      | Everyone who wrote an adapter with `llm_wire/provider`                                                                     |
+| [`provider.Event` has no `id` and `retry`](#providerevent-has-no-id-and-retry)                                | Custom adapters that read them                                                                                             |
+| [An error reply that breaks off is a `Status`](#an-error-reply-that-breaks-off-is-a-status)                   | Code that reads `error.Status.body`, `Failure.sent`, `error.kind` or `error.name`, or retries only on `MayHelp`            |
+| [A transcription has its own response limit](#a-transcription-has-its-own-response-limit)                     | Transcriptions whose HTTP client sets `http_gun.with_body_limit`; the compiler does not show it                            |
+| [A transcription returns its text and its usage](#a-transcription-returns-its-text-and-its-usage)             | Everyone who calls `transcribe.run`                                                                                        |
+| [A reply over the response limit is `LimitExceeded`](#a-reply-over-the-response-limit-is-limitexceeded)       | Code that reads the HTTP Gun kind `TooLarge` from a classification or transcription failure; the compiler does not show it |
+| [A classification wire says what a refused reply cost](#a-classification-wire-says-what-a-refused-reply-cost) | Everyone who wrote a wire with `classify.wire`                                                                             |
+| [A usage update is a running total](#a-usage-update-is-a-running-total)                                       | Code that adds `UsageUpdate` values together                                                                               |
 
 ## A custom adapter's step says what one event showed
 
 **What changed.** `provider.reducer` takes a state, a function that reads an event, and `starts_hosted_tool`. The function that reads an event answers with one of three steps. There is no second function that is asked for the ending.
 
-| The step returns                          | It means                                                                        | `Failure.sent` |
-| ----------------------------------------- | ------------------------------------------------------------------------------- | -------------- |
-| `provider.continue(state, progress)`      | the reply goes on                                                               |                |
-| `provider.end(terminal, usage, progress)` | the provider finished; with `provider.failed(error)`, it finished with an error | `Completed`    |
-| `provider.reject(error, progress)`        | the event is not acceptable, and the provider had not finished                  | `MaybeSent`    |
+| The step returns                          | It means                                                                                        | `Failure.sent` |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------------- | -------------- |
+| `provider.continue(state, progress)`      | the reply goes on                                                                               |                |
+| `provider.end(terminal, usage, progress)` | the provider finished; with `provider.failed` or `provider.filtered`, it finished with an error | `Completed`    |
+| `provider.reject(detail, progress)`       | the event is not acceptable, and the provider had not finished                                  | `MaybeSent`    |
 
 `sent` is `MaybeSent` after `end` too when a hosted tool had started, or when the `progress` of that step exceeds a limit, such as a full queue.
 
-`provider.text`, `tool_calls`, `output_limited`, `refused`, `unrecognized_stop` and `failed` take no usage; `provider.end` does. `starts_hosted_tool` is a function that says for each event whether it shows that the provider started a tool of its own. `provider.step`, `provider.terminal` and `provider.event` are gone.
+`provider.text`, `tool_calls`, `output_limited`, `refused`, `unrecognized_stop` and `failed` take no usage; `provider.end` does. An adapter no longer builds an `error.Error`: it states what the provider sent, and each function makes one kind of error.
 
-**Why.** Usage could travel in two ways, and an ending could lose what an earlier event had shown ([ADR 0035](https://github.com/gleam-dream/llm_wire/blob/main/docs/adr/0035-let-a-step-state-what-its-event-showed.md)).
+| The adapter calls                   | The call fails with                    | When                                                       |
+| ----------------------------------- | -------------------------------------- | ---------------------------------------------------------- |
+| `provider.failed(code, message)`    | `error.Provider(code, message)`        | the provider ended with an error                           |
+| `provider.filtered(stage, reason)`  | `error.ContentFiltered(stage, reason)` | its safety system blocked the prompt or stopped the output |
+| `provider.reject(detail, progress)` | `error.Protocol(detail)`               | the event breaks the protocol                              |
+
+`starts_hosted_tool` is a function that says for each event whether it shows that the provider started a tool of its own. `provider.step`, `provider.terminal` and `provider.event` are gone.
+
+**Why.** Usage could travel in two ways, and an ending could lose what an earlier event had shown. An adapter could also report an error that only LLM Wire can observe, such as a deadline that never passed or a cancellation that nobody made ([ADR 0035](https://github.com/gleam-dream/llm_wire/blob/main/docs/adr/0035-let-a-step-state-what-its-event-showed.md)).
 
 **What to do.** Merge the two functions into one, and drop the fields of the state that only remembered the ending:
 
@@ -65,19 +74,33 @@ fn step(text: String, event: provider.Event) -> provider.Step(String) {
         Ok(usage) ->
           provider.end(provider.text(text), Some(usage), [])
         Error(Nil) ->
-          provider.reject(error.Protocol("done carries a token count"), [])
+          provider.reject("done carries a token count", [])
       }
     _ -> provider.continue(text, [])
   }
 }
 ```
 
+An ending that is an error changes in the same way:
+
+```gleam
+// Before
+Some(provider.failed(error.Provider(Some(code), message), usage))
+Some(provider.failed(error.ContentFiltered(error.InOutput, reason), usage))
+
+// After
+provider.end(provider.failed(Some(code), message), usage, [])
+provider.end(provider.filtered(error.InOutput, reason), usage, [])
+```
+
+If your adapter reported another error, such as `error.LimitExceeded` or `error.InvalidOutput`, choose between `failed`, when the provider reported it, and `reject`, when the adapter could not read the reply.
+
 Two arguments ask for a fact that used to be easy to forget:
 
-- **`usage`** is the final count. Pass `None` only when the provider sent none with its ending. The call then reports the last `UsageUpdate` before it.
+- **`usage`** is the final count. Pass `None` only when the provider sent none with its ending. The call then reports the last `UsageUpdate` before it. A report with a negative count is now ignored for a custom adapter too, as for the built-in ones, and the one before it stands.
 - **`starts_hosted_tool`** is `fn(_) { False }` for a provider that runs no tools itself. Otherwise read the event, for example `fn(event) { event.event == Some("web_search") }`. LLM Wire asks about every event, also one that the step rejects.
 
-**The compiler does not catch one thing:** `reject` where you mean `end(failed(..), ..)`, or the other way round. The table above shows what each says in `sent`.
+**The compiler does not catch one thing:** `reject` where you mean `end(failed(..), ..)`, or the other way round. The first table shows what each says in `sent`.
 
 Tests that called `provider.step` or `provider.terminal` run the adapter through a scripted client instead, with `llm_wire/testing`.
 
@@ -102,7 +125,7 @@ The `body` of `error.Status` is no longer a `String`. It says how much there is:
 
 Classification and transcription read the body too, up to 64 KiB. It was always `""` there, and `code` and `message` were always `None`. The body can quote your request, so do not log it by default: `llm_wire.describe_failure` names the status and the code without it.
 
-`Failure.sent` is `MaybeSent` when the body broke off, as before, also for a 401 or a 429. It says that the reply did not arrive whole. That the provider refused the call is in the status.
+`Failure.sent` is `Completed` for every error status. It was `MaybeSent` when the body broke off. If your code holds a `MaybeSent` call as uncertain, it no longer holds a 401 or a 429 whose body was cut. A status does not prove that no work was done: a gateway can answer 504 for a request that the provider still processes. That was already so for a 504 whose body arrived whole.
 
 **Why.** The status and the wait say what to do next, and they were lost ([ADR 0036](https://github.com/gleam-dream/llm_wire/blob/main/docs/adr/0036-report-an-error-reply-from-its-head.md)).
 
@@ -144,7 +167,7 @@ In transcription, `advise` now also reads Google's code. A daily quota that is u
 
 ## A transcription has its own response limit
 
-**What changed.** The size of a transcription reply was limited by the HTTP client, with `http_gun.with_body_limit`. That setting has no effect now. The limit is `transcribe.with_response_limit`, 8 MiB by default. A larger reply still fails with `error.Http`, and its HTTP Gun kind is still `TooLarge`.
+**What changed.** The size of a transcription reply was limited by the HTTP client, with `http_gun.with_body_limit`. That setting has no effect now. The limit is `transcribe.with_response_limit`, 8 MiB by default. A larger reply fails with [`error.LimitExceeded`](#a-reply-over-the-response-limit-is-limitexceeded).
 
 **Why.** To report what arrived of a reply that breaks off, LLM Wire must read the reply itself. HTTP Gun's limit applies only to replies that HTTP Gun collects ([ADR 0037](https://github.com/gleam-dream/llm_wire/blob/main/docs/adr/0037-report-every-failed-call-the-same-way.md)).
 
@@ -178,31 +201,59 @@ use transcript <- result.try(transcribe.run(client, prepared))
 save(transcript.text)
 ```
 
+## A reply over the response limit is `LimitExceeded`
+
+**What changed.** A classification or transcription reply that is larger than its response limit failed with `error.Http`, whose HTTP Gun kind was `TooLarge`. It fails with `error.LimitExceeded(limit.ResponseBodyBytes, limit_value, measured)`, as in generation. `Failure.sent` is still `MaybeSent`, and `llm_wire.advise` still answers `WillNotHelpUnchanged`. `error.kind` is `OverLimit`, where it was `Transport`, and `error.name` is `"limit_exceeded.response_body_bytes"`, where it was `"http.limit_exceeded.response_body_bytes"`.
+
+HTTP Gun's other limits, such as the one on buffered bytes, are still `error.Http`. They belong to the client of the application.
+
+**What to do.** **The compiler does not find this.** Search for code that reads `http_error.TooLarge` or `http_error.LimitExceeded` from a classification or transcription failure:
+
+```gleam
+// Before
+error.Http(failure) ->
+  case http_error.kind(failure) {
+    http_error.TooLarge -> raise_the_limit()
+    _ -> report(failure)
+  }
+
+// After
+error.LimitExceeded(limit.ResponseBodyBytes, ..) -> raise_the_limit()
+error.Http(failure) -> report(failure)
+```
+
+The limit is raised with `classify.with_response_limit` or `transcribe.with_response_limit`.
+
 ## A classification wire says what a refused reply cost
 
-**What changed.** The decoder that you give to `classify.wire` returned `Result(classify.Decoded, error.Error)`. It returns `classify.Decoded`, built with `classify.decoded(model, answers, usage)` or with the new `classify.undecodable(error, usage)`.
+**What changed.** The decoder that you give to `classify.wire` returned `Result(classify.Decoded, error.Error)`. It returns `classify.Decoded`, built with `classify.decoded(model, answers, usage)` or with the new `classify.undecodable(detail, usage)`. A reply that your wire refuses always fails with `error.Protocol(detail)`.
 
-**Why.** The provider charges for a reply that your wire then refuses. An `Error` had no place for the usage, so it was lost.
+**Why.** The provider charges for a reply that your wire then refuses. An `Error` had no place for the usage, so it was lost. The wire reads a reply that arrived, so an error such as a deadline or a cancellation is not its to report.
 
 **What to do.** Read the usage first, and pass it on both paths:
 
 ```gleam
 // Before
 fn decode(raw: String) -> Result(classify.Decoded, error.Error) {
-  use reply <- result.try(parse(raw))
-  use answers <- result.map(read_answers(reply))
+  use reply <- result.try(
+    parse(raw) |> result.replace_error(error.Protocol("invalid reply")),
+  )
+  use answers <- result.map(
+    read_answers(reply)
+    |> result.replace_error(error.Protocol("invalid answers")),
+  )
   classify.decoded(reply.model, answers, read_usage(reply))
 }
 
 // After
 fn decode(raw: String) -> classify.Decoded {
   case parse(raw) {
-    Error(problem) -> classify.undecodable(problem, None)
+    Error(_) -> classify.undecodable("invalid reply", None)
     Ok(reply) -> {
       let usage = read_usage(reply)
       case read_answers(reply) {
         Ok(answers) -> classify.decoded(reply.model, answers, usage)
-        Error(problem) -> classify.undecodable(problem, usage)
+        Error(_) -> classify.undecodable("invalid answers", usage)
       }
     }
   }

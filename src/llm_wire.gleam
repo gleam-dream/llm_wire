@@ -171,15 +171,16 @@ pub type Sent {
   /// (Anthropic `server_tool_use`, or an OpenAI hosted tool item such as
   /// `web_search_call`) is also MaybeSent: that tool may already have had
   /// its effect.
-  /// An error status whose body broke off is MaybeSent as well, also a 401 or
-  /// a 429: this field says that the reply did not arrive whole, and
-  /// `error.Status` says that the provider refused the call.
   MaybeSent
-  /// The provider finished its response, with an error status, a reported
-  /// error or content that failed admission, and LLM Wire saw no
-  /// provider-hosted tool start. Application tool calls in the failed
-  /// response do not change this: the application runs them, and only after a
-  /// successful call.
+  /// The provider answered, and LLM Wire saw no provider-hosted tool start.
+  /// The answer was an error status, or a finished response with a reported
+  /// error or with content that failed admission. Application tool calls in
+  /// the failed response do not change this: the application runs them, and
+  /// only after a successful call.
+  ///
+  /// An error status refuses the call, so it is `Completed` also when its body
+  /// broke off (`error.CutBody`). It does not prove that no work was done: a
+  /// gateway can answer 504 for a request that the provider still processes.
   ///
   /// LLM Wire has no option that turns a hosted tool on, and it does not see
   /// every one: not Anthropic's MCP connector (`mcp_tool_use`), Gemini's code

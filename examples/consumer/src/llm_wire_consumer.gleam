@@ -364,8 +364,7 @@ fn acme_step(text: String, event: provider.Event) -> provider.Step(String) {
             Some(message.Usage(0, tokens, tokens, None, None, None)),
             [],
           )
-        Error(Nil) ->
-          provider.reject(error.Protocol("done carries a token count"), [])
+        Error(Nil) -> provider.reject("done carries a token count", [])
       }
     _ -> provider.continue(text, [])
   }

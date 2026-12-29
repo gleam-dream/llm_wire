@@ -447,4 +447,20 @@ pub fn credentials(call: transcribe.Prepared) { call.request }
 EOF
 expect_rejected transcription_credentials 'Unknown record field' 'request'
 
+# An author of an adapter or a wire says what the provider's reply showed. A
+# deadline, a cancellation or a limit is the runtime's to report.
+for report in 'provider.failed(error.DeadlineExceeded(error.WholeCall), "x")' \
+  'provider.reject(error.Cancelled, [])' \
+  'classify.undecodable(error.Stopped, None)'; do
+  cat >"$negative/src/consumer.gleam" <<EOF
+import gleam/option.{None}
+import llm_wire/classify
+import llm_wire/error
+import llm_wire/provider
+pub fn invented() { $report }
+EOF
+  name=${report%%(*}
+  expect_rejected "author_${name#*.}" 'Type mismatch' 'error.Error'
+done
+
 printf '%s\n' 'Public consumer works; opacity, raw-request, credential, and removed API boundaries hold.'

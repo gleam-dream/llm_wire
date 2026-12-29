@@ -296,7 +296,7 @@ pub fn http_failures_are_classified_by_their_kind_test() {
     ),
     #(http_error.ConnectTimeout, http_error.TimedOut, llm_wire.MayHelp),
     #(
-      http_error.LimitExceeded(http_error.ResponseBodyBytes, 10, 11),
+      http_error.LimitExceeded(http_error.BufferedBytes, 10, 11),
       http_error.TooLarge,
       llm_wire.WillNotHelpUnchanged,
     ),

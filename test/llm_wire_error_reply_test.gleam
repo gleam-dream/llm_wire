@@ -93,7 +93,7 @@ fn is_refused_and_cut(failure: llm_wire.Failure, body: String) -> Nil {
       error.CutBody(body),
       Some(duration.seconds(9)),
     )
-  assert failure.sent == llm_wire.MaybeSent
+  assert failure.sent == llm_wire.Completed
   assert llm_wire.advise(failure)
     == llm_wire.RetryAdvice(
       llm_wire.Unknown,
@@ -140,9 +140,10 @@ pub fn the_owner_timer_keeps_the_error_reply_test() {
   owner.request_was_sent(stream, Some(reply))
   owner.feed_error_body(stream, <<"{\"err":utf8>>)
   let assert Ok(stream_types.StreamTerminal(
-    stream_types.StreamFailed(problem, _),
+    stream_types.StreamFailed(problem, delivery),
     _,
   )) = owner.next(stream, Some(1000))
+  assert delivery == stream_types.ResponseCompleted
   assert problem
     == error.Status(
       429,
@@ -155,8 +156,9 @@ pub fn the_owner_timer_keeps_the_error_reply_test() {
 
 pub fn a_cancelled_call_stays_cancelled_test() {
   let reply = stream_types.ErrorReply(429, Some(duration.seconds(9)), <<>>)
-  assert stream_types.reported(error.Cancelled, Some(reply), error.CutBody)
-    == error.Cancelled
+  let cancelled =
+    stream_types.Broken(error.Cancelled, stream_types.MayHaveReachedProvider)
+  assert stream_types.reported(cancelled, Some(reply)) == cancelled
 }
 
 /// A break in a successful reply is not an error status.

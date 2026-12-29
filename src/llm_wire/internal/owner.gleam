@@ -422,15 +422,15 @@ fn handle_message(state: State, msg: Message) -> actor.Next(State, Message) {
       }
     ErrorReplyEnded ->
       case state.ending, state.error_reply {
-        Open, Some(reply) ->
+        Open, Some(reply) -> {
+          let stream_types.Broken(error:, delivery:) =
+            stream_types.error_status(reply, error.WholeBody)
           // The reply is whole, so it is no longer one that can be cut.
           finish(
             perform_cleanup(State(..state, error_reply: None)),
-            stream_types.StreamFailed(
-              stream_types.status_error(reply, error.WholeBody),
-              stream_types.ResponseCompleted,
-            ),
+            stream_types.StreamFailed(error, delivery),
           )
+        }
         _, _ -> actor.continue(state)
       }
     RequestWasSent(error_reply:) -> {
@@ -610,6 +610,7 @@ fn process_sse_events(
       // The facts come first: neither the step's result, the queue nor an
       // ending can lose them.
       let #(counts, output) = list.partition(progress, is_counts)
+      let counts = list.filter(counts, is_usable)
       let state = record_facts(state, counts, hosted_tool)
       case next, ingest_output(state, output) {
         adapter.Rejected(problem), Ok(after)
@@ -633,6 +634,16 @@ fn is_counts(progress: message.Progress) -> Bool {
   case progress {
     message.UsageUpdate(_) -> True
     _ -> False
+  }
+}
+
+/// Checks the counts of every adapter: an update with a negative one is
+/// ignored, and the update before it stands. The Anthropic and Google reducers
+/// also check the parts that they add together, because a sum can hide one.
+fn is_usable(counts: message.Progress) -> Bool {
+  case counts {
+    message.UsageUpdate(usage) -> !stream_types.has_negative_count(usage)
+    _ -> True
   }
 }
 
@@ -827,10 +838,12 @@ fn finish(
   terminal: TerminalOutcome,
 ) -> actor.Next(State, Message) {
   let terminal = case terminal {
-    stream_types.StreamFailed(problem, delivery) ->
-      problem
-      |> stream_types.reported(state.error_reply, error.CutBody)
-      |> stream_types.StreamFailed(delivery)
+    stream_types.StreamFailed(problem, delivery) -> {
+      let stream_types.Broken(error:, delivery:) =
+        stream_types.Broken(problem, delivery)
+        |> stream_types.reported(state.error_reply)
+      stream_types.StreamFailed(error, delivery)
+    }
     stream_types.StreamFinished(_) | stream_types.StreamCancelledLocally ->
       terminal
   }

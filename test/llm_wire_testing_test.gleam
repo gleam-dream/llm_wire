@@ -699,7 +699,7 @@ pub fn failure_follows_the_error_for_what_was_sent_test() {
   sent(error.Status(429, None, None, error.WholeBody("{}"), None))
   |> should.equal(llm_wire.Completed)
   sent(error.Status(429, None, None, error.CutBody(""), None))
-  |> should.equal(llm_wire.MaybeSent)
+  |> should.equal(llm_wire.Completed)
   sent(error.Cancelled) |> should.equal(llm_wire.MaybeSent)
   sent(error.DeadlineExceeded(error.IdleGap))
   |> should.equal(llm_wire.MaybeSent)

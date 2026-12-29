@@ -153,7 +153,7 @@ pub fn a_cut_error_reply_carries_the_part_that_arrived_test() -> Nil {
           error.CutBody("{\"error\": {"),
           Some(duration.seconds(9)),
         )
-      assert failure.sent == llm_wire.MaybeSent
+      assert failure.sent == llm_wire.Completed
     })
   })
 }
@@ -182,7 +182,7 @@ pub fn an_error_reply_over_the_limit_carries_the_part_within_it_test() -> Nil {
     let assert error.Status(503, None, None, error.CutBody(arrived), Some(_)) =
       failure.error
     assert arrived == string.repeat("x", most)
-    assert failure.sent == llm_wire.MaybeSent
+    assert failure.sent == llm_wire.Completed
   })
 }
 
@@ -312,7 +312,7 @@ pub fn a_custom_wire_states_the_cost_of_a_refusal_test() -> Nil {
         message.Custom("own"),
         "https://own.example/classify",
         fn(_, _, _) { Ok("{}") },
-        fn(_) { classify.undecodable(error.Protocol("no answer"), usage) },
+        fn(_) { classify.undecodable("no answer", usage) },
       )
     classification_with(wire, whole(200, "{}"))
   }

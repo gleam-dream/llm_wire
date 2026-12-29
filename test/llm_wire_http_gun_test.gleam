@@ -404,13 +404,13 @@ pub fn partial_status_body_keeps_its_status_when_the_timer_wins_test() {
     |> llm_wire.with_first_token_timeout(ms(150))
   }
   // The first-token timer covers the response head and a status body; it
-  // replaces the old idle deadline here. Response bytes are no longer
-  // reported separately: the request reached the provider, so `MaybeSent`.
+  // replaces the old idle deadline here. The status had already refused the
+  // call, so `Completed`.
   let assert Error(failure) =
     llm_wire.run(client, prepared(server.port, configure))
   failure.error
   |> should.equal(error.Status(429, None, None, error.CutBody("err"), None))
-  failure.sent |> should.equal(llm_wire.MaybeSent)
+  failure.sent |> should.equal(llm_wire.Completed)
   failure.partial_output |> should.be_false
   http_gun.stop(client)
   fake_server.stop(server)
