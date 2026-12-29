@@ -107,9 +107,9 @@ pub fn with_request_limit(config: Config, bytes: Int) -> Config {
 }
 
 /// Bound the body of a successful reply, 8 MiB by default. A larger one fails
-/// with `error.LimitExceeded(limit.ResponseBodyBytes, ..)`. This limit
-/// replaces the one of the HTTP client: `http_gun.with_body_limit` has no
-/// effect on a transcription. An error reply is read up to the default of
+/// with `error.LimitExceeded(limit.ResponseBodyBytes, ..)`. A smaller limit
+/// on the HTTP client, set with `http_gun.with_body_limit`, applies too and
+/// fails with the same error. An error reply is read up to the default of
 /// `limit.ErrorBodyBytes`.
 pub fn with_response_limit(config: Config, bytes: Int) -> Config {
   Config(..config, response_bytes: bytes)
@@ -209,8 +209,8 @@ pub fn request_json(prepared: Prepared) -> String {
 }
 
 /// Perform exactly one attempt. The borrowed client view is used unchanged:
-/// its deadline, destination restrictions and cancellation remain effective.
-/// Only its body limit does not apply; see `with_response_limit`.
+/// its deadline, destination restrictions, cancellation and body limit remain
+/// effective.
 /// Its request timeout, 30 s unless the view sets another with
 /// `http_gun.with_timeout`, bounds the attempt; set a longer one on the view
 /// for long audio.

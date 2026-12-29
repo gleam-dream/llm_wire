@@ -2,16 +2,17 @@
 
 LLM Wire 0.9 is not released yet. This section describes what `main` changes.
 
-| Change                                                                                                        | Who must act                                                                                                               |
-| ------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| [A custom adapter's step says what one event showed](#a-custom-adapters-step-says-what-one-event-showed)      | Everyone who wrote an adapter with `llm_wire/provider`                                                                     |
-| [`provider.Event` has no `id` and `retry`](#providerevent-has-no-id-and-retry)                                | Custom adapters that read them                                                                                             |
-| [An error reply that breaks off is a `Status`](#an-error-reply-that-breaks-off-is-a-status)                   | Code that reads `error.Status.body`, `Failure.sent`, `error.kind` or `error.name`, or retries only on `MayHelp`            |
-| [A transcription has its own response limit](#a-transcription-has-its-own-response-limit)                     | Transcriptions whose HTTP client sets `http_gun.with_body_limit`; the compiler does not show it                            |
-| [A transcription returns its text and its usage](#a-transcription-returns-its-text-and-its-usage)             | Everyone who calls `transcribe.run`                                                                                        |
-| [A reply over the response limit is `LimitExceeded`](#a-reply-over-the-response-limit-is-limitexceeded)       | Code that reads the HTTP Gun kind `TooLarge` from a classification or transcription failure; the compiler does not show it |
-| [A classification wire says what a refused reply cost](#a-classification-wire-says-what-a-refused-reply-cost) | Everyone who wrote a wire with `classify.wire`                                                                             |
-| [A usage update is a running total](#a-usage-update-is-a-running-total)                                       | Code that adds `UsageUpdate` values together                                                                               |
+| Change                                                                                                              | Who must act                                                                                                               |
+| ------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| [A custom adapter's step says what one event showed](#a-custom-adapters-step-says-what-one-event-showed)            | Everyone who wrote an adapter with `llm_wire/provider`                                                                     |
+| [`provider.Event` has no `id` and `retry`](#providerevent-has-no-id-and-retry)                                      | Custom adapters that read them                                                                                             |
+| [An error reply that breaks off is a `Status`](#an-error-reply-that-breaks-off-is-a-status)                         | Code that reads `error.Status.body`, `Failure.sent`, `error.kind` or `error.name`, or retries only on `MayHelp`            |
+| [The body limit of the HTTP client applies to every call](#the-body-limit-of-the-http-client-applies-to-every-call) | Everyone who calls `http_gun.with_body_limit`                                                                              |
+| [A transcription has its own response limit](#a-transcription-has-its-own-response-limit)                           | Transcriptions with replies over 8 MiB; the compiler does not show it                                                      |
+| [A transcription returns its text and its usage](#a-transcription-returns-its-text-and-its-usage)                   | Everyone who calls `transcribe.run`                                                                                        |
+| [A reply over the response limit is `LimitExceeded`](#a-reply-over-the-response-limit-is-limitexceeded)             | Code that reads the HTTP Gun kind `TooLarge` from a classification or transcription failure; the compiler does not show it |
+| [A classification wire says what a refused reply cost](#a-classification-wire-says-what-a-refused-reply-cost)       | Everyone who wrote a wire with `classify.wire`                                                                             |
+| [A usage update is a running total](#a-usage-update-is-a-running-total)                                             | Code that adds `UsageUpdate` values together                                                                               |
 
 ## A custom adapter's step says what one event showed
 
@@ -165,25 +166,35 @@ In transcription, `advise` now also reads Google's code. A daily quota that is u
 
 `error.Http` holds no response headers in any call type. Code that read `http_gun/error.headers` from a classification or transcription failure gets an empty list.
 
-## A transcription has its own response limit
+## The body limit of the HTTP client applies to every call
 
-**What changed.** The size of a transcription reply was limited by the HTTP client, with `http_gun.with_body_limit`. That setting has no effect now. The limit is `transcribe.with_response_limit`, 8 MiB by default. A larger reply fails with [`error.LimitExceeded`](#a-reply-over-the-response-limit-is-limitexceeded).
+**What changed.** LLM Wire needs `http_gun >= 0.6.0 and < 0.7.0`. In HTTP Gun 0.6, `http_gun.with_body_limit` bounds every reply read through the client. Before, it bounded a transcription and was ignored without an error in generation. A generation stream that passes the limit before the provider ends the answer now fails with `error.LimitExceeded(limit.ResponseBodyBytes, limit_value, measured)`, where `limit_value` is the client's number ([ADR 0038](https://github.com/gleam-dream/llm_wire/blob/main/docs/adr/0038-let-the-clients-body-limit-hold.md)).
 
-**Why.** To report what arrived of a reply that breaks off, LLM Wire must read the reply itself. HTTP Gun's limit applies only to replies that HTTP Gun collects ([ADR 0037](https://github.com/gleam-dream/llm_wire/blob/main/docs/adr/0037-report-every-failed-call-the-same-way.md)).
-
-**What to do.** Search for `with_body_limit` on a client that you pass to `transcribe.run`. **The compiler does not find it.** Move the number:
+**What to do.** The compiler shows each call, because `with_body_limit` no longer takes `http_gun.Fail` or `http_gun.Truncate`. At each one, look at which calls use that client:
 
 ```gleam
-// Before
+// Before: the limit was ignored in generation
 let client = client |> http_gun.with_body_limit(1_048_576, http_gun.Fail)
-let config = transcribe.google(key)
 
-// After
-let config =
-  transcribe.google(key) |> transcribe.with_response_limit(1_048_576)
+// After: keep the limit away from long answers
+let files = client |> http_gun.with_body_limit(1_048_576)
+llm_wire.run(client, prepared)
 ```
 
-The client's timeout, deadline, cancellation, trust and destinations apply as before. A client that truncated long bodies made a transcription fail with `error.Protocol("truncated transcription response")`. That error is gone.
+A client that truncated long bodies made a transcription fail with `error.Protocol("truncated transcription response")`. That error is gone, and so is truncation.
+
+## A transcription has its own response limit
+
+**What changed.** LLM Wire reads the reply of a transcription itself, up to `transcribe.with_response_limit`, 8 MiB by default. The limit of the HTTP client still applies, and a reply must fit both. A larger reply fails with [`error.LimitExceeded`](#a-reply-over-the-response-limit-is-limitexceeded). `http_gun/config.with_max_response_body_bytes` has no effect on a transcription.
+
+**What to do.** Nothing when your limit is 8 MiB or less and set with `with_body_limit`. If you raised the limit above 8 MiB, or set it with `with_max_response_body_bytes`, set it here. **The compiler does not find it.**
+
+```gleam
+let config =
+  transcribe.google(key) |> transcribe.with_response_limit(16_777_216)
+```
+
+The client's timeout, deadline, cancellation, trust and destinations apply as before.
 
 ## A transcription returns its text and its usage
 

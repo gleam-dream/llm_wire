@@ -69,6 +69,8 @@ pub type Error {
   /// `llm_wire.with_limit` setting that raises it. In classification and
   /// transcription it is `limit.ResponseBodyBytes`, which
   /// `classify.with_response_limit` and `transcribe.with_response_limit` raise.
+  /// When `limit_value` of a `limit.ResponseBodyBytes` is not the number set
+  /// there, it is the limit of the HTTP client (`http_gun.with_body_limit`).
   LimitExceeded(limit: Limit, limit_value: Int, measured: Int)
   /// A timer expired. In generation, `timeout` names the
   /// `llm_wire.with_*_timeout` setter. Classification and transcription have

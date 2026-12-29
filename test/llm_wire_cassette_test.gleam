@@ -16,6 +16,7 @@ import http_gun/testing as http_testing
 import http_test_helpers
 import llm_wire
 import llm_wire/error
+import llm_wire/limit
 import llm_wire/message
 import llm_wire/openai
 import llm_wire/testing
@@ -61,6 +62,46 @@ fn http_reason(
   let assert Error(llm_wire.Failure(error: error.Http(failure), sent:, ..)) =
     outcome
   #(http_error.reason(failure), sent)
+}
+
+/// An application that lends a client with a body limit gets that limit for a
+/// stream too.
+pub fn the_clients_body_limit_ends_a_stream_test() {
+  let call = prepared("Hello")
+  use client <- http_test_helpers.with_script([
+    testing.exchange(call, reply("first")),
+    testing.exchange(call, reply("second")),
+  ])
+  let assert Error(llm_wire.Failure(
+    error: error.LimitExceeded(limit.ResponseBodyBytes, 150, observed),
+    sent: llm_wire.MaybeSent,
+    ..,
+  )) = llm_wire.run(http_gun.with_body_limit(client, 150), call)
+  assert observed > 150
+  llm_wire.run(client, call) |> should.equal(answer("second"))
+}
+
+/// Bytes after the provider ended the answer do not take it back.
+pub fn the_clients_body_limit_after_the_answer_keeps_it_test() {
+  let call = prepared("Hello")
+  let answered = [
+    "event: response.output_item.added\ndata: {\"output_index\":0,\"item\":{\"id\":\"item\",\"type\":\"message\"}}\n\n",
+    "event: response.output_text.delta\ndata: {\"output_index\":0,\"item_id\":\"item\",\"delta\":\"whole\"}\n\n",
+    "event: response.output_item.done\ndata: {\"output_index\":0,\"item\":{\"id\":\"item\",\"type\":\"message\"}}\n\n",
+    "event: response.completed\ndata: {\"response\":{\"id\":\"r1\",\"status\":\"completed\"}}\n\n",
+  ]
+  let size = string.length(string.concat(answered))
+  let trailing = list.append(answered, [": the provider goes on\n\n"])
+  use client <- http_test_helpers.with_script([
+    testing.exchange(call, testing.events(trailing)),
+    testing.exchange(call, testing.events(trailing)),
+  ])
+  llm_wire.run(http_gun.with_body_limit(client, size), call)
+  |> should.equal(answer("whole"))
+  let assert Error(llm_wire.Failure(
+    error: error.LimitExceeded(limit.ResponseBodyBytes, _, _),
+    ..,
+  )) = llm_wire.run(http_gun.with_body_limit(client, size - 1), call)
 }
 
 pub fn identical_requests_consume_distinct_replies_in_order_test() {
