@@ -50,7 +50,7 @@ pub fn scripted_text_runs_through_the_session_test() {
   let assert Ok(prepared) =
     llm_wire.prepare(testing.config(), request([llm_wire.user("Hi")]))
   http_test_helpers.run_reply(prepared, testing.text("hello"))
-  |> should.equal(Ok(llm_wire.Answer("hello", "hello", None)))
+  |> should.equal(Ok(llm_wire.Answer(None, "hello", "hello")))
   recorded_body(testing.exchange(prepared, testing.text("hello")))
   |> should.equal(Ok(llm_wire.request_json(prepared)))
 }
@@ -71,7 +71,7 @@ pub fn scripted_usage_is_reported_test() {
     prepared,
     testing.text("hi") |> testing.with_usage(usage),
   )
-  |> should.equal(Ok(llm_wire.Answer("hi", "hi", Some(usage))))
+  |> should.equal(Ok(llm_wire.Answer(Some(usage), "hi", "hi")))
 }
 
 pub fn scripted_stream_reports_progress_before_the_terminal_test() {
@@ -83,7 +83,7 @@ pub fn scripted_stream_reports_progress_before_the_terminal_test() {
   let assert Ok(stream) = llm_wire.stream(client, prepared)
   let #(progress, outcome) = read_all(stream, [])
   progress |> should.equal([message.TextDelta("0", "streamed")])
-  outcome |> should.equal(Ok(llm_wire.Answer("streamed", "streamed", None)))
+  outcome |> should.equal(Ok(llm_wire.Answer(None, "streamed", "streamed")))
 }
 
 pub fn scripted_tool_round_continues_with_exact_results_test() {
@@ -111,7 +111,7 @@ pub fn scripted_tool_round_continues_with_exact_results_test() {
     llm_wire.append(pending, [llm_wire.tool_result(call, "gleam.run")])
   let assert Ok(next) = llm_wire.prepare(testing.config(), ready)
   http_test_helpers.run_reply(next, testing.text("Found it."))
-  |> should.equal(Ok(llm_wire.Answer("Found it.", "Found it.", None)))
+  |> should.equal(Ok(llm_wire.Answer(None, "Found it.", "Found it.")))
 
   llm_wire.messages(ready)
   |> should.equal([
@@ -128,9 +128,9 @@ pub fn scripted_refusal_and_output_limit_are_distinct_outcomes_test() {
   let assert Ok(second) =
     llm_wire.prepare(settings, request([llm_wire.user("Two")]))
   http_test_helpers.run_reply(first, testing.refusal("no"))
-  |> should.equal(Ok(llm_wire.Refused("no", None)))
+  |> should.equal(Ok(llm_wire.Refused(None, "no")))
   http_test_helpers.run_reply(second, testing.output_limited("partial"))
-  |> should.equal(Ok(llm_wire.OutputLimited("partial", [], None)))
+  |> should.equal(Ok(llm_wire.OutputLimited(None, "partial", [])))
 }
 
 pub fn scripted_status_fails_after_the_request_was_sent_test() {
@@ -198,7 +198,7 @@ pub fn raw_events_drive_a_built_in_provider_without_a_socket_test() {
     prepared,
     testing.events([string.slice(body, 0, 40), string.drop_start(body, 40)]),
   )
-  |> should.equal(Ok(llm_wire.Answer("ok", "ok", None)))
+  |> should.equal(Ok(llm_wire.Answer(None, "ok", "ok")))
   let exchange = testing.exchange(prepared, testing.events([]))
   http_testing.request(exchange).path |> should.equal("/v1/responses")
   recorded_body(exchange) |> should.equal(Ok(llm_wire.request_json(prepared)))
@@ -243,7 +243,7 @@ pub fn events_for_text_with_usage_in_every_wire_test() {
       testing.text("Bonjour") |> testing.with_usage(usage),
     )
   outcome
-  |> should.equal(Ok(llm_wire.Answer("Bonjour", "Bonjour", Some(usage))))
+  |> should.equal(Ok(llm_wire.Answer(Some(usage), "Bonjour", "Bonjour")))
 }
 
 pub fn events_for_text_streams_progress_in_every_wire_test() {

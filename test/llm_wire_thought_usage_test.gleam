@@ -211,7 +211,7 @@ pub fn scripted_thought_usage_round_trips_each_provider_test() {
         prepared,
         testing.output_limited("Par") |> testing.with_usage(reported),
       )
-      |> should.equal(Ok(llm_wire.OutputLimited("Par", [], Some(reported))))
+      |> should.equal(Ok(llm_wire.OutputLimited(Some(reported), "Par", [])))
     },
   )
 }

@@ -114,7 +114,7 @@ pub fn reported_issues_keep_every_call_in_order_test() {
       conversation_fixture.append_results(lookup_request(), turn, results),
     )
   http_test_helpers.run_reply(next, testing.text("Done."))
-  |> should.equal(Ok(llm_wire.Answer("Done.", "Done.", None)))
+  |> should.equal(Ok(llm_wire.Answer(None, "Done.", "Done.")))
 
   conversation_fixture.append_results(lookup_request(), turn, results)
   |> llm_wire.messages

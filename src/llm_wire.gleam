@@ -116,31 +116,32 @@ pub type Bound {
 
 /// How a call ended without failing. Read fields by label.
 ///
+/// Every ending has `usage`, so `outcome.usage` reads it without a `case`.
 /// `usage` is the last usage the provider reported for the call: the one in
 /// the event that ended the response or, when that event had none, the last
 /// `UsageUpdate` before it. It is `None` when the provider reported none.
 pub type Outcome(o) {
   /// The final answer. `output` is the text for a plain request, or the
   /// decoded value for a request built with `with_output`.
-  Answer(output: o, text: String, usage: Option(Usage))
+  Answer(usage: Option(Usage), output: o, text: String)
   /// The model asks for tool results. Append `message.Assistant(turn)` and
   /// one `tool_result` per call to the conversation. `issues` lists calls
   /// that failed admission under `tool.ReportInvalidToolCalls`.
   NeedsTools(
+    usage: Option(Usage),
     turn: AssistantTurn,
     issues: List(ToolCallIssue),
-    usage: Option(Usage),
   )
   /// The output token limit cut the answer.
   OutputLimited(
+    usage: Option(Usage),
     partial_text: String,
     partial_calls: List(ToolCall),
-    usage: Option(Usage),
   )
   /// The model declined in its own words: OpenAI's refusal content, or a
   /// custom provider's `provider.refused`. A provider's safety filter is not
   /// an outcome: the call fails with `error.ContentFiltered`.
-  Refused(reason: String, usage: Option(Usage))
+  Refused(usage: Option(Usage), reason: String)
   /// The provider ended the response with a stop reason this version of LLM
   /// Wire does not know, such as one a provider added after this release.
   /// `reason` is the provider's own value, unchanged. `partial_text` and
@@ -148,10 +149,10 @@ pub type Outcome(o) {
   /// against the tool catalog. Whether the text is a complete answer depends
   /// on what the reason means, which only the application can decide.
   UnrecognizedStop(
+    usage: Option(Usage),
     reason: String,
     partial_text: String,
     partial_calls: List(ToolCall),
-    usage: Option(Usage),
   )
 }
 
@@ -732,7 +733,7 @@ fn outcome(
   case terminal {
     stream_types.StreamFinished(stream_types.CompletedText(text)) ->
       case call.decode(stream, text) {
-        Ok(#(output, text)) -> Ok(Answer(output:, text:, usage: observed.usage))
+        Ok(#(output, text)) -> Ok(Answer(usage: observed.usage, output:, text:))
         Error(#(problem, text)) ->
           Error(failure(
             error.InvalidOutput(text, problem),
@@ -749,19 +750,19 @@ fn outcome(
       issues,
     )) ->
       Ok(NeedsTools(
+        observed.usage,
         turn(text, calls, response_id, provider_data),
         issues,
-        observed.usage,
       ))
     stream_types.StreamFinished(stream_types.OutputLimited(text, calls)) ->
-      Ok(OutputLimited(text, calls, observed.usage))
+      Ok(OutputLimited(observed.usage, text, calls))
     stream_types.StreamFinished(stream_types.Refused(reason)) ->
-      Ok(Refused(reason, observed.usage))
+      Ok(Refused(observed.usage, reason))
     stream_types.StreamFinished(stream_types.UnrecognizedStop(
       reason,
       text,
       calls,
-    )) -> Ok(UnrecognizedStop(reason, text, calls, observed.usage))
+    )) -> Ok(UnrecognizedStop(observed.usage, reason, text, calls))
     stream_types.StreamFailed(problem, delivery) ->
       Error(failure(problem, delivery, observed, provider))
     stream_types.StreamCancelledLocally ->

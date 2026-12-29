@@ -179,6 +179,19 @@ fn outcome_of(config: llm_wire.Config) -> llm_wire.Outcome(String) {
   outcome
 }
 
+pub fn every_ending_gives_its_usage_without_a_match_test() {
+  let call = message.tool_call("call_1", "undeclared", "{}")
+  use ending <- list.each([
+    provider.text("Hi"),
+    provider.tool_calls("", [call], None, None),
+    provider.output_limited("Hi", []),
+    provider.refused("no"),
+    provider.unrecognized_stop("paused", "Hi", []),
+  ])
+  let outcome = outcome_after_update(ending)
+  assert outcome.usage == Some(usage(1000, 1))
+}
+
 pub fn an_earlier_update_stands_on_an_answer_without_usage_test() {
   let assert llm_wire.Answer(text: "Hi", usage: reported, ..) =
     outcome_after_update(provider.text("Hi"))

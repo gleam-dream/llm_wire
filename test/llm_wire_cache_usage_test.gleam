@@ -385,7 +385,7 @@ pub fn scripted_cache_usage_round_trips_each_provider_test() {
         prepared,
         testing.text("Hi") |> testing.with_usage(reported),
       )
-      |> should.equal(Ok(llm_wire.Answer("Hi", "Hi", Some(expected))))
+      |> should.equal(Ok(llm_wire.Answer(Some(expected), "Hi", "Hi")))
     },
   )
 }

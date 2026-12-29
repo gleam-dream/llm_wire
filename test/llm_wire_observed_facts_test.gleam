@@ -194,7 +194,7 @@ pub fn malformed_counts_do_not_fail_a_finished_reply_test() {
       prepared,
       testing.events(list.append(list.take(openai_text(), 3), [done])),
     )
-  assert result == Ok(llm_wire.Answer("no", "no", None))
+  assert result == Ok(llm_wire.Answer(None, "no", "no"))
 }
 
 /// A caller who stops early has read what the prompt cost.

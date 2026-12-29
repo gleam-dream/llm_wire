@@ -105,7 +105,7 @@ fn prepared(endpoint: String, path: String) -> llm_wire.Prepared(String) {
 }
 
 fn hello() -> Result(llm_wire.Outcome(String), llm_wire.Failure) {
-  Ok(llm_wire.Answer("hello", "hello", None))
+  Ok(llm_wire.Answer(None, "hello", "hello"))
 }
 
 fn batch(

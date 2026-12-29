@@ -46,7 +46,7 @@ fn reply(text: String) -> testing.Reply {
 }
 
 fn answer(text: String) -> Result(llm_wire.Outcome(String), llm_wire.Failure) {
-  Ok(llm_wire.Answer(text, text, None))
+  Ok(llm_wire.Answer(None, text, text))
 }
 
 fn encoded() -> String {

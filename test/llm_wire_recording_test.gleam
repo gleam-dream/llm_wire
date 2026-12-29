@@ -73,7 +73,7 @@ fn local_settings(server: fake_server.FakeServer) -> llm_wire.Config {
 }
 
 fn answer(text: String) -> Result(llm_wire.Outcome(String), llm_wire.Failure) {
-  Ok(llm_wire.Answer(text, text, None))
+  Ok(llm_wire.Answer(None, text, text))
 }
 
 // Exactly this application-owned flow runs live, recorded and strictly offline.
@@ -104,7 +104,7 @@ fn workflow(client: http_gun.Client, settings: llm_wire.Config) -> Nil {
           tool_fixtures.one_field("answer", codec.int()),
         ),
     )
-  let assert Ok(llm_wire.Answer(42, "{\"answer\":42}", _)) =
+  let assert Ok(llm_wire.Answer(_, 42, "{\"answer\":42}")) =
     llm_wire.run(client, call)
   Nil
 }
