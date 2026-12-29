@@ -11,8 +11,8 @@ HTTP Gun 0.6 applies the limit however a reply is read.
 ## Decision
 
 - **The limit of the client holds in every call type,** generation streams included. LLM Wire adds nothing for it: HTTP Gun ends the reply.
-- **The smaller limit decides.** The limits of LLM Wire stay as they are: `with_response_limit`, and `limit.ResponseBodyBytes` in generation. A larger limit on the client does not raise them.
-- **One limit has one error.** A successful reply over the client's limit is `LimitExceeded(ResponseBodyBytes, ..)` with the client's number, as for LLM Wire's own limit. An error reply over it stays a `Status`, with the part that arrived.
+- **A reply must fit both limits.** The limits of LLM Wire stay as they are: `with_response_limit`, and `limit.ResponseBodyBytes` in generation. A larger limit on the client does not raise them. The error names the limit that was passed first, and the client's when one chunk passes both, because HTTP Gun counts the chunk before LLM Wire reads it.
+- **One limit has one error.** A successful reply over the client's limit is `LimitExceeded(ResponseBodyBytes, ..)` with the client's number, as for LLM Wire's own limit. An error reply over it stays a `Status`, with the part that arrived. Bytes that follow the provider's terminal never change the outcome (ADR 0019), so passing the limit there keeps the answer.
 - **LLM Wire needs HTTP Gun 0.6.** With 0.5 the limit would be ignored again.
 
 ## Costs

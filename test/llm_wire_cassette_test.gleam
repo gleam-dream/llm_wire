@@ -81,6 +81,29 @@ pub fn the_clients_body_limit_ends_a_stream_test() {
   llm_wire.run(client, call) |> should.equal(answer("second"))
 }
 
+/// Bytes after the provider ended the answer do not take it back.
+pub fn the_clients_body_limit_after_the_answer_keeps_it_test() {
+  let call = prepared("Hello")
+  let answered = [
+    "event: response.output_item.added\ndata: {\"output_index\":0,\"item\":{\"id\":\"item\",\"type\":\"message\"}}\n\n",
+    "event: response.output_text.delta\ndata: {\"output_index\":0,\"item_id\":\"item\",\"delta\":\"whole\"}\n\n",
+    "event: response.output_item.done\ndata: {\"output_index\":0,\"item\":{\"id\":\"item\",\"type\":\"message\"}}\n\n",
+    "event: response.completed\ndata: {\"response\":{\"id\":\"r1\",\"status\":\"completed\"}}\n\n",
+  ]
+  let size = string.length(string.concat(answered))
+  let trailing = list.append(answered, [": the provider goes on\n\n"])
+  use client <- http_test_helpers.with_script([
+    testing.exchange(call, testing.events(trailing)),
+    testing.exchange(call, testing.events(trailing)),
+  ])
+  llm_wire.run(http_gun.with_body_limit(client, size), call)
+  |> should.equal(answer("whole"))
+  let assert Error(llm_wire.Failure(
+    error: error.LimitExceeded(limit.ResponseBodyBytes, _, _),
+    ..,
+  )) = llm_wire.run(http_gun.with_body_limit(client, size - 1), call)
+}
+
 pub fn identical_requests_consume_distinct_replies_in_order_test() {
   let call = prepared("Hello")
   use client <- http_test_helpers.with_script([

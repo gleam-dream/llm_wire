@@ -168,7 +168,7 @@ In transcription, `advise` now also reads Google's code. A daily quota that is u
 
 ## The body limit of the HTTP client applies to every call
 
-**What changed.** LLM Wire needs `http_gun >= 0.6.0 and < 0.7.0`. In HTTP Gun 0.6, `http_gun.with_body_limit` bounds every reply read through the client. Before, it bounded a transcription and was ignored without an error in generation. A generation stream over the limit now fails with `error.LimitExceeded(limit.ResponseBodyBytes, limit_value, measured)`, where `limit_value` is the client's number ([ADR 0038](https://github.com/gleam-dream/llm_wire/blob/main/docs/adr/0038-let-the-clients-body-limit-hold.md)).
+**What changed.** LLM Wire needs `http_gun >= 0.6.0 and < 0.7.0`. In HTTP Gun 0.6, `http_gun.with_body_limit` bounds every reply read through the client. Before, it bounded a transcription and was ignored without an error in generation. A generation stream that passes the limit before the provider ends the answer now fails with `error.LimitExceeded(limit.ResponseBodyBytes, limit_value, measured)`, where `limit_value` is the client's number ([ADR 0038](https://github.com/gleam-dream/llm_wire/blob/main/docs/adr/0038-let-the-clients-body-limit-hold.md)).
 
 **What to do.** The compiler shows each call, because `with_body_limit` no longer takes `http_gun.Fail` or `http_gun.Truncate`. At each one, look at which calls use that client:
 
@@ -185,7 +185,7 @@ A client that truncated long bodies made a transcription fail with `error.Protoc
 
 ## A transcription has its own response limit
 
-**What changed.** LLM Wire reads the reply of a transcription itself, up to `transcribe.with_response_limit`, 8 MiB by default. The limit of the HTTP client still applies, and the smaller of the two decides. A larger reply fails with [`error.LimitExceeded`](#a-reply-over-the-response-limit-is-limitexceeded). `http_gun/config.with_max_response_body_bytes` has no effect on a transcription.
+**What changed.** LLM Wire reads the reply of a transcription itself, up to `transcribe.with_response_limit`, 8 MiB by default. The limit of the HTTP client still applies, and a reply must fit both. A larger reply fails with [`error.LimitExceeded`](#a-reply-over-the-response-limit-is-limitexceeded). `http_gun/config.with_max_response_body_bytes` has no effect on a transcription.
 
 **What to do.** Nothing when your limit is 8 MiB or less and set with `with_body_limit`. If you raised the limit above 8 MiB, or set it with `with_max_response_body_bytes`, set it here. **The compiler does not find it.**
 

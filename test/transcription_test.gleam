@@ -247,7 +247,8 @@ pub fn a_reply_over_the_response_limit_closes_the_body_test() -> Nil {
 /// The application's limit holds through the client it lends, and the smaller
 /// of the two limits decides.
 pub fn the_clients_body_limit_applies_too_test() -> Nil {
-  let client = playback_client([completed(), completed(), completed()])
+  let client =
+    playback_client([completed(), completed(), completed(), completed()])
   let limited = http_gun.with_body_limit(client, 8)
   list.each([run(limited), run_within(limited, 1000)], fn(outcome) {
     let assert Error(llm_wire.Failure(
@@ -258,6 +259,11 @@ pub fn the_clients_body_limit_applies_too_test() -> Nil {
     assert observed > 8
   })
   assert run(http_gun.with_body_limit(client, 1000)) == Ok(heard(expected_text))
+  // One chunk passes both limits: HTTP Gun counts it first.
+  let assert Error(llm_wire.Failure(
+    error: wire_error.LimitExceeded(limit.ResponseBodyBytes, 16, _),
+    ..,
+  )) = run_within(http_gun.with_body_limit(client, 16), 8)
   http_gun.stop(client)
 }
 

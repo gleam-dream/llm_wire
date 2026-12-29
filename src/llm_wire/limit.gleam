@@ -42,10 +42,11 @@
 ////
 //// The HTTP client can carry a limit of its own, set with
 //// `http_gun.with_body_limit`. It bounds every reply read through that client,
-//// a generation stream too, so the smaller of the two limits applies. A
-//// successful reply over it fails with `error.LimitExceeded(ResponseBodyBytes,
-//// ..)`, whose `limit_value` is the client's number. An error reply over it
-//// is a `Status` with a `CutBody`.
+//// a generation stream too, so a reply must fit both limits. A successful
+//// reply over it fails with `error.LimitExceeded(ResponseBodyBytes, ..)`, whose
+//// `limit_value` is the client's number, also when the same chunk passes both.
+//// A stream that passes it only after the provider ended the answer keeps the
+//// answer. An error reply over it is a `Status` with a `CutBody`.
 ////
 //// Every limit must be positive; `llm_wire.prepare` rejects any other value
 //// with `error.InvalidSetting(error.LimitSetting(limit), ..)`.
