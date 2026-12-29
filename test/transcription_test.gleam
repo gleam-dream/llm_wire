@@ -244,14 +244,43 @@ pub fn a_reply_over_the_response_limit_closes_the_body_test() -> Nil {
   http_gun.stop(client)
 }
 
-/// The limit of the transcription is the only one on the reply's size. A
-/// client that truncates cannot turn half a transcript into a whole one.
-pub fn the_clients_body_limit_does_not_apply_test() -> Nil {
-  let client = playback_client([completed(), completed()])
-  list.each([http_gun.Fail, http_gun.Truncate], fn(on_excess) {
-    assert run(http_gun.with_body_limit(client, 8, on_excess))
-      == Ok(heard(expected_text))
+/// The application's limit holds through the client it lends, and the smaller
+/// of the two limits decides.
+pub fn the_clients_body_limit_applies_too_test() -> Nil {
+  let client = playback_client([completed(), completed(), completed()])
+  let limited = http_gun.with_body_limit(client, 8)
+  list.each([run(limited), run_within(limited, 1000)], fn(outcome) {
+    let assert Error(llm_wire.Failure(
+      error: wire_error.LimitExceeded(limit.ResponseBodyBytes, 8, observed),
+      sent: llm_wire.MaybeSent,
+      ..,
+    )) = outcome
+    assert observed > 8
   })
+  assert run(http_gun.with_body_limit(client, 1000)) == Ok(heard(expected_text))
+  http_gun.stop(client)
+}
+
+/// The provider's refusal outlives a client limit smaller than its text.
+pub fn an_error_reply_over_the_clients_limit_keeps_its_status_test() -> Nil {
+  let quota =
+    testing.Respond(
+      response.new(429)
+        |> response.set_header("retry-after", "30")
+        |> response.set_body([<<"private ">>, <<"provider body">>]),
+      testing.Finished([]),
+    )
+  let client = playback_client([quota])
+  let assert Error(failure) = run(http_gun.with_body_limit(client, 8))
+  assert failure.error
+    == wire_error.Status(
+      429,
+      None,
+      None,
+      wire_error.CutBody("private "),
+      Some(duration.seconds(30)),
+    )
+  assert failure.sent == llm_wire.Completed
   http_gun.stop(client)
 }
 
