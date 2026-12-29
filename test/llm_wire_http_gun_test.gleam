@@ -95,7 +95,7 @@ pub fn prepared_buffered_http_gun_test() {
     })
   let assert Ok(client) = http_gun.start(http_test_helpers.loopback_config())
   llm_wire.run(client, prepared(server.port, fn(c) { c }))
-  |> should.equal(Ok(llm_wire.Answer("hello", "hello", None)))
+  |> should.equal(Ok(llm_wire.Answer(None, "hello", "hello")))
   http_gun.stop(client)
   fake_server.stop(server)
 }
@@ -144,7 +144,7 @@ pub fn client_timeouts_do_not_cut_the_call_budget_test() {
     |> llm_wire.with_idle_timeout(ms(2000))
   }
   llm_wire.run(client, prepared(server.port, configure))
-  |> should.equal(Ok(llm_wire.Answer("hello", "hello", None)))
+  |> should.equal(Ok(llm_wire.Answer(None, "hello", "hello")))
   http_gun.stop(started)
   fake_server.stop(server)
 }
@@ -320,7 +320,7 @@ pub fn consumer_read_timeout_preserves_http_and_terminal_precedes_eof_test() {
   |> should.equal(Error(llm_wire.TimedOut))
   process.send(release, Nil)
   llm_wire.collect(stream)
-  |> should.equal(Ok(llm_wire.Answer("hello", "hello", None)))
+  |> should.equal(Ok(llm_wire.Answer(None, "hello", "hello")))
   let assert Ok(Error(_)) = process.receive(closed, 2000)
   wait_released(client, 200) |> should.be_true
   http_gun.stop(client)

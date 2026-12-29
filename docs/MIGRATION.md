@@ -9,6 +9,7 @@ LLM Wire 0.9 is not released yet. This section describes what `main` changes.
 | [An error reply that breaks off is a `Status`](#an-error-reply-that-breaks-off-is-a-status)                         | Code that reads `error.Status.body`, `Failure.sent`, `error.kind` or `error.name`, or retries only on `MayHelp`            |
 | [The body limit of the HTTP client applies to every call](#the-body-limit-of-the-http-client-applies-to-every-call) | Everyone who calls `http_gun.with_body_limit`                                                                              |
 | [A transcription has its own response limit](#a-transcription-has-its-own-response-limit)                           | Transcriptions with replies over 8 MiB; the compiler does not show it                                                      |
+| [`usage` comes first in every outcome](#usage-comes-first-in-every-outcome)                                         | Code that builds or matches an `llm_wire.Outcome` without naming the fields                                                |
 | [A transcription returns its text and its usage](#a-transcription-returns-its-text-and-its-usage)                   | Everyone who calls `transcribe.run`                                                                                        |
 | [A reply over the response limit is `LimitExceeded`](#a-reply-over-the-response-limit-is-limitexceeded)             | Code that reads the HTTP Gun kind `TooLarge` from a classification or transcription failure; the compiler does not show it |
 | [A classification wire says what a refused reply cost](#a-classification-wire-says-what-a-refused-reply-cost)       | Everyone who wrote a wire with `classify.wire`                                                                             |
@@ -195,6 +196,29 @@ let config =
 ```
 
 The client's timeout, deadline, cancellation, trust and destinations apply as before.
+
+## `usage` comes first in every outcome
+
+**What changed.** `usage` was the last field of `Answer`, `NeedsTools`, `OutputLimited`, `Refused` and `UnrecognizedStop`. It is the first. Gleam therefore reads `outcome.usage` whatever the ending is.
+
+**What to do.** Nothing where you name the fields, as in `Answer(text:, usage:, ..)`. Where you do not, move the usage to the front. The compiler shows an outcome that you build. A pattern such as `Refused(reason, _)` still compiles alone, and `reason` is then the usage; the compiler reports it where you use `reason` as text. Name the fields there.
+
+```gleam
+// Before
+llm_wire.Answer("Paris", "Paris", None)
+
+// After
+llm_wire.Answer(usage: None, output: "Paris", text: "Paris")
+```
+
+To record the cost of every call that ended without a failure:
+
+```gleam
+use outcome <- result.try(llm_wire.run(client, prepared))
+record(outcome.usage)
+```
+
+A failure has its own `failure.usage`, as before.
 
 ## A transcription returns its text and its usage
 

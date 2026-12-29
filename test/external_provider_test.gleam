@@ -83,7 +83,7 @@ pub fn external_provider_text_over_real_http_test() {
   let assert Ok(prepared) =
     llm_wire.prepare(settings(server.port), request(False))
   llm_wire.run(owned_http, prepared)
-  |> should.equal(Ok(llm_wire.Answer("Hello fourth!", "Hello fourth!", None)))
+  |> should.equal(Ok(llm_wire.Answer(None, "Hello fourth!", "Hello fourth!")))
   fake_server.stop(server)
 }
 
@@ -146,7 +146,7 @@ pub fn external_provider_data_preserves_text_and_exact_tool_results_test() {
   string.contains(body, "\"text\":\"Before tool\"") |> should.be_true
   string.contains(body, "\"call_id\":\"call-1\"") |> should.be_true
   llm_wire.run(owned_http, next)
-  |> should.equal(Ok(llm_wire.Answer("Answer 14", "Answer 14", None)))
+  |> should.equal(Ok(llm_wire.Answer(None, "Answer 14", "Answer 14")))
   fake_server.stop(server)
 }
 
@@ -378,7 +378,7 @@ pub fn a_custom_unrecognized_event_is_not_a_tool_call_test() {
       [],
       True,
     )
-  outcome |> should.equal(Ok(llm_wire.Answer("ok", "ok", None)))
+  outcome |> should.equal(Ok(llm_wire.Answer(None, "ok", "ok")))
   // The event is still delivered as progress, unchanged.
   items
   |> list.contains(message.UnrecognizedEvent(

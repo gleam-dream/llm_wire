@@ -246,8 +246,8 @@ pub fn configured_refusal_keeps_usage_test() {
   llm_wire.run(owned_http, prepared)
   |> should.equal(
     Ok(llm_wire.Refused(
-      "declined",
       Some(message.Usage(3, 2, 5, None, None, None)),
+      "declined",
     )),
   )
   fake_server.stop(server)
