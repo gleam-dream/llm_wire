@@ -2,6 +2,8 @@
 
 <a id="adr-0009"></a>
 
+> Amended by [ADR 0040](0040-give-a-transcription-its-own-timeout.md): a transcription has a timeout of its own, and the client's request and idle timeouts do not apply.
+
 ## Decision
 
 The owner accepted main-library transcription on 2026-10-09 after an independent

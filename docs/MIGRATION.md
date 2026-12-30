@@ -9,6 +9,7 @@ LLM Wire 0.9 is not released yet. This section describes what `main` changes.
 | [An error reply that breaks off is a `Status`](#an-error-reply-that-breaks-off-is-a-status)                         | Code that reads `error.Status.body`, `Failure.sent`, `error.kind` or `error.name`, or retries only on `MayHelp`            |
 | [The body limit of the HTTP client applies to every call](#the-body-limit-of-the-http-client-applies-to-every-call) | Everyone who calls `http_gun.with_body_limit`                                                                              |
 | [A transcription has its own response limit](#a-transcription-has-its-own-response-limit)                           | Transcriptions with replies over 8 MiB; the compiler does not show it                                                      |
+| [A transcription has its own timeout](#a-transcription-has-its-own-timeout)                                         | Transcriptions with a time set by `http_gun.with_timeout`; the compiler does not show it                                   |
 | [`usage` comes first in every outcome](#usage-comes-first-in-every-outcome)                                         | Code that builds or matches an `llm_wire.Outcome` without naming the fields                                                |
 | [A transcription returns its text and its usage](#a-transcription-returns-its-text-and-its-usage)                   | Everyone who calls `transcribe.run`                                                                                        |
 | [A reply over the response limit is `LimitExceeded`](#a-reply-over-the-response-limit-is-limitexceeded)             | Code that reads the HTTP Gun kind `TooLarge` from a classification or transcription failure; the compiler does not show it |
@@ -186,7 +187,7 @@ A client that truncated long bodies made a transcription fail with `error.Protoc
 
 ## A transcription has its own response limit
 
-**What changed.** LLM Wire reads the reply of a transcription itself, up to `transcribe.with_response_limit`, 8 MiB by default. The limit of the HTTP client still applies, and a reply must fit both. A larger reply fails with [`error.LimitExceeded`](#a-reply-over-the-response-limit-is-limitexceeded). `http_gun/config.with_max_response_body_bytes` has no effect on a transcription.
+**What changed.** LLM Wire reads the reply of a transcription itself, up to `transcribe.with_response_limit`, 8 MiB by default. The limit of the HTTP client still applies, and a reply must fit both. A larger reply fails with [`error.LimitExceeded`](#a-reply-over-the-response-limit-is-limitexceeded). HTTP Gun 0.6 has no `http_gun/config.with_max_response_body_bytes`.
 
 **What to do.** Nothing when your limit is 8 MiB or less and set with `with_body_limit`. If you raised the limit above 8 MiB, or set it with `with_max_response_body_bytes`, set it here. **The compiler does not find it.**
 
@@ -195,7 +196,22 @@ let config =
   transcribe.google(key) |> transcribe.with_response_limit(16_777_216)
 ```
 
-The client's timeout, deadline, cancellation, trust and destinations apply as before.
+The client's deadline, cancellation, trust and destinations apply as before.
+
+## A transcription has its own timeout
+
+**What changed.** `transcribe.with_timeout` bounds a transcription, 600 seconds by default. Before, the request timeout of the HTTP client did, 30 seconds unless `http_gun.with_timeout` set another. That timeout and the client's idle timeout no longer apply to a transcription, as in generation. An absolute deadline set with `http_gun.with_deadline` still does ([ADR 0040](https://github.com/gleam-dream/llm_wire/blob/main/docs/adr/0040-give-a-transcription-its-own-timeout.md)).
+
+**What to do.** Look at the client of each `transcribe.run`. **The compiler does not find it.** Without a change, a provider that does not answer now holds the caller for up to 600 seconds, where it was 30:
+
+```gleam
+// Before
+let client = client |> http_gun.with_timeout(duration.seconds(90))
+
+// After
+let config =
+  transcribe.google(key) |> transcribe.with_timeout(duration.seconds(90))
+```
 
 ## `usage` comes first in every outcome
 

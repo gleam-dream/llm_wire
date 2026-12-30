@@ -108,6 +108,10 @@ pub fn with_endpoint(config: Config, url: String) -> Config {
   runtime.with_endpoint(config, url)
 }
 
+/// Bound the whole call, from the send to the end of the reply. Default
+/// `duration.seconds(600)`. It replaces the request timeout of the HTTP
+/// client. The client's idle timeout, 30 s by default, still ends a call whose
+/// provider sends nothing for that long.
 pub fn with_timeout(config: Config, timeout: Duration) -> Config {
   runtime.with_timeout(config, timeout)
 }

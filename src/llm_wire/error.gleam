@@ -140,9 +140,8 @@ pub type ErrorBody {
 pub type Timeout {
   /// From the start of execution to the final event, or to the whole
   /// response in classification and transcription. Default 600 s, set with
-  /// `llm_wire.with_call_timeout` or `classify.with_timeout`. Transcription
-  /// uses the timer of the HTTP client it is given: 30 s unless
-  /// `http_gun.with_timeout` or `http_gun.with_deadline` sets another.
+  /// `llm_wire.with_call_timeout`, `classify.with_timeout` or
+  /// `transcribe.with_timeout`.
   WholeCall
   /// From the start of execution to the first progress event, covering
   /// admission, the response head and hidden reasoning. Default 180 s.
