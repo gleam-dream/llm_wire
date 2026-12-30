@@ -8,6 +8,7 @@ import gleam/string
 import gleam/time/duration
 import gleeunit/should
 import http_gun
+import http_gun/cancellation
 import http_gun/config as http_config
 import http_gun/error as http_error
 import http_test_helpers
@@ -193,6 +194,42 @@ pub fn pre_submission_http_limit_keeps_no_request_sent_test() {
     http_error.reason(http_failure)
   failure.sent |> should.equal(llm_wire.NotSent)
   http_gun.stop(client)
+}
+
+/// The application's token ends the call, although LLM Wire adds its own.
+pub fn the_clients_token_cancels_a_generation_test() {
+  let assert Ok(server) = fake_server.start()
+  let accepted = process.new_subject()
+  let released = process.new_subject()
+  let _ =
+    process.spawn_unlinked(fn() {
+      let assert Ok(socket) = fake_server.accept_connection(server, 5000)
+      let assert Ok(_) = fake_server.read_request_headers(socket, 5000)
+      process.send(accepted, Nil)
+      process.send(released, tcp.recv(socket, 0, 3000))
+      tcp.close(socket)
+    })
+  let assert Ok(client) = http_gun.start(http_test_helpers.loopback_config())
+  let result = process.new_subject()
+  {
+    use token <- cancellation.with_token
+    let _ =
+      process.spawn_unlinked(fn() {
+        client
+        |> http_gun.with_cancellation(token)
+        |> llm_wire.run(prepared(server.port, fn(c) { c }))
+        |> process.send(result, _)
+      })
+    let assert Ok(Nil) = process.receive(accepted, 2000)
+    cancellation.cancel(token)
+    let assert Ok(Error(failure)) = process.receive(result, 2000)
+    failure.error |> should.equal(error.Cancelled)
+    failure.sent |> should.equal(llm_wire.MaybeSent)
+  }
+  let assert Ok(Error(_)) = process.receive(released, 2000)
+  wait_released(client, 200) |> should.be_true
+  http_gun.stop(client)
+  fake_server.stop(server)
 }
 
 pub fn pre_header_close_releases_shared_admission_test() {

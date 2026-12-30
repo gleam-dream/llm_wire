@@ -1,7 +1,7 @@
 //// One inline Google audio transcription using the caller's HTTP Gun client.
 ////
 //// Construct Audio under a raw-byte limit, prepare without I/O, then run once.
-//// The caller owns cancellation, deadlines, retries and storage.
+//// The caller owns cancellation, retries and storage.
 //// Only completed nonempty text succeeds. Files, realtime audio, timestamps and
 //// speaker data are outside this API. Neither cancellation nor a timeout proves
 //// remote rollback. Request JSON contains audio and must be treated as sensitive.
@@ -14,7 +14,9 @@ import gleam/list
 import gleam/option.{type Option}
 import gleam/result
 import gleam/string
+import gleam/time/duration.{type Duration}
 import http_gun
+import http_gun/config as http_config
 import json/blueprint/value
 import llm_wire
 import llm_wire/error
@@ -59,6 +61,7 @@ pub opaque type Config {
   Config(
     key: fn() -> String,
     endpoint: String,
+    timeout: Duration,
     request_bytes: Int,
     response_bytes: Int,
   )
@@ -67,6 +70,7 @@ pub opaque type Config {
 pub opaque type Prepared {
   Prepared(
     body: String,
+    timeout: Duration,
     response_bytes: Int,
     request: fn() -> request.Request(BitArray),
   )
@@ -89,6 +93,7 @@ pub fn google(api_key: String) -> Config {
   Config(
     fn() { key },
     "https://generativelanguage.googleapis.com/v1beta/interactions",
+    duration.seconds(600),
     16_777_216,
     limit.default(limit.ResponseBodyBytes),
   )
@@ -98,6 +103,16 @@ pub fn google(api_key: String) -> Config {
 /// destination policy. Query, fragment, userinfo and control characters refuse.
 pub fn with_endpoint(config: Config, endpoint: String) -> Config {
   Config(..config, endpoint:)
+}
+
+/// Bound the whole call, from the send to the end of the reply. Default
+/// `duration.seconds(600)`, as in generation and classification. It replaces
+/// the request timeout of the HTTP client, shorter or longer, and its idle
+/// timeout, because the provider sends nothing while it transcribes. An
+/// absolute deadline on the client, set with `http_gun.with_deadline`, still
+/// applies. The timeout must be positive, or `prepare` refuses it.
+pub fn with_timeout(config: Config, timeout: Duration) -> Config {
+  Config(..config, timeout:)
 }
 
 /// Bound encoded JSON after construction. This is separate from audio's raw
@@ -155,6 +170,14 @@ pub fn prepare(
   settings: Settings,
   input: Audio,
 ) -> Result(Prepared, error.PrepareError) {
+  use Nil <- result.try(case duration.to_milliseconds(config.timeout) > 0 {
+    True -> Ok(Nil)
+    False ->
+      Error(error.InvalidSetting(
+        error.TimeoutSetting(error.WholeCall),
+        "must be positive",
+      ))
+  })
   use Nil <- result.try(positive(config.request_bytes, limit.RequestBytes))
   use Nil <- result.try(positive(config.response_bytes, limit.ResponseBodyBytes))
   // Audio and the key never travel unencrypted, not even to this machine.
@@ -193,7 +216,7 @@ pub fn prepare(
   )
   // Only this closure can construct a request containing the credential header.
   Ok(
-    Prepared(body, config.response_bytes, fn() {
+    Prepared(body, config.timeout, config.response_bytes, fn() {
       endpoint
       |> request.set_method(http.Post)
       |> request.set_header("x-goog-api-key", key)
@@ -208,12 +231,9 @@ pub fn request_json(prepared: Prepared) -> String {
   prepared.body
 }
 
-/// Perform exactly one attempt. The borrowed client view is used unchanged:
-/// its deadline, destination restrictions, cancellation and body limit remain
-/// effective.
-/// Its request timeout, 30 s unless the view sets another with
-/// `http_gun.with_timeout`, bounds the attempt; set a longer one on the view
-/// for long audio.
+/// Perform exactly one attempt, within the timeout of `with_timeout`. The
+/// client's deadline, destination restrictions, cancellation and body limit
+/// remain effective.
 /// Synchronous response interpretation has no independent preemption guarantee.
 pub fn run(
   client: http_gun.Client,
@@ -226,6 +246,12 @@ pub fn run(
       "google",
     )
   observe.emit(context, telemetry.Started, telemetry.Accepted)
+  // The provider is silent until the whole transcript is ready, so an idle
+  // timeout would end long audio before the call's own timeout.
+  let client =
+    client
+    |> http_gun.with_timeout(prepared.timeout)
+    |> http_gun.with_idle_timeout(http_config.Infinity)
   let outcome = {
     use body <- result.try(
       http_client.exchange(

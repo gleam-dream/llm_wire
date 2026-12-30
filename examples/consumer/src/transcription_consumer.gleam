@@ -7,6 +7,7 @@ import gleam/http/response
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
+import gleam/time/duration
 import http_gun
 import http_gun/config
 import http_gun/testing
@@ -39,6 +40,7 @@ pub fn main() -> Nil {
   let configured =
     config
     |> transcribe.with_endpoint("https://proxy.example.test/transcribe")
+    |> transcribe.with_timeout(duration.minutes(20))
     |> transcribe.with_request_limit(2048)
     |> transcribe.with_response_limit(4096)
   let settings =

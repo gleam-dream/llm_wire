@@ -6,6 +6,7 @@ import gleam/string
 import gleam/time/duration
 import gleeunit/should
 import http_gun
+import http_gun/cancellation
 import http_gun/config as http_config
 import json/blueprint/value
 import llm_wire
@@ -123,6 +124,25 @@ pub fn deadlines_and_owner_loss_close_the_actual_http_connection_test() {
   await_stat(url, "calls", 2, 100)
   process.kill(owner)
   await_stat(url, "disconnected", 2, 100)
+}
+
+/// The application's token ends the call through the client it lends.
+pub fn the_clients_token_cancels_a_classification_test() {
+  use url <- support.fixture
+  let config = support.config(url, "/hold")
+  let result = process.new_subject()
+  use token <- cancellation.with_token
+  let _ =
+    process.spawn_unlinked(fn() {
+      let http = http_gun.with_cancellation(config.http, token)
+      process.send(result, post(support.Config(..config, http:)))
+    })
+  await_stat(url, "calls", 1, 100)
+  cancellation.cancel(token)
+  let failed = process.receive(result, 2000) |> should.be_ok |> should.be_error
+  failed.error |> should.equal(error.Cancelled)
+  failed.sent |> should.equal(llm_wire.MaybeSent)
+  await_stat(url, "disconnected", 1, 100)
 }
 
 pub fn refused_connection_is_proven_before_dispatch_test() {

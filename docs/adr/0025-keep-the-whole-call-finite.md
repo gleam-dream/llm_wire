@@ -2,6 +2,8 @@
 
 <a id="adr-0025"></a>
 
+> Amended by [ADR 0040](0040-give-a-transcription-its-own-timeout.md): a transcription has a timeout of its own.
+
 ## Decision
 
 - HTTP Gun gives every request a finite timeout, 30 seconds unless the call sets another, and no longer offers an unbounded one. Generation already replaces that timeout with its whole-call budget, so a stream or a long generation runs on its own budget rather than the client's 30 second default.

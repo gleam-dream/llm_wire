@@ -2,10 +2,12 @@
 //// Public protocol oracles use HTTP Gun playback; no remote provider calls.
 
 import gleam/bit_array
+import gleam/bytes_tree
 import gleam/erlang/process
 import gleam/http
 import gleam/http/request
 import gleam/http/response
+import gleam/int
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
@@ -24,6 +26,7 @@ import llm_wire/limit
 import llm_wire/message
 import llm_wire/telemetry
 import llm_wire/transcribe as transcription
+import mist
 import sinal
 import sinal/correlation
 
@@ -62,15 +65,14 @@ fn expected_request() -> request.Request(BitArray) {
   |> request.set_body(bit_array.from_string(expected_body))
 }
 
+fn completed_body() -> String {
+  "{\"status\":\"completed\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"text\",\"text\":\""
+  <> expected_text
+  <> "\"}]}]}"
+}
+
 fn completed() -> testing.Reply {
-  let body =
-    "{\"status\":\"completed\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"text\",\"text\":\""
-    <> expected_text
-    <> "\"}]}]}"
-  testing.Respond(
-    response.new(200) |> response.set_body([bit_array.from_string(body)]),
-    testing.Finished([]),
-  )
+  reply(completed_body())
 }
 
 fn playback_client(replies: List(testing.Reply)) -> http_gun.Client {
@@ -217,6 +219,90 @@ pub fn borrowed_view_keeps_cancellation_and_deadline_test() -> Nil {
   failure.sent |> should.equal(llm_wire.NotSent)
   run(client) |> should.equal(Ok(heard(expected_text)))
   http_gun.stop(client)
+}
+
+/// A provider that answers after 300 ms, over TLS as `prepare` requires.
+fn slow_provider(run: fn(http_gun.Client, transcription.Config) -> Nil) -> Nil {
+  let ports = process.new_subject()
+  let assert Ok(server) =
+    mist.new(fn(_) {
+      process.sleep(300)
+      response.new(200)
+      |> response.set_body(mist.Bytes(bytes_tree.from_string(completed_body())))
+    })
+    |> mist.port(0)
+    |> mist.bind("127.0.0.1")
+    |> mist.with_tls(
+      "test/fixtures/loopback-test.crt",
+      "test/fixtures/loopback-test.key",
+    )
+    |> mist.after_start(fn(port, _, _) { process.send(ports, port) })
+    |> mist.start
+  let assert Ok(port) = process.receive(ports, 2000)
+  // The client gives up on a silent peer sooner than the provider answers.
+  let assert Ok(client) =
+    http_gun.start(
+      config.default()
+      |> config.allow_loopback
+      |> config.with_trust(config.CustomCa("test/fixtures/llm-wire-test-ca.crt"))
+      |> config.with_idle_timeout(config.After(duration.milliseconds(100))),
+    )
+  run(
+    client,
+    credentials()
+      |> transcription.with_endpoint(
+        "https://127.0.0.1:" <> int.to_string(port) <> "/transcribe",
+      ),
+  )
+  http_gun.stop(client)
+  process.send_exit(server.pid)
+}
+
+/// Its own timeout bounds the call. The shorter request and idle timeouts of
+/// the client do not cut it, and a deadline and a token of the client do.
+pub fn a_transcription_has_its_own_timeout_test() -> Nil {
+  use client, slow <- slow_provider
+  let call = fn(client, config) {
+    let assert Ok(prepared) = transcription.prepare(config, settings(), audio())
+    transcription.run(client, prepared)
+  }
+  let hasty = http_gun.with_timeout(client, duration.milliseconds(100))
+  assert call(hasty, slow) == Ok(heard(expected_text))
+  let assert Error(llm_wire.Failure(
+    error: wire_error.DeadlineExceeded(wire_error.WholeCall),
+    sent: llm_wire.MaybeSent,
+    ..,
+  )) =
+    call(client, slow |> transcription.with_timeout(duration.milliseconds(100)))
+  let assert Error(llm_wire.Failure(
+    error: wire_error.DeadlineExceeded(wire_error.WholeCall),
+    ..,
+  )) =
+    client
+    |> http_gun.with_deadline(deadline.after(duration.milliseconds(100)))
+    |> call(slow)
+  let assert Error(llm_wire.Failure(error: wire_error.Cancelled, ..)) = {
+    use token <- cancellation.with_token
+    let _ =
+      process.spawn(fn() {
+        process.sleep(100)
+        cancellation.cancel(token)
+      })
+    client |> http_gun.with_cancellation(token) |> call(slow)
+  }
+  Nil
+}
+
+pub fn a_timeout_that_is_not_positive_is_refused_test() -> Nil {
+  use timeout <- list.each([duration.seconds(0), duration.seconds(-1)])
+  let assert Error(wire_error.InvalidSetting(
+    wire_error.TimeoutSetting(wire_error.WholeCall),
+    _,
+  )) =
+    credentials()
+    |> transcription.with_timeout(timeout)
+    |> transcription.prepare(settings(), audio())
+  Nil
 }
 
 fn run_within(

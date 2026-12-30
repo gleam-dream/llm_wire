@@ -510,25 +510,23 @@ fn decode_body(decode: fn(String) -> Decoded, body: String) -> Decoded {
   }
 }
 
-/// Counts below zero are no counts, so they are not passed on.
+/// Counts below zero are no counts, so they are not passed on. They say
+/// nothing about the answer, which stands.
 fn admit_decoded(decoded: Decoded) -> Decoded {
-  let negative =
-    decoded.usage
-    |> option.map(stream_types.has_negative_count)
-    |> option.unwrap(False)
-  case negative, decoded.reply {
-    True, Ok(_) ->
-      Decoded(Error(error.Protocol("negative classifier token usage")), None)
-    True, Error(_) -> Decoded(..decoded, usage: None)
-    False, Ok(reply) ->
-      case string.trim(reply.model) {
-        "" ->
-          Decoded(
-            ..decoded,
-            reply: Error(error.Protocol("empty classifier response model")),
-          )
-        _ -> decoded
+  let usage = case decoded.usage {
+    Some(usage) ->
+      case stream_types.has_negative_count(usage) {
+        True -> None
+        False -> Some(usage)
       }
-    False, Error(_) -> decoded
+    None -> None
   }
+  let reply = {
+    use reply <- result.try(decoded.reply)
+    case string.trim(reply.model) {
+      "" -> Error(error.Protocol("empty classifier response model"))
+      _ -> Ok(reply)
+    }
+  }
+  Decoded(reply:, usage:)
 }

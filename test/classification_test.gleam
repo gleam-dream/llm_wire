@@ -568,7 +568,7 @@ fn check_custom_wire_json_admission(body: String, accepted: Bool) {
   http_gun.stop(http)
 }
 
-pub fn custom_wire_unknown_usage_stays_absent_and_negative_usage_is_rejected_test() {
+pub fn custom_wire_unknown_or_negative_usage_leaves_the_answer_without_usage_test() {
   list.each([None, Some(message.Usage(-1, 1, 0, None, None, None))], fn(usage) {
     let wire =
       classify.wire(
@@ -595,26 +595,32 @@ pub fn custom_wire_unknown_usage_stays_absent_and_negative_usage_is_rejected_tes
         http_config.default(),
       )
       |> should.be_ok
-    case usage {
-      None -> {
-        let answer = classify.run(http, call) |> should.be_ok
-        answer.usage |> should.equal(None)
-        let receipt = classify.receipt_codec(wire, receipt_questions())
-        let saved = codec.encode(receipt, answer) |> should.be_ok
-        codec.decode(receipt, saved) |> should.equal(Ok(answer))
-      }
-      Some(_) -> classify.run(http, call) |> should.be_error |> fn(_) { Nil }
-    }
+    let answer = classify.run(http, call) |> should.be_ok
+    answer.usage |> should.equal(None)
+    let receipt = classify.receipt_codec(wire, receipt_questions())
+    let saved = codec.encode(receipt, answer) |> should.be_ok
+    codec.decode(receipt, saved) |> should.equal(Ok(answer))
     http_gun.stop(http)
   })
 }
 
-pub fn typesafe_usage_remains_required_and_validated_test() {
+pub fn typesafe_negative_usage_leaves_the_answer_without_usage_test() {
+  let answer =
+    replay_classification(
+      config(),
+      request(),
+      "{\"model\":\"fixture\",\"answers\":{\"correct\":{\"type\":\"noul\",\"noul\":0.9}},\"usage\":{\"input_tokens\":-1,\"output_tokens\":1}}",
+    )
+    |> should.be_ok
+  answer.answer.yes |> should.equal(0.9)
+  answer.usage |> should.equal(None)
+}
+
+pub fn typesafe_usage_remains_required_test() {
   list.each(
     [
       "",
       ",\"usage\":null",
-      ",\"usage\":{\"input_tokens\":-1,\"output_tokens\":1}",
       ",\"usage\":{\"input_tokens\":1}",
     ],
     fn(usage) {
