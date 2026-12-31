@@ -423,10 +423,8 @@ pub fn a_timeout_keeps_the_usage_reported_so_far_test() {
     owner.next(stream, Some(2000))
   let assert Ok(stream_types.StreamTerminal(outcome, reported)) =
     owner.next(stream, Some(2000))
-  let assert stream_types.StreamFailed(
-    error.DeadlineExceeded(error.WholeCall),
-    _,
-  ) = outcome
+  let assert stream_types.StreamFailed(error.TimedOut(error.WholeCall), _) =
+    outcome
   assert reported.usage == anthropic_usage(1)
 }
 

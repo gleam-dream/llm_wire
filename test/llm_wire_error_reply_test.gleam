@@ -172,5 +172,5 @@ pub fn a_successful_reply_cut_short_keeps_its_own_error_test() {
       cut(http_error.RequestTimeout),
     )
   let failure = generation(fn(c) { c }, ok)
-  assert failure.error == error.DeadlineExceeded(error.WholeCall)
+  assert failure.error == error.TimedOut(error.WholeCall)
 }

@@ -227,7 +227,7 @@ pub fn owner_overall_deadline_test() {
       idle_port(),
     )
   let assert Ok(stream_types.StreamTerminal(
-    stream_types.StreamFailed(error.DeadlineExceeded(error.WholeCall), _),
+    stream_types.StreamFailed(error.TimedOut(error.WholeCall), _),
     _,
   )) = owner.next(stream, None)
 }

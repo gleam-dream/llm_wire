@@ -332,7 +332,7 @@ pub fn failure(provider: Provider, error: error.Error) -> llm_wire.Failure {
       | error.ContentFiltered(..) -> llm_wire.Completed
       error.Protocol(_)
       | error.LimitExceeded(..)
-      | error.DeadlineExceeded(_)
+      | error.TimedOut(_)
       | error.Cancelled
       | error.Stopped -> llm_wire.MaybeSent
     },

@@ -415,7 +415,7 @@ pub fn gun_setup_uses_remaining_overall_deadline_test() {
   }
   let result = client.open_openai_stream(owned_http, server.port, configure, [])
   let assert Error(failure) = opening_failure(result)
-  failure.error |> should.equal(error.DeadlineExceeded(error.WholeCall))
+  failure.error |> should.equal(error.TimedOut(error.WholeCall))
   fake_server.stop(server)
 }
 

@@ -14,7 +14,8 @@ LLM Wire 0.9 is not released yet. This section describes what `main` changes.
 | [A transcription returns its text and its usage](#a-transcription-returns-its-text-and-its-usage)                   | Everyone who calls `transcribe.run`                                                                                        |
 | [A reply over the response limit is `LimitExceeded`](#a-reply-over-the-response-limit-is-limitexceeded)             | Code that reads the HTTP Gun kind `TooLarge` from a classification or transcription failure; the compiler does not show it |
 | [A classification wire says what a refused reply cost](#a-classification-wire-says-what-a-refused-reply-cost)       | Everyone who wrote a wire with `classify.wire`                                                                             |
-| [A deadline of the HTTP client is `Http`](#a-deadline-of-the-http-client-is-http)                                   | Code that sets `http_gun.with_deadline` and reads `error.DeadlineExceeded`; the compiler does not show it                  |
+| [An expired timer is `TimedOut`](#an-expired-timer-is-timedout)                                                     | Code that matches or builds `error.DeadlineExceeded`, or reads `error.name`                                                |
+| [A deadline of the HTTP client is `Http`](#a-deadline-of-the-http-client-is-http)                                   | Code that sets `http_gun.with_deadline` and matches `error.DeadlineExceeded`                                               |
 | [A usage update is a running total](#a-usage-update-is-a-running-total)                                             | Code that adds `UsageUpdate` values together                                                                               |
 
 ## A custom adapter's step says what one event showed
@@ -314,6 +315,20 @@ fn decode(raw: String) -> classify.Decoded {
 
 Pass `None` only when the reply does not say what it cost. Users of the built-in TypeSafe wire change nothing.
 
+## An expired timer is `TimedOut`
+
+**What changed.** `error.DeadlineExceeded(timeout)` is `error.TimedOut(timeout)`. It has the same meaning for a timer of the call: the whole call, the first token or the gap between events. `error.name` changes with it:
+
+| Timer       | Before                          | After                   |
+| ----------- | ------------------------------- | ----------------------- |
+| whole call  | `deadline_exceeded.whole_call`  | `timed_out.whole_call`  |
+| first token | `deadline_exceeded.first_token` | `timed_out.first_token` |
+| idle gap    | `deadline_exceeded.idle_gap`    | `timed_out.idle_gap`    |
+
+**Why.** HTTP Gun 0.6 uses `DeadlineExceeded` for a deadline after which no call through the same client succeeds. After a timer of the call, another call may succeed. One name had two meanings with opposite advice.
+
+**What to do.** Rename it where the compiler stops, and read [the next section](#a-deadline-of-the-http-client-is-http) if you set a deadline on the HTTP client. Search dashboards, alerts and stored records for the old names, which the compiler does not see.
+
 ## A deadline of the HTTP client is `Http`
 
 **What changed.** When a deadline that you set with `http_gun.with_deadline` ends a call, `Failure.error` is `error.Http(failure)`, and HTTP Gun's reason in it is `DeadlineExceeded`. `llm_wire.advise` answers `WillNotHelpUnchanged`. The error was `error.DeadlineExceeded(error.WholeCall)`, with the advice `MayHelp`. `error.name` changes from `deadline_exceeded.whole_call` to `http.deadline_exceeded`.
@@ -327,7 +342,7 @@ Pass `None` only when the reply does not say what it cost. Users of the built-in
 error.DeadlineExceeded(error.WholeCall) -> out_of_time()
 
 // After
-error.DeadlineExceeded(error.WholeCall) -> the_call_was_too_slow()
+error.TimedOut(error.WholeCall) -> the_call_was_too_slow()
 error.Http(failure) ->
   case http_gun_error.reason(failure) {
     http_gun_error.DeadlineExceeded -> out_of_time()

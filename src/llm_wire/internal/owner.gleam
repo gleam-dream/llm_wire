@@ -964,7 +964,7 @@ fn handle_timer(
         error.FirstToken -> telemetry.FirstTokenExpired
         error.IdleGap -> telemetry.IdleGapExpired
       })
-      fail_stream(state, error.DeadlineExceeded(timeout))
+      fail_stream(state, error.TimedOut(timeout))
     }
   }
 }

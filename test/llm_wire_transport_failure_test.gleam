@@ -10,7 +10,18 @@ pub fn the_request_timeout_is_the_whole_call_budget_test() {
     http_error.RequestTimeout,
     http_error.MaybeSent,
   ))
-  |> should.equal(error.DeadlineExceeded(error.WholeCall))
+  |> should.equal(error.TimedOut(error.WholeCall))
+}
+
+/// Stored records and logs tell the call's timers from the application's
+/// deadline, whose name is HTTP Gun's.
+pub fn the_stored_name_says_which_timer_ended_the_call_test() -> Nil {
+  let name = fn(timeout) { error.name(error.TimedOut(timeout)) }
+  assert name(error.WholeCall) == "timed_out.whole_call"
+  assert name(error.FirstToken) == "timed_out.first_token"
+  assert name(error.IdleGap) == "timed_out.idle_gap"
+  let passed = http_error.new(http_error.DeadlineExceeded, http_error.MaybeSent)
+  assert error.name(error.Http(passed)) == "http.deadline_exceeded"
 }
 
 /// A deadline is the application's. No setter of LLM Wire moves it.

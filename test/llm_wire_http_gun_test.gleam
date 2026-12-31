@@ -398,7 +398,7 @@ pub fn keepalive_bytes_do_not_extend_semantic_idle_test() {
   }
   let assert Error(failure) =
     llm_wire.run(client, prepared(server.port, configure))
-  failure.error |> should.equal(error.DeadlineExceeded(error.FirstToken))
+  failure.error |> should.equal(error.TimedOut(error.FirstToken))
   failure.sent |> should.equal(llm_wire.MaybeSent)
   failure.partial_output |> should.be_false
   wait_released(client, 200) |> should.be_true
@@ -415,7 +415,7 @@ pub fn keepalive_bytes_do_not_extend_semantic_idle_test() {
   }
   let assert Error(failure) =
     llm_wire.run(client, prepared(server.port, configure))
-  failure.error |> should.equal(error.DeadlineExceeded(error.IdleGap))
+  failure.error |> should.equal(error.TimedOut(error.IdleGap))
   failure.partial_output |> should.be_true
   wait_released(client, 200) |> should.be_true
   http_gun.stop(client)
@@ -505,7 +505,7 @@ pub fn execution_starts_budget_and_delayed_headers_spend_it_test() {
   process.sleep(500)
   let assert Ok(client) = http_gun.start(http_test_helpers.loopback_config())
   let assert Error(failure) = llm_wire.run(client, call)
-  failure.error |> should.equal(error.DeadlineExceeded(error.WholeCall))
+  failure.error |> should.equal(error.TimedOut(error.WholeCall))
   let assert Ok(Nil) = process.receive(accepted, 1000)
   wait_released(client, 200) |> should.be_true
   http_gun.stop(client)

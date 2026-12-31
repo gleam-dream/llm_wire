@@ -75,7 +75,7 @@ pub fn pings_do_not_count_as_the_first_token_test() {
   let server = serve([#(0, start), ..list.repeat(#(60, ping()), 8)])
   let assert Error(failure) =
     run(server, llm_wire.with_first_token_timeout(_, ms(200)))
-  failure.error |> should.equal(error.DeadlineExceeded(error.FirstToken))
+  failure.error |> should.equal(error.TimedOut(error.FirstToken))
   failure.partial_output |> should.be_false
 }
 
@@ -90,7 +90,7 @@ pub fn the_idle_gap_ends_a_stalled_stream_test() {
   let server = serve([#(0, a), #(0, b), #(0, c), #(800, ping())])
   let assert Error(failure) =
     run(server, llm_wire.with_idle_timeout(_, ms(150)))
-  failure.error |> should.equal(error.DeadlineExceeded(error.IdleGap))
+  failure.error |> should.equal(error.TimedOut(error.IdleGap))
   failure.partial_output |> should.be_true
   failure.sent |> should.equal(llm_wire.MaybeSent)
 }
@@ -163,7 +163,7 @@ pub fn the_whole_call_bounds_a_stream_that_keeps_pinging_test() {
     serve([#(0, a), #(0, b), #(0, c), ..list.repeat(#(50, ping()), 20)])
   let assert Error(failure) =
     run(server, llm_wire.with_call_timeout(_, duration.milliseconds(300)))
-  failure.error |> should.equal(error.DeadlineExceeded(error.WholeCall))
+  failure.error |> should.equal(error.TimedOut(error.WholeCall))
 }
 
 pub fn next_waits_for_an_event_and_next_within_gives_up_test() {
@@ -256,7 +256,7 @@ pub fn usage_alone_does_not_end_the_first_token_wait_test() {
   let server = serve([#(0, usage), ..list.repeat(#(60, ping()), 8)])
   let assert Error(failure) =
     run(server, llm_wire.with_first_token_timeout(_, ms(200)))
-  failure.error |> should.equal(error.DeadlineExceeded(error.FirstToken))
+  failure.error |> should.equal(error.TimedOut(error.FirstToken))
   failure.partial_output |> should.be_false
 }
 
@@ -267,7 +267,7 @@ pub fn unrecognized_events_do_not_count_as_the_first_token_test() {
   let server = serve([#(0, start), ..list.repeat(#(60, future), 8)])
   let assert Error(failure) =
     run(server, llm_wire.with_first_token_timeout(_, ms(200)))
-  failure.error |> should.equal(error.DeadlineExceeded(error.FirstToken))
+  failure.error |> should.equal(error.TimedOut(error.FirstToken))
   failure.partial_output |> should.be_false
 }
 
@@ -284,7 +284,7 @@ pub fn comments_do_not_reset_the_idle_gap_test() {
     ])
   let assert Error(failure) =
     run(server, llm_wire.with_idle_timeout(_, ms(200)))
-  failure.error |> should.equal(error.DeadlineExceeded(error.IdleGap))
+  failure.error |> should.equal(error.TimedOut(error.IdleGap))
 }
 
 /// Lifting the first-token timer leaves the idle gap in force.
@@ -301,7 +301,7 @@ pub fn lifting_the_first_token_timer_keeps_the_idle_gap_test() {
       |> llm_wire.with_first_token_timeout(llm_wire.Infinity)
       |> llm_wire.with_idle_timeout(ms(150))
     })
-  failure.error |> should.equal(error.DeadlineExceeded(error.IdleGap))
+  failure.error |> should.equal(error.TimedOut(error.IdleGap))
 }
 
 /// Lifting the idle gap leaves the first-token timer in force, and a stall
@@ -315,7 +315,7 @@ pub fn lifting_the_idle_gap_keeps_the_first_token_timer_test() {
       |> llm_wire.with_idle_timeout(llm_wire.Infinity)
       |> llm_wire.with_first_token_timeout(ms(200))
     })
-  failure.error |> should.equal(error.DeadlineExceeded(error.FirstToken))
+  failure.error |> should.equal(error.TimedOut(error.FirstToken))
 
   let assert [a, b, c, ..] =
     testing.chunks(testing.events_for(
@@ -329,5 +329,13 @@ pub fn lifting_the_idle_gap_keeps_the_first_token_timer_test() {
       |> llm_wire.with_idle_timeout(llm_wire.Infinity)
       |> llm_wire.with_call_timeout(duration.milliseconds(400))
     })
-  failure.error |> should.equal(error.DeadlineExceeded(error.WholeCall))
+  failure.error |> should.equal(error.TimedOut(error.WholeCall))
+}
+
+/// A caller with less time than the configuration allows shortens the call and
+/// never lengthens it, so it has to read the bound first.
+pub fn the_call_timeout_of_a_configuration_can_be_read_test() -> Nil {
+  let config =
+    llm_wire.with_call_timeout(testing.config(), duration.seconds(42))
+  assert llm_wire.call_timeout(config) == duration.seconds(42)
 }

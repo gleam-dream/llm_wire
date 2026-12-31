@@ -160,7 +160,7 @@ fn start(
           Error(Nil) ->
             owner.feed_failure(
               stream,
-              error.DeadlineExceeded(error.WholeCall),
+              error.TimedOut(error.WholeCall),
               stream_types.NoRequestSent,
             )
         }
@@ -401,7 +401,7 @@ fn error_reply(
 /// `Failure`, a passed deadline of the application's client included.
 pub fn wire_error(failure: http_error.Failure) -> error.Error {
   case http_error.reason(failure) {
-    http_error.RequestTimeout -> error.DeadlineExceeded(error.WholeCall)
+    http_error.RequestTimeout -> error.TimedOut(error.WholeCall)
     http_error.Cancelled -> error.Cancelled
     http_error.LimitExceeded(http_error.ResponseBodyBytes, most, observed) ->
       error.LimitExceeded(limit.ResponseBodyBytes, most, observed)
