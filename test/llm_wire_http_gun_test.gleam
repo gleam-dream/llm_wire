@@ -10,6 +10,7 @@ import gleeunit/should
 import http_gun
 import http_gun/cancellation
 import http_gun/config as http_config
+import http_gun/deadline
 import http_gun/error as http_error
 import http_test_helpers
 import llm_wire
@@ -449,6 +450,37 @@ pub fn partial_status_body_keeps_its_status_when_the_timer_wins_test() {
   |> should.equal(error.Status(429, None, None, error.CutBody("err"), None))
   failure.sent |> should.equal(llm_wire.Completed)
   failure.partial_output |> should.be_false
+  http_gun.stop(client)
+  fake_server.stop(server)
+}
+
+/// The client's deadline ends the call before the call's own budget does. The
+/// failure says so, because another attempt would meet the same deadline.
+pub fn a_passed_client_deadline_is_not_worth_another_attempt_test() {
+  let assert Ok(server) = fake_server.start()
+  let _ =
+    process.spawn_unlinked(fn() {
+      let assert Ok(socket) = fake_server.accept_connection(server, 5000)
+      let assert Ok(_) = fake_server.read_request_headers(socket, 5000)
+      let _ = tcp.recv(socket, 0, 3000)
+      tcp.close(socket)
+    })
+  let call =
+    prepared(server.port, llm_wire.with_call_timeout(_, duration.seconds(20)))
+  let assert Ok(client) = http_gun.start(http_test_helpers.loopback_config())
+  let bounded =
+    http_gun.with_deadline(client, deadline.after(duration.milliseconds(400)))
+  let passed = fn(failure: llm_wire.Failure) {
+    let assert error.Http(inner) = failure.error
+    http_error.reason(inner) |> should.equal(http_error.DeadlineExceeded)
+    llm_wire.advise(failure).prospect
+    |> should.equal(llm_wire.WillNotHelpUnchanged)
+    failure.sent
+  }
+  let assert Error(first) = llm_wire.run(bounded, call)
+  passed(first) |> should.equal(llm_wire.MaybeSent)
+  let assert Error(second) = llm_wire.run(bounded, call)
+  passed(second) |> should.equal(llm_wire.NotSent)
   http_gun.stop(client)
   fake_server.stop(server)
 }

@@ -534,8 +534,6 @@ fn error_event(provider: Provider, code: String, message: String) -> String {
         "error",
         json.object([
           #("type", json.string("error")),
-          #("code", json.string(code)),
-          #("message", json.string(message)),
           #(
             "error",
             json.object([

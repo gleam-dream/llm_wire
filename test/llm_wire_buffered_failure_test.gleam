@@ -140,7 +140,7 @@ pub fn a_cut_error_reply_carries_the_part_that_arrived_test() -> Nil {
   let arrived = ["{\"err", "or\": {"]
   let replies = [
     dropped(429, arrived),
-    cut(429, arrived, http_error.DeadlineExceeded),
+    cut(429, arrived, http_error.RequestTimeout),
   ]
   list.each([classification, transcription], fn(call) {
     list.each(replies, fn(reply) {
@@ -169,7 +169,7 @@ pub fn a_cancelled_call_stays_cancelled_test() -> Nil {
 
 pub fn a_successful_reply_that_breaks_off_keeps_its_own_error_test() -> Nil {
   list.each([classification, transcription], fn(call) {
-    let failure = call(cut(200, ["{"], http_error.DeadlineExceeded))
+    let failure = call(cut(200, ["{"], http_error.RequestTimeout))
     assert failure.error == error.DeadlineExceeded(error.WholeCall)
     assert failure.sent == llm_wire.MaybeSent
   })

@@ -48,8 +48,10 @@
 //// timeout, 30 s unless the view sets another, and lifts its idle timeout.
 //// The whole call is always finite, as every HTTP Gun request is; a long
 //// generation chooses a long budget. An explicit absolute deadline on the
-//// supplied client remains a ceiling. The client's connect and pool
-//// timeouts, destination policy and trust still apply.
+//// supplied client remains a ceiling: when it ends a call, the error is
+//// `error.Http` with HTTP Gun's `DeadlineExceeded`, and `advise` answers
+//// `WillNotHelpUnchanged`. The client's connect and pool timeouts,
+//// destination policy and trust still apply.
 
 import gleam/int
 import gleam/list
@@ -891,16 +893,12 @@ pub fn describe_failure(failure: Failure) -> String {
 pub fn advise(failure: Failure) -> RetryAdvice {
   case failure.error {
     error.Http(http_failure) ->
+      // Whether another attempt can succeed. Whether it may repeat an effect
+      // is the caller's question, answered from `sent`.
       RetryAdvice(
-        case http_error.kind(http_failure) {
-          http_error.Unavailable | http_error.Network | http_error.TimedOut ->
-            MayHelp
-          http_error.InvalidInput
-          | http_error.Refused
-          | http_error.TooLarge
-          | http_error.CancelledLocally
-          | http_error.Misuse
-          | http_error.Playback -> WillNotHelpUnchanged
+        case http_error.is_retryable(http_failure, idempotent: True) {
+          True -> MayHelp
+          False -> WillNotHelpUnchanged
         },
         Backoff,
       )

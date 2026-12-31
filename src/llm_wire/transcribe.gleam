@@ -110,7 +110,8 @@ pub fn with_endpoint(config: Config, endpoint: String) -> Config {
 /// the request timeout of the HTTP client, shorter or longer, and its idle
 /// timeout, because the provider sends nothing while it transcribes. An
 /// absolute deadline on the client, set with `http_gun.with_deadline`, still
-/// applies. The timeout must be positive, or `prepare` refuses it.
+/// applies, and ends the call with `error.Http`. The timeout must be positive,
+/// or `prepare` refuses it.
 pub fn with_timeout(config: Config, timeout: Duration) -> Config {
   Config(..config, timeout:)
 }

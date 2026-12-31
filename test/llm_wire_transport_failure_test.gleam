@@ -4,12 +4,19 @@ import llm_wire/error
 import llm_wire/internal/http_client
 import llm_wire/limit
 
-pub fn http_deadline_keeps_deadline_classification_test() {
+/// LLM Wire sets the request timeout itself, from the call's own budget.
+pub fn the_request_timeout_is_the_whole_call_budget_test() {
   http_client.wire_error(http_error.new(
-    http_error.DeadlineExceeded,
+    http_error.RequestTimeout,
     http_error.MaybeSent,
   ))
   |> should.equal(error.DeadlineExceeded(error.WholeCall))
+}
+
+/// A deadline is the application's. No setter of LLM Wire moves it.
+pub fn a_passed_deadline_of_the_client_stays_an_http_failure_test() {
+  let passed = http_error.new(http_error.DeadlineExceeded, http_error.MaybeSent)
+  http_client.wire_error(passed) |> should.equal(error.Http(passed))
 }
 
 pub fn diagnostic_text_does_not_determine_failure_category_test() {

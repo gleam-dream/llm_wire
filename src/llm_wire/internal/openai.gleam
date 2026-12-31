@@ -1035,16 +1035,20 @@ type ErrorPayload {
   ErrorPayload(code: Option(String), message: String)
 }
 
+// OpenAI publishes two shapes. Its reference and the SDK's `ResponseErrorEvent`
+// have the code and the message at the top level; the stream its SDK reads has
+// them inside `error`.
 fn decode_error_payload() -> decode.Decoder(ErrorPayload) {
-  use code <- decode.optional_field(
-    "error",
-    None,
-    decode.optional_field("code", None, decode.optional(decode.string), fn(c) {
-      decode.success(c)
-    }),
-  )
-  use message <- decode.subfield(["error", "message"], decode.string)
-  decode.success(ErrorPayload(code, message))
+  let payload = {
+    use code <- decode.optional_field(
+      "code",
+      None,
+      decode.optional(decode.string),
+    )
+    use message <- decode.field("message", decode.string)
+    decode.success(ErrorPayload(code, message))
+  }
+  decode.one_of(decode.at(["error"], payload), [payload])
 }
 
 fn handle_error_event(
