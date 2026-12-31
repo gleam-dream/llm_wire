@@ -14,6 +14,7 @@ LLM Wire 0.9 is not released yet. This section describes what `main` changes.
 | [A transcription returns its text and its usage](#a-transcription-returns-its-text-and-its-usage)                   | Everyone who calls `transcribe.run`                                                                                        |
 | [A reply over the response limit is `LimitExceeded`](#a-reply-over-the-response-limit-is-limitexceeded)             | Code that reads the HTTP Gun kind `TooLarge` from a classification or transcription failure; the compiler does not show it |
 | [A classification wire says what a refused reply cost](#a-classification-wire-says-what-a-refused-reply-cost)       | Everyone who wrote a wire with `classify.wire`                                                                             |
+| [A deadline of the HTTP client is `Http`](#a-deadline-of-the-http-client-is-http)                                   | Code that sets `http_gun.with_deadline` and reads `error.DeadlineExceeded`; the compiler does not show it                  |
 | [A usage update is a running total](#a-usage-update-is-a-running-total)                                             | Code that adds `UsageUpdate` values together                                                                               |
 
 ## A custom adapter's step says what one event showed
@@ -312,6 +313,27 @@ fn decode(raw: String) -> classify.Decoded {
 ```
 
 Pass `None` only when the reply does not say what it cost. Users of the built-in TypeSafe wire change nothing.
+
+## A deadline of the HTTP client is `Http`
+
+**What changed.** When a deadline that you set with `http_gun.with_deadline` ends a call, `Failure.error` is `error.Http(failure)`, and HTTP Gun's reason in it is `DeadlineExceeded`. `llm_wire.advise` answers `WillNotHelpUnchanged`. The error was `error.DeadlineExceeded(error.WholeCall)`, with the advice `MayHelp`. `error.name` changes from `deadline_exceeded.whole_call` to `http.deadline_exceeded`.
+
+**Why.** Once that deadline has passed, every later call through the same client fails before it is sent. A timeout of LLM Wire is different: the next call has the whole time again.
+
+**What to do.** Code that decides retries with `llm_wire.advise` needs no change, and stops at the deadline. If your code matches the error to recognise your own deadline, match the new one:
+
+```gleam
+// Before
+error.DeadlineExceeded(error.WholeCall) -> out_of_time()
+
+// After
+error.DeadlineExceeded(error.WholeCall) -> the_call_was_too_slow()
+error.Http(failure) ->
+  case http_gun_error.reason(failure) {
+    http_gun_error.DeadlineExceeded -> out_of_time()
+    _ -> http_failure(failure)
+  }
+```
 
 ## A usage update is a running total
 

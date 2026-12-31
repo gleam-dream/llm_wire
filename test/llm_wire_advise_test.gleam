@@ -295,6 +295,12 @@ pub fn http_failures_are_classified_by_their_kind_test() {
       llm_wire.MayHelp,
     ),
     #(http_error.ConnectTimeout, http_error.TimedOut, llm_wire.MayHelp),
+    // The deadline has passed for every later attempt too.
+    #(
+      http_error.DeadlineExceeded,
+      http_error.TimedOut,
+      llm_wire.WillNotHelpUnchanged,
+    ),
     #(
       http_error.LimitExceeded(http_error.BufferedBytes, 10, 11),
       http_error.TooLarge,

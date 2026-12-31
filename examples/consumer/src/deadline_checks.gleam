@@ -5,6 +5,7 @@ import gleam/time/duration
 import http_gun
 import http_gun/config
 import http_gun/deadline
+import http_gun/error as http_error
 import http_gun/testing as http_testing
 import llm_wire
 import llm_wire/error
@@ -26,7 +27,10 @@ pub fn main() -> Nil {
   let expired = deadline.after(duration.milliseconds(0))
   let assert Error(failure) =
     llm_wire.run(http_gun.with_deadline(client, expired), prepared)
-  let assert error.DeadlineExceeded(error.WholeCall) = failure.error
+  // The application's deadline, not a timer of the call: no retry can help.
+  let assert error.Http(passed) = failure.error
+  let assert http_error.DeadlineExceeded = http_error.reason(passed)
+  let assert llm_wire.WillNotHelpUnchanged = llm_wire.advise(failure).prospect
   let assert llm_wire.NotSent = failure.sent
   let assert False = failure.partial_output
   let assert None = failure.usage

@@ -102,7 +102,7 @@ fn is_refused_and_cut(failure: llm_wire.Failure, body: String) -> Nil {
 }
 
 pub fn an_error_body_cut_by_the_deadline_test() {
-  let ending = cut(http_error.DeadlineExceeded)
+  let ending = cut(http_error.RequestTimeout)
   generation(fn(c) { c }, reply(["{\"err", "or\": {"], ending))
   |> is_refused_and_cut("{\"error\": {")
 }
@@ -169,7 +169,7 @@ pub fn a_successful_reply_cut_short_keeps_its_own_error_test() {
         |> response.set_header("content-type", "text/event-stream")
         |> response.set_header("retry-after", "9")
         |> response.set_body([<<"event: x\n">>]),
-      cut(http_error.DeadlineExceeded),
+      cut(http_error.RequestTimeout),
     )
   let failure = generation(fn(c) { c }, ok)
   assert failure.error == error.DeadlineExceeded(error.WholeCall)

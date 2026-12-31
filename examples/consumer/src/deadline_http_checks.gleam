@@ -7,6 +7,7 @@ import http_gun
 import http_gun/config
 import http_gun/deadline
 import http_gun/destination
+import http_gun/error as http_error
 import llm_wire
 import llm_wire/anthropic
 import llm_wire/error
@@ -24,12 +25,15 @@ pub fn main() -> Nil {
     )
   // A short request timeout on the view: each call's own budget replaces it.
   let client = http_gun.with_timeout(started, duration.milliseconds(200))
-  streaming_deadline(client, "/outer", 1000, duration.seconds(5))
+  let assert True =
+    passed(streaming_deadline(client, "/outer", 1000, duration.seconds(5)))
   wait_for_release(client, 200)
-  streaming_deadline(client, "/own", 5000, duration.seconds(1))
+  let assert error.DeadlineExceeded(error.WholeCall) =
+    streaming_deadline(client, "/own", 5000, duration.seconds(1))
   wait_for_release(client, 200)
   // The client's deadline stays a ceiling under a long call budget.
-  streaming_deadline(client, "/infinite", 1000, duration.minutes(10))
+  let assert True =
+    passed(streaming_deadline(client, "/infinite", 1000, duration.minutes(10)))
   wait_for_release(client, 200)
   reported_usage_survives(client)
   wait_for_release(client, 200)
@@ -46,7 +50,7 @@ fn streaming_deadline(
   path: String,
   outer_ms: Int,
   own: duration.Duration,
-) -> Nil {
+) -> error.Error {
   let prepared = prepare(path, own)
   let outer = deadline.after(duration.milliseconds(outer_ms))
   let assert Ok(stream) =
@@ -55,11 +59,18 @@ fn streaming_deadline(
   // admission timeout. The server keeps producing until the client closes.
   let assert Ok(llm_wire.Progress(_)) = llm_wire.next(stream)
   let assert Error(failure) = llm_wire.collect(stream)
-  let assert error.DeadlineExceeded(error.WholeCall) = failure.error
   let assert llm_wire.MaybeSent = failure.sent
   let assert True = failure.partial_output
   let assert None = failure.usage
-  Nil
+  failure.error
+}
+
+/// Whether the deadline of the application's client ended the call.
+fn passed(failure: error.Error) -> Bool {
+  case failure {
+    error.Http(inner) -> http_error.reason(inner) == http_error.DeadlineExceeded
+    _ -> False
+  }
 }
 
 fn wait_for_release(client: http_gun.Client, attempts: Int) -> Nil {
@@ -116,7 +127,7 @@ fn reported_usage_survives(client: http_gun.Client) -> Nil {
   let outer = deadline.after(duration.seconds(1))
   let assert Error(failure) =
     llm_wire.run(http_gun.with_deadline(client, outer), prepared)
-  let assert error.DeadlineExceeded(error.WholeCall) = failure.error
+  let assert True = passed(failure.error)
   let assert llm_wire.MaybeSent = failure.sent
   let assert True = failure.partial_output
   let assert Some(message.Usage(4, 2, 6, None, None, None)) = failure.usage

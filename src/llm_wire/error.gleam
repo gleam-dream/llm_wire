@@ -72,9 +72,11 @@ pub type Error {
   /// When `limit_value` of a `limit.ResponseBodyBytes` is not the number set
   /// there, it is the limit of the HTTP client (`http_gun.with_body_limit`).
   LimitExceeded(limit: Limit, limit_value: Int, measured: Int)
-  /// A timer expired. In generation, `timeout` names the
+  /// A timer of the call expired. In generation, `timeout` names the
   /// `llm_wire.with_*_timeout` setter. Classification and transcription have
-  /// only `WholeCall`.
+  /// only `WholeCall`. A deadline that the application set on its HTTP client
+  /// (`http_gun.with_deadline`) is not a timer of the call: when it passes,
+  /// the error is `Http` with HTTP Gun's `DeadlineExceeded`.
   DeadlineExceeded(timeout: Timeout)
   /// The caller closed the stream or cancelled the call.
   Cancelled

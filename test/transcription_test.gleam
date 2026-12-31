@@ -192,7 +192,7 @@ pub fn status_and_uncertain_transport_failures_never_retry_test() -> Nil {
   failure.sent |> should.equal(llm_wire.Completed)
   run(client) |> should.equal(Ok(heard(expected_text)))
   http_gun.stop(client)
-  let failure = error.new(error.DeadlineExceeded, error.MaybeSent)
+  let failure = error.new(error.RequestTimeout, error.MaybeSent)
   let client = playback_client([testing.Reject(failure), completed()])
   let assert Error(observed) = run(client)
   observed.error
@@ -214,8 +214,10 @@ pub fn borrowed_view_keeps_cancellation_and_deadline_test() -> Nil {
   failure.sent |> should.equal(llm_wire.NotSent)
   let expired = deadline.after(duration.milliseconds(0))
   let assert Error(failure) = run(http_gun.with_deadline(client, expired))
-  failure.error
-  |> should.equal(wire_error.DeadlineExceeded(wire_error.WholeCall))
+  let passed = error.new(error.DeadlineExceeded, error.NotSent)
+  failure.error |> should.equal(wire_error.Http(passed))
+  llm_wire.advise(failure).prospect
+  |> should.equal(llm_wire.WillNotHelpUnchanged)
   failure.sent |> should.equal(llm_wire.NotSent)
   run(client) |> should.equal(Ok(heard(expected_text)))
   http_gun.stop(client)
@@ -274,13 +276,11 @@ pub fn a_transcription_has_its_own_timeout_test() -> Nil {
     ..,
   )) =
     call(client, slow |> transcription.with_timeout(duration.milliseconds(100)))
-  let assert Error(llm_wire.Failure(
-    error: wire_error.DeadlineExceeded(wire_error.WholeCall),
-    ..,
-  )) =
+  let assert Error(llm_wire.Failure(error: wire_error.Http(passed), ..)) =
     client
     |> http_gun.with_deadline(deadline.after(duration.milliseconds(100)))
     |> call(slow)
+  assert error.reason(passed) == error.DeadlineExceeded
   let assert Error(llm_wire.Failure(error: wire_error.Cancelled, ..)) = {
     use token <- cancellation.with_token
     let _ =
