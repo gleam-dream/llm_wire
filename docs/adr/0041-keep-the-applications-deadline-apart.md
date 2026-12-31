@@ -22,4 +22,9 @@ For the call's own budget that answer is right: another call has the whole budge
 ## Consequences
 
 - Code that looks for the client's deadline in `error.DeadlineExceeded` no longer finds it. The compiler does not show this. `error.name` is `http.deadline_exceeded`; the kind stays `Transport`.
+- An error reply whose body the deadline cuts off stays an `error.Status`, because the provider's answer is the more specific fact, and `advise` answers from the status. Another attempt is then refused before it is sent, with the error above.
 - Whether a repeated call can repeat an effect stays the caller's question, answered from `Failure.sent`.
+
+## Verification
+
+`test/llm_wire_transport_failure_test.gleam` holds the timeout and the deadline apart for a generation, `test/transcription_test.gleam` for a transcription, and `test/llm_wire_advise_test.gleam` the advice.

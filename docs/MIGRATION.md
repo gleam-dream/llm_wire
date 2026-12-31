@@ -320,7 +320,7 @@ Pass `None` only when the reply does not say what it cost. Users of the built-in
 
 **Why.** Once that deadline has passed, every later call through the same client fails before it is sent. A timeout of LLM Wire is different: the next call has the whole time again.
 
-**What to do.** Code that decides retries with `llm_wire.advise` needs no change, and stops at the deadline. If your code matches the error to recognise your own deadline, match the new one:
+**What to do.** Code that decides retries with `llm_wire.advise` needs no change, and stops once a call fails with this error. A call that the provider had already answered with an error status keeps `error.Status` when the deadline cuts off the body, so one more attempt can follow; it is refused before it is sent. If your code matches the error to recognise your own deadline, match the new one:
 
 ```gleam
 // Before

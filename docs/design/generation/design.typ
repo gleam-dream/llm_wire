@@ -381,7 +381,7 @@
         #when[Generation opens or consumes its response.]
         #then[The earlier of the application deadline and the whole-call deadline bounds the provider interaction.]
         #then[An expired application deadline refuses submission with NotSent evidence.]
-        #then[The error is the HTTP client's failure and not a timer of the call, and advise answers that another attempt will not help. #adr(41)]
+        #then[The error is the HTTP client's failure and not a timer of the call, and advise answers that another attempt will not help. An error reply that had begun to arrive stays the provider's status. #adr(41)]
         #then[Expiry closes local response resources while preserving observed send, progress and usage evidence.]
         #then[The caller retains ownership of the supplied client.]
       ]
