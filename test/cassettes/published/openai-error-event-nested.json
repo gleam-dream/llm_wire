@@ -1,0 +1,43 @@
+{
+  "http_gun": 3,
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "scheme": "https",
+        "host": "api.openai.com",
+        "port": 443,
+        "path": "/v1/responses",
+        "query": null,
+        "headers": [
+          ["content-type", "application/json"],
+          ["accept", "text/event-stream"],
+          ["accept-encoding", "identity"]
+        ],
+        "body": {"text": "{\"model\":\"gpt-6.2-sol\",\"input\":[{\"role\":\"user\",\"content\":\"Say hi.\"}],\"stream\":true}"}
+      },
+      "reply": {
+        "kind": "response",
+        "status": 200,
+        "headers": [
+          ["content-type", "text/event-stream"]
+        ],
+        "chunks": [
+          {"lines": [
+            "event: response.created",
+            "data: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_published\",\"object\":\"response\",\"status\":\"in_progress\",\"error\":null}}",
+            "",
+            ""
+          ]},
+          {"lines": [
+            "event: error",
+            "data: {\"type\":\"error\",\"sequence_number\":1,\"error\":{\"type\":\"service_unavailable_error\",\"code\":\"server_is_overloaded\",\"message\":\"Our servers are currently overloaded. Please try again later.\",\"param\":null}}",
+            "",
+            ""
+          ]}
+        ],
+        "ending": {"kind": "finished", "trailers": []}
+      }
+    }
+  ]
+}

@@ -36,6 +36,7 @@ Release notes begin with the first published version ([ADR 0016](docs/adr/0016-r
 ### Fixed
 
 - **An application can cancel a generation through its HTTP client.** LLM Wire attached its own cancellation token and removed the one that the application had set with `http_gun.with_cancellation`, so the call ran on until its own timeout. HTTP Gun 0.6 keeps both.
+- **An OpenAI `error` event is read in both shapes that OpenAI publishes.** Its reference has `code` and `message` at the top level of the event, and only the shape with an `error` object was read. The other failed with `error.Protocol("Malformed error event payload")`, so the code was lost and `advise` answered `Unknown`.
 - **A negative token count no longer fails a classification.** A complete, valid reply failed with `error.Protocol("negative classifier token usage")`. Its answer now arrives with `usage: None`, as in generation.
 - **A refused transcription or classification says what it cost.** `Failure.usage` was always `None` for a transcription. It was also `None` for a TypeSafe reply whose answers or model could not be read.
 - **`error.describe` and `llm_wire.describe_failure` always give one line.** A line break or another control character in a provider's own text, or in the name of a custom provider, is now a space. The text in the error itself is unchanged.
