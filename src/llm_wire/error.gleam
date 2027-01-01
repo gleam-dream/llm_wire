@@ -77,7 +77,7 @@ pub type Error {
   /// only `WholeCall`. A deadline that the application set on its HTTP client
   /// (`http_gun.with_deadline`) is not a timer of the call: when it passes,
   /// the error is `Http` with HTTP Gun's `DeadlineExceeded`.
-  DeadlineExceeded(timeout: Timeout)
+  TimedOut(timeout: Timeout)
   /// The caller closed the stream or cancelled the call.
   Cancelled
   /// The model's final text is not valid structured output. `raw_output`
@@ -113,7 +113,7 @@ pub type FilterStage {
 /// on it, decide retries with `llm_wire.advise`, and read `Error` for
 /// detail.
 pub type Kind {
-  /// `Http` or `DeadlineExceeded`: the exchange did not complete.
+  /// `Http` or `TimedOut`: the exchange did not complete.
   Transport
   /// `Status` or `Provider`: the provider answered with an error.
   ProviderError
@@ -304,7 +304,7 @@ fn description(error: Error) -> String {
       <> int.to_string(measured)
       <> " > "
       <> int.to_string(limit_value)
-    DeadlineExceeded(timeout) -> timeout_name(timeout) <> " timeout expired"
+    TimedOut(timeout) -> timeout_name(timeout) <> " timeout expired"
     Cancelled -> "Call cancelled"
     InvalidOutput(_, failure) ->
       "Invalid structured output: " <> describe_value_failure(failure)
@@ -319,7 +319,7 @@ fn description(error: Error) -> String {
 /// The closed classification of `error`.
 pub fn kind(error: Error) -> Kind {
   case error {
-    Http(_) | DeadlineExceeded(_) -> Transport
+    Http(_) | TimedOut(_) -> Transport
     Status(..) | Provider(..) -> ProviderError
     ContentFiltered(..) -> ContentPolicy
     Protocol(_) | InvalidOutput(..) -> UnusableResponse
@@ -341,7 +341,7 @@ pub fn kind_name(kind: Kind) -> String {
 }
 
 /// A stable identifier for logs and stored records, such as
-/// `"limit_exceeded.total_text_bytes"` or `"deadline_exceeded.first_token"`.
+/// `"limit_exceeded.total_text_bytes"` or `"timed_out.first_token"`.
 pub fn name(error: Error) -> String {
   case error {
     Http(failure) -> "http." <> http_error.name(failure)
@@ -349,7 +349,7 @@ pub fn name(error: Error) -> String {
     Provider(..) -> "provider"
     Protocol(..) -> "protocol"
     LimitExceeded(limit:, ..) -> "limit_exceeded." <> limit.name(limit)
-    DeadlineExceeded(timeout) -> "deadline_exceeded." <> timeout_name(timeout)
+    TimedOut(timeout) -> "timed_out." <> timeout_name(timeout)
     Cancelled -> "cancelled"
     InvalidOutput(failure:, ..) ->
       "invalid_output." <> value_failure_name(failure)

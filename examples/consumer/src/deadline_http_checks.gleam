@@ -28,7 +28,7 @@ pub fn main() -> Nil {
   let assert True =
     passed(streaming_deadline(client, "/outer", 1000, duration.seconds(5)))
   wait_for_release(client, 200)
-  let assert error.DeadlineExceeded(error.WholeCall) =
+  let assert error.TimedOut(error.WholeCall) =
     streaming_deadline(client, "/own", 5000, duration.seconds(1))
   wait_for_release(client, 200)
   // The client's deadline stays a ceiling under a long call budget.

@@ -295,6 +295,12 @@ pub fn with_call_timeout(config: Config, bound: Duration) -> Config {
   )
 }
 
+/// The bound of the whole call that `config` holds. Read it to give one call
+/// less time without giving it more: set the smaller of this and your own.
+pub fn call_timeout(config: Config) -> Duration {
+  duration.milliseconds(config.timeouts(config).whole_call)
+}
+
 /// Bound the wait from the start of execution to the first progress event,
 /// covering admission, the response head and hidden reasoning. Default
 /// `After(duration.seconds(180))`.
@@ -954,7 +960,7 @@ pub fn advise(failure: Failure) -> RetryAdvice {
     error.Provider(Some(code), _) ->
       RetryAdvice(assess_code(failure.provider, code), Backoff)
     error.Provider(None, _) -> RetryAdvice(Unknown, Backoff)
-    error.DeadlineExceeded(_) -> RetryAdvice(MayHelp, Backoff)
+    error.TimedOut(_) -> RetryAdvice(MayHelp, Backoff)
     error.LimitExceeded(..) | error.Cancelled | error.ContentFiltered(..) ->
       RetryAdvice(WillNotHelpUnchanged, Backoff)
     error.Protocol(_) | error.InvalidOutput(..) | error.Stopped ->

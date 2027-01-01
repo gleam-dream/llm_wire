@@ -196,7 +196,7 @@ pub fn status_and_uncertain_transport_failures_never_retry_test() -> Nil {
   let client = playback_client([testing.Reject(failure), completed()])
   let assert Error(observed) = run(client)
   observed.error
-  |> should.equal(wire_error.DeadlineExceeded(wire_error.WholeCall))
+  |> should.equal(wire_error.TimedOut(wire_error.WholeCall))
   observed.sent |> should.equal(llm_wire.MaybeSent)
   run(client) |> should.equal(Ok(heard(expected_text)))
   http_gun.stop(client)
@@ -271,7 +271,7 @@ pub fn a_transcription_has_its_own_timeout_test() -> Nil {
   let hasty = http_gun.with_timeout(client, duration.milliseconds(100))
   assert call(hasty, slow) == Ok(heard(expected_text))
   let assert Error(llm_wire.Failure(
-    error: wire_error.DeadlineExceeded(wire_error.WholeCall),
+    error: wire_error.TimedOut(wire_error.WholeCall),
     sent: llm_wire.MaybeSent,
     ..,
   )) =

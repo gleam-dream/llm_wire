@@ -237,7 +237,7 @@ pub fn a_hosted_tool_is_known_after_every_ending_test() {
 /// does not change it.
 pub fn a_late_response_head_does_not_change_the_ending_test() {
   let stream = unread([], [])
-  let failure = error.DeadlineExceeded(error.WholeCall)
+  let failure = error.TimedOut(error.WholeCall)
   owner.feed_failure(stream, failure, stream_types.MayHaveReachedProvider)
   owner.request_was_sent(stream, Some(stream_types.ErrorReply(429, None, <<>>)))
   let #(outcome, _) = ending(stream)

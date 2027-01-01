@@ -2,6 +2,8 @@
 
 <a id="adr-0041"></a>
 
+Superseded in part by [ADR 0042](0042-name-the-timers-of-a-call-timed-out.md): the error of an expired timer is named `TimedOut`.
+
 ## Context
 
 HTTP Gun reported a passed absolute deadline and an expired request timeout with one reason. LLM Wire sets the request timeout from the call's own budget, and an application can set a deadline on the client it passes. Both reached the caller as `error.DeadlineExceeded(error.WholeCall)`, and `llm_wire.advise` answered `MayHelp`.

@@ -150,7 +150,7 @@ pub fn queue_deadline_releases_only_its_waiter_test() {
   let assert Ok(first) = llm_wire.stream(client, request(server.port, 2000))
   let assert Ok(release) = process.receive(accepted, 1000)
   let assert Error(failure) = llm_wire.run(client, request(server.port, 50))
-  failure.error |> should.equal(error.DeadlineExceeded(error.WholeCall))
+  failure.error |> should.equal(error.TimedOut(error.WholeCall))
   wait_counts(client, 1, 0, 200) |> should.be_true
   process.send(release, Nil)
   llm_wire.collect(first) |> should.equal(hello())

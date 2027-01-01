@@ -216,7 +216,7 @@ pub fn caller_owned_stream_round_applies_deadline_and_failure_evidence_test() {
     )
   let assert Ok(resumed) = llm_wire.stream(owned_http, next)
   let assert Error(failure) = terminal(resumed)
-  failure.error |> should.equal(error.DeadlineExceeded(error.WholeCall))
+  failure.error |> should.equal(error.TimedOut(error.WholeCall))
   // `RequestMayHaveReachedProvider` evidence is now `sent: MaybeSent`.
   failure.sent |> should.equal(llm_wire.MaybeSent)
   fake_server.stop(server)

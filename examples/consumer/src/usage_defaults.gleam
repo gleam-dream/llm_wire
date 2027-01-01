@@ -4,6 +4,7 @@
 import gleam/io
 import gleam/list
 import gleam/option.{None, Some}
+import gleam/order
 import gleam/string
 import gleam/time/duration
 import llm_wire
@@ -34,6 +35,16 @@ pub fn main() -> Nil {
     |> llm_wire.with_first_token_timeout(llm_wire.After(duration.seconds(30)))
     |> llm_wire.with_idle_timeout(llm_wire.Infinity)
     |> llm_wire.with_limit(limit.TotalTextBytes, 4)
+
+  // A caller with less time left reads the bound first, so that it shortens
+  // the call and never lengthens it.
+  let left = duration.seconds(90)
+  let config = case duration.compare(left, llm_wire.call_timeout(config)) {
+    order.Lt -> llm_wire.with_call_timeout(config, left)
+    order.Eq | order.Gt -> config
+  }
+  let assert True = llm_wire.call_timeout(config) == left
+
   let request = llm_wire.request("gpt-5", [llm_wire.user("Say hello")])
   let call = prepared(config, request)
 

@@ -62,9 +62,9 @@ pub fn local_error_causes_have_separate_prospects_test() {
     ),
     // The overall and idle deadlines became the whole-call, first-token
     // and idle-gap timers; the read deadline is gone.
-    #(error.DeadlineExceeded(error.WholeCall), llm_wire.MayHelp),
-    #(error.DeadlineExceeded(error.FirstToken), llm_wire.MayHelp),
-    #(error.DeadlineExceeded(error.IdleGap), llm_wire.MayHelp),
+    #(error.TimedOut(error.WholeCall), llm_wire.MayHelp),
+    #(error.TimedOut(error.FirstToken), llm_wire.MayHelp),
+    #(error.TimedOut(error.IdleGap), llm_wire.MayHelp),
     #(error.Protocol("malformed frame"), llm_wire.Unknown),
     #(
       error.InvalidOutput("{}", error.DecodeRejected(codec_failure())),
@@ -387,7 +387,7 @@ pub fn a_provider_delay_and_a_missing_one_are_different_advice_test() {
 
 pub fn failures_without_response_headers_advise_a_backoff_test() {
   let cases = [
-    error.DeadlineExceeded(error.WholeCall),
+    error.TimedOut(error.WholeCall),
     error.Provider(Some("rate_limit_exceeded"), "slow down"),
     error.Provider(None, "unknown"),
     error.Cancelled,

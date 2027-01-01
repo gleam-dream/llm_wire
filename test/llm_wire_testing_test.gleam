@@ -701,7 +701,7 @@ pub fn failure_follows_the_error_for_what_was_sent_test() {
   sent(error.Status(429, None, None, error.CutBody(""), None))
   |> should.equal(llm_wire.Completed)
   sent(error.Cancelled) |> should.equal(llm_wire.MaybeSent)
-  sent(error.DeadlineExceeded(error.IdleGap))
+  sent(error.TimedOut(error.IdleGap))
   |> should.equal(llm_wire.MaybeSent)
   sent(
     error.Http(http_error.new(

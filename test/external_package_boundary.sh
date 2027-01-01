@@ -449,7 +449,7 @@ expect_rejected transcription_credentials 'Unknown record field' 'request'
 
 # An author of an adapter or a wire says what the provider's reply showed. A
 # deadline, a cancellation or a limit is the runtime's to report.
-for report in 'provider.failed(error.DeadlineExceeded(error.WholeCall), "x")' \
+for report in 'provider.failed(error.TimedOut(error.WholeCall), "x")' \
   'provider.reject(error.Cancelled, [])' \
   'classify.undecodable(error.Stopped, None)'; do
   cat >"$negative/src/consumer.gleam" <<EOF
